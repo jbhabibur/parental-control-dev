@@ -1,0 +1,26 @@
+# Dependencies
+**/node_modules/
+
+# Build outputs
+**/dist/
+**/build/
+**/.expo/
+**/android/.gradle/
+**/android/app/build/
+**/ios/Pods/
+
+# Environment secrets
+**/.env
+**/.env.*
+!**/.env.example
+
+# Logs
+**/*.log
+npm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Android debug signing keys
+**/debug.keystore
