@@ -1,36 +1,9 @@
 import express from "express";
+import { checkDeviceRole } from "../controllers/device.controller.js";
 
-import {
-  getDevices,
-  getDeviceDetails,
-  updateDeviceStatus,
-  removeDevice,
-} from "../controllers/device.controller.js";
+const deviceRouter = express.Router();
 
-import { authenticate } from "../middlewares/auth.middleware.js";
-import { authorize } from "../middlewares/role.middleware.js";
-import { validate } from "../middlewares/validate.middleware.js";
+// Check if a physical device is already locked to a role (PARENT or CHILD)
+deviceRouter.get("/role/:hardwareId", checkDeviceRole);
 
-import { updateDeviceStatusSchema } from "../validators/device.validator.js";
-
-const router = express.Router();
-
-// Get all devices of parent's children
-router.get("/", authenticate, authorize("PARENT"), getDevices);
-
-// Get device details
-router.get("/:deviceId", authenticate, authorize("PARENT"), getDeviceDetails);
-
-// Update device status
-router.patch(
-  "/:deviceId/status",
-  authenticate,
-  authorize("PARENT"),
-  validate(updateDeviceStatusSchema),
-  updateDeviceStatus,
-);
-
-// Remove device
-router.delete("/:deviceId", authenticate, authorize("PARENT"), removeDevice);
-
-export default router;
+export default deviceRouter;

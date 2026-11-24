@@ -1,55 +1,61 @@
 import jwt from "jsonwebtoken";
-
-import env from "../config/dotenv.js";
 import { prisma } from "../config/database.js";
 
-export const authenticate = async (req, res, next) => {
+// Middleware to verify Parent JWT and attach parent record to req.parent
+export const protectParent = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
 
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
       return res.status(401).json({
         success: false,
-        message: "Authentication token is required",
+        message: "Access denied. No authentication token provided.",
       });
     }
 
     const token = authHeader.split(" ")[1];
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-    const decoded = jwt.verify(token, env.JWT_SECRET);
+    // Support common payload keys (id or parentId)
+    const parentId = decoded.id || decoded.parentId;
 
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.sub },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        status: true,
-      },
-    });
-
-    if (!user || user.status !== "ACTIVE") {
+    if (!parentId) {
       return res.status(401).json({
         success: false,
-        message: "Invalid or inactive user",
+        message: "Invalid token payload.",
       });
     }
 
-    req.user = user;
+    const parent = await prisma.parent.findUnique({
+      where: { id: parentId },
+      select: {
+        id: true,
+        email: true,
+        authProvider: true,
+      },
+    });
 
+    if (!parent) {
+      return res.status(401).json({
+        success: false,
+        message: "Parent account not found or unauthorized.",
+      });
+    }
+
+    // Attach verified parent to request object for downstream controllers
+    req.parent = parent;
     next();
   } catch (error) {
     if (error.name === "TokenExpiredError") {
       return res.status(401).json({
         success: false,
-        message: "Access token has expired",
+        message: "Session expired. Please sign in again.",
       });
     }
 
     return res.status(401).json({
       success: false,
-      message: "Invalid authentication token",
+      message: "Invalid authentication token.",
     });
   }
 };

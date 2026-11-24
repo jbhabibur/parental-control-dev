@@ -6,300 +6,368 @@ import { prisma } from "./database.js";
 
 let ioInstance = null;
 
+// Prevents concurrent overlapping app sync transactions for the same device
+const activeDeviceSyncs = new Set();
+
+/**
+ * Formats a child device record with structured installed/uninstalled app lists.
+ */
+const formatDevicePayload = (device) => {
+  const apps = Array.isArray(device.apps) ? device.apps : [];
+  const installedApps = apps.filter((app) => app.isInstalled);
+  const uninstalledApps = apps
+    .filter((app) => !app.isInstalled && !app.isSystemApp)
+    .sort((a, b) => {
+      const timeA = a.uninstalledAt ? new Date(a.uninstalledAt).getTime() : 0;
+      const timeB = b.uninstalledAt ? new Date(b.uninstalledAt).getTime() : 0;
+      return timeB - timeA;
+    });
+
+  const { apps: _omitted, ...deviceMeta } = device;
+
+  return {
+    ...deviceMeta,
+    appSummary: {
+      total: apps.length,
+      installed: installedApps.length,
+      uninstalled: uninstalledApps.length,
+    },
+    installedApps,
+    uninstalledApps,
+  };
+};
+
+/**
+ * Initializes and configures the Socket.IO server on the given HTTP server.
+ */
 const initializeSocket = (httpServer) => {
   const io = new Server(httpServer, {
     transports: ["polling", "websocket"],
-
+    pingTimeout: 20000,
+    pingInterval: 25000,
     cors: {
       origin(origin, callback) {
-        if (!origin || env.CLIENT_ORIGINS.includes(origin)) {
+        if (
+          !origin ||
+          !env.CLIENT_ORIGINS ||
+          env.CLIENT_ORIGINS.includes("*") ||
+          env.CLIENT_ORIGINS.includes(origin)
+        ) {
           return callback(null, true);
         }
 
+        console.warn("[SOCKET] Blocked by CORS origin:", origin);
         return callback(new Error("Origin not allowed"));
       },
+      methods: ["GET", "POST"],
       credentials: true,
     },
   });
 
-  /**
-   * Authenticate both PARENT and CHILD socket connections.
-   */
+  // Low-level Engine.IO transport/handshake error logging
+  io.engine.on("connection_error", (err) => {
+    console.error("[SOCKET ENGINE ERROR]:", {
+      code: err.code,
+      message: err.message,
+      context: err.context,
+    });
+  });
+
+  // ==========================================
+  // 1. AUTHENTICATION MIDDLEWARE
+  // ==========================================
   io.use(async (socket, next) => {
     try {
       const token =
         socket.handshake.auth?.token ||
         socket.handshake.headers?.authorization?.replace("Bearer ", "");
+      const role = socket.handshake.auth?.role;
+      const hardwareId = socket.handshake.auth?.hardwareId;
 
-      if (!token || typeof token !== "string") {
-        return next(new Error("Authentication token required"));
-      }
+      // A. Parent Authentication (JWT)
+      if (token && typeof token === "string" && role !== "CHILD") {
+        const decoded = jwt.verify(token, env.JWT_SECRET);
+        const parentId = decoded.id || decoded.parentId || decoded.sub;
 
-      const decoded = jwt.verify(token, env.JWT_SECRET);
+        if (!parentId) {
+          return next(new Error("Invalid parent token payload"));
+        }
 
-      if (!decoded.sub || !["PARENT", "CHILD"].includes(decoded.role)) {
-        return next(new Error("Invalid authentication payload"));
-      }
-
-      // Verify user account (both PARENT and CHILD)
-      const user = await prisma.user.findUnique({
-        where: { id: decoded.sub },
-        select: {
-          id: true,
-          role: true,
-          status: true,
-        },
-      });
-
-      if (!user || user.role !== decoded.role || user.status !== "ACTIVE") {
-        return next(new Error("User account is inactive or invalid"));
-      }
-
-      // 1. PARENT Socket Validation
-      if (user.role === "PARENT") {
-        socket.data.user = {
-          id: user.id,
-          role: "PARENT",
-        };
-
-        console.log("[SOCKET DEBUG] Parent authentication successful:", {
-          socketId: socket.id,
-          parentId: user.id,
+        const parent = await prisma.parent.findUnique({
+          where: { id: parentId },
+          select: { id: true, email: true },
         });
 
+        if (!parent) {
+          return next(new Error("Parent account not found"));
+        }
+
+        socket.data.role = "PARENT";
+        socket.data.parent = parent;
         return next();
       }
 
-      // 2. CHILD Socket Validation
-      if (user.role === "CHILD") {
-        if (!decoded.deviceId) {
-          return next(new Error("Device ID missing in child token"));
+      // B. Child Authentication (Hardware ID)
+      if (role === "CHILD" || hardwareId) {
+        if (!hardwareId || typeof hardwareId !== "string") {
+          return next(new Error("hardwareId is required for child connection"));
         }
 
-        const device = await prisma.device.findUnique({
-          where: { id: decoded.deviceId },
+        const childDevice = await prisma.childDevice.findUnique({
+          where: { hardwareId },
           select: {
             id: true,
-            childId: true,
-            status: true,
+            hardwareId: true,
+            deviceName: true,
+            deviceModel: true,
+            parentId: true,
           },
         });
 
-        if (
-          !device ||
-          device.childId !== user.id ||
-          device.status === "REMOVED"
-        ) {
-          return next(new Error("Device is inactive or unpaired"));
+        if (!childDevice) {
+          return next(new Error("Child device is not bound to any parent"));
         }
 
-        socket.data.user = {
-          id: user.id,
-          role: "CHILD",
-        };
-
-        socket.data.device = {
-          id: device.id,
-          childId: device.childId,
-        };
-
-        console.log("[SOCKET DEBUG] Child authentication successful:", {
-          socketId: socket.id,
-          childId: user.id,
-          deviceId: device.id,
-        });
-
+        socket.data.role = "CHILD";
+        socket.data.device = childDevice;
         return next();
       }
+
+      return next(new Error("Authentication credentials required"));
     } catch (error) {
       if (error.name === "TokenExpiredError") {
         return next(new Error("Access token expired"));
       }
-
       if (error.name === "JsonWebTokenError") {
         return next(new Error("Invalid access token"));
       }
 
-      console.error("[SOCKET DEBUG] Authentication failed:", error);
+      console.error("[SOCKET] Authentication error:", error);
       return next(new Error("Socket authentication failed"));
     }
   });
 
-  /**
-   * Handle authenticated socket connections & room assignments.
-   */
+  // ==========================================
+  // 2. CONNECTION & REAL-TIME EVENT HANDLERS
+  // ==========================================
   io.on("connection", async (socket) => {
-    const { user, device } = socket.data;
+    const { role, parent, device } = socket.data;
     let roomName = "";
 
-    if (user.role === "PARENT") {
-      roomName = `parent:${user.id}`;
+    // ------------------------------------------
+    // A. PARENT SOCKET FLOW
+    // ------------------------------------------
+    if (role === "PARENT" && parent) {
+      roomName = `parent:${parent.id}`;
       socket.join(roomName);
+      console.log(`[SOCKET] Parent connected -> ${roomName} (${socket.id})`);
 
-      console.log("======================================");
-      console.log("[SOCKET DEBUG] PARENT CONNECTED");
-      console.log("[SOCKET DEBUG] Socket ID:", socket.id);
-      console.log("[SOCKET DEBUG] Parent ID:", user.id);
-      console.log("[SOCKET DEBUG] Room Name:", roomName);
-      console.log("======================================");
-
-      // Send current bound children & their 1-to-1 devices immediately on connect
       try {
-        const boundChildren = await prisma.user.findMany({
-          where: {
-            parentId: user.id,
-            role: "CHILD",
-            status: "ACTIVE",
-          },
+        const rawDevices = await prisma.childDevice.findMany({
+          where: { parentId: parent.id },
+          orderBy: { createdAt: "desc" },
           select: {
             id: true,
-            name: true,
-            avatar: true,
-            birthYear: true,
-            birthMonth: true,
-            device: {
-              select: {
-                id: true,
-                deviceName: true,
-                platform: true,
-                status: true,
-                lastSeenAt: true,
-                consentAccepted: true,
-                consentTimestamp: true,
-              },
-            },
-          },
-        });
-
-        socket.emit("family:sync", {
-          children: boundChildren,
-        });
-      } catch (err) {
-        console.error(
-          "[SOCKET DEBUG] Failed to sync family data:",
-          err.message,
-        );
-      }
-    } else if (user.role === "CHILD") {
-      roomName = `device:${device.id}`;
-      socket.join(roomName);
-
-      console.log("======================================");
-      console.log("[SOCKET DEBUG] CHILD CONNECTED");
-      console.log("[SOCKET DEBUG] Socket ID:", socket.id);
-      console.log("[SOCKET DEBUG] Child ID:", user.id);
-      console.log("[SOCKET DEBUG] Device ID:", device.id);
-      console.log("[SOCKET DEBUG] Room Name:", roomName);
-      console.log(
-        "[SOCKET DEBUG] Room Members:",
-        io.sockets.adapter.rooms.get(roomName)?.size ?? 0,
-      );
-      console.log("======================================");
-
-      // Mark device ACTIVE & emit bound Parent details to Child + status to Parent
-      try {
-        const deviceInfo = await prisma.device.update({
-          where: { id: device.id },
-          data: {
-            status: "ACTIVE",
-            lastSeenAt: new Date(),
-          },
-          select: {
-            id: true,
+            hardwareId: true,
             deviceName: true,
-            child: {
+            deviceModel: true,
+            isActive: true,
+            createdAt: true,
+            apps: {
               select: {
                 id: true,
-                name: true,
-                parent: {
-                  select: {
-                    id: true,
-                    name: true,
-                    email: true,
-                    phone: true, // Added phone support for parents registered via phone
-                  },
-                },
+                packageName: true,
+                appName: true,
+                isSystemApp: true,
+                isInstalled: true,
+                installedAt: true,
+                uninstalledAt: true,
               },
+              orderBy: { appName: "asc" },
             },
           },
         });
 
-        if (deviceInfo?.child?.parent) {
-          const parentContact =
-            deviceInfo.child.parent.email || deviceInfo.child.parent.phone;
-          const parentDisplayName = deviceInfo.child.parent.name
-            ? `${deviceInfo.child.parent.name} (${parentContact})`
-            : parentContact;
-
-          // Notify Child Device about its bound Parent
-          socket.emit("parent:bound", {
-            bound: true,
-            message: `Bound with parent ${parentDisplayName}`,
-            parent: deviceInfo.child.parent,
-            child: {
-              id: deviceInfo.child.id,
-              name: deviceInfo.child.name,
-            },
-            device: {
-              id: deviceInfo.id,
-              deviceName: deviceInfo.deviceName,
-            },
-          });
-
-          // Notify Parent in real-time that Child's device is ONLINE
-          io.to(`parent:${deviceInfo.child.parent.id}`).emit("device:status", {
-            deviceId: deviceInfo.id,
-            childId: deviceInfo.child.id,
-            status: "ACTIVE",
-            lastSeenAt: new Date().toISOString(),
-          });
-        }
+        const devices = rawDevices.map(formatDevicePayload);
+        socket.emit("family:sync", { devices });
       } catch (err) {
-        console.error("[SOCKET DEBUG] Child connect sync error:", err.message);
+        console.error("[SOCKET] Failed initial family:sync:", err.message);
       }
     }
 
-    socket.on("disconnect", async (reason) => {
-      console.log("======================================");
-      console.log(`[SOCKET DEBUG] ${user.role} DISCONNECTED`);
-      console.log("[SOCKET DEBUG] Socket ID:", socket.id);
-      console.log("[SOCKET DEBUG] Room:", roomName);
-      console.log("[SOCKET DEBUG] Reason:", reason);
-      console.log("======================================");
+    // ------------------------------------------
+    // B. CHILD SOCKET FLOW
+    // ------------------------------------------
+    if (role === "CHILD" && device) {
+      roomName = `device:${device.id}`;
+      socket.join(roomName);
+      console.log(
+        `[SOCKET] Child connected -> ${device.deviceName} (${roomName})`,
+      );
 
-      // Update child device status to OFFLINE & notify Parent
-      if (user.role === "CHILD" && device?.id) {
+      // Update device online status and notify parent
+      try {
+        await prisma.childDevice.update({
+          where: { id: device.id },
+          data: { isActive: true },
+        });
+
+        io.to(`parent:${device.parentId}`).emit("device:status", {
+          deviceId: device.id,
+          hardwareId: device.hardwareId,
+          isActive: true,
+        });
+      } catch (err) {
+        console.error("[SOCKET] Child online status error:", err.message);
+      }
+
+      // Real-time Installed Apps Sync (Bulk Transaction)
+      socket.on("child:sync_apps", async (payload) => {
+        const installedApps = payload?.installedApps;
+
+        if (!Array.isArray(installedApps) || installedApps.length === 0) {
+          return;
+        }
+
+        // Skip if another sync transaction for this device is already in progress
+        if (activeDeviceSyncs.has(device.id)) {
+          return;
+        }
+
+        activeDeviceSyncs.add(device.id);
+
         try {
-          const deviceInfo = await prisma.device.update({
-            where: { id: device.id },
-            data: {
-              status: "OFFLINE",
-              lastSeenAt: new Date(),
+          // Deduplicate incoming apps by packageName
+          const uniqueAppsMap = new Map();
+          for (const app of installedApps) {
+            if (app?.packageName && app?.appName) {
+              uniqueAppsMap.set(app.packageName, {
+                childDeviceId: device.id,
+                packageName: String(app.packageName),
+                appName: String(app.appName),
+                isSystemApp: Boolean(app.isSystemApp),
+                isInstalled: true,
+              });
+            }
+          }
+
+          const sanitizedApps = Array.from(uniqueAppsMap.values());
+          const activePackageNames = sanitizedApps.map((a) => a.packageName);
+
+          await prisma.$transaction(
+            async (tx) => {
+              // 1. Mark apps no longer present on device as uninstalled
+              await tx.childApp.updateMany({
+                where: {
+                  childDeviceId: device.id,
+                  isInstalled: true,
+                  packageName: { notIn: activePackageNames },
+                },
+                data: {
+                  isInstalled: false,
+                  uninstalledAt: new Date(),
+                },
+              });
+
+              // 2. Re-enable apps that were previously uninstalled but reinstalled
+              await tx.childApp.updateMany({
+                where: {
+                  childDeviceId: device.id,
+                  packageName: { in: activePackageNames },
+                  isInstalled: false,
+                },
+                data: {
+                  isInstalled: true,
+                  uninstalledAt: null,
+                },
+              });
+
+              // 3. Bulk insert newly discovered apps in a single query
+              await tx.childApp.createMany({
+                data: sanitizedApps,
+                skipDuplicates: true,
+              });
             },
+            {
+              maxWait: 10000,
+              timeout: 20000,
+            },
+          );
+
+          // Fetch updated state and emit to parent dashboard
+          const allApps = await prisma.childApp.findMany({
+            where: { childDeviceId: device.id },
             select: {
               id: true,
-              child: {
-                select: {
-                  id: true,
-                  parentId: true,
-                },
-              },
+              packageName: true,
+              appName: true,
+              isSystemApp: true,
+              isInstalled: true,
+              installedAt: true,
+              uninstalledAt: true,
             },
+            orderBy: { appName: "asc" },
           });
 
-          if (deviceInfo?.child?.parentId) {
-            io.to(`parent:${deviceInfo.child.parentId}`).emit("device:status", {
-              deviceId: deviceInfo.id,
-              childId: deviceInfo.child.id,
-              status: "OFFLINE",
-              lastSeenAt: new Date().toISOString(),
+          const installed = allApps.filter((a) => a.isInstalled);
+          const uninstalled = allApps
+            .filter((a) => !a.isInstalled && !a.isSystemApp)
+            .sort((a, b) => {
+              const timeA = a.uninstalledAt
+                ? new Date(a.uninstalledAt).getTime()
+                : 0;
+              const timeB = b.uninstalledAt
+                ? new Date(b.uninstalledAt).getTime()
+                : 0;
+              return timeB - timeA;
             });
-          }
-        } catch (err) {
-          console.error(
-            "[SOCKET DEBUG] Child disconnect sync error:",
-            err.message,
+
+          io.to(`parent:${device.parentId}`).emit("parent:apps_updated", {
+            deviceId: device.id,
+            hardwareId: device.hardwareId,
+            appSummary: {
+              total: allApps.length,
+              installed: installed.length,
+              uninstalled: uninstalled.length,
+            },
+            installedApps: installed,
+            uninstalledApps: uninstalled,
+          });
+
+          console.log(
+            `[SOCKET] Synced ${installed.length} apps for ${device.deviceName} -> parent:${device.parentId}`,
           );
+        } catch (error) {
+          console.error(
+            `[SOCKET] child:sync_apps failed for ${device.deviceName}:`,
+            error.message,
+          );
+        } finally {
+          activeDeviceSyncs.delete(device.id);
+        }
+      });
+    }
+
+    // ------------------------------------------
+    // C. DISCONNECT HANDLER
+    // ------------------------------------------
+    socket.on("disconnect", async (reason) => {
+      console.log(`[SOCKET] ${role} disconnected (${reason}) -> ${roomName}`);
+
+      if (role === "CHILD" && device?.id) {
+        try {
+          await prisma.childDevice.update({
+            where: { id: device.id },
+            data: { isActive: false },
+          });
+
+          io.to(`parent:${device.parentId}`).emit("device:status", {
+            deviceId: device.id,
+            hardwareId: device.hardwareId,
+            isActive: false,
+          });
+        } catch (err) {
+          console.error("[SOCKET] Child offline status error:", err.message);
         }
       }
     });
@@ -310,11 +378,11 @@ const initializeSocket = (httpServer) => {
 };
 
 /**
- * Access the initialized Socket.io instance in controllers/services.
+ * Retrieves the active Socket.IO instance for use in REST controllers/services.
  */
 export const getIO = () => {
   if (!ioInstance) {
-    throw new Error("Socket.io has not been initialized!");
+    throw new Error("Socket.IO has not been initialized!");
   }
   return ioInstance;
 };

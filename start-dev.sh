@@ -24,15 +24,29 @@ cleanup() {
 }
 trap cleanup SIGINT SIGTERM
 
+# Free previously occupied ports if any
+echo "0. Cleaning up old processes on ports $BACKEND_PORT, $CHILD_PORT, $PARENT_PORT..."
+fuser -k "$BACKEND_PORT/tcp" "$CHILD_PORT/tcp" "$PARENT_PORT/tcp" 2>/dev/null || true
+sleep 1
+
 echo "1. Checking connected ADB devices..."
-adb devices
+CONNECTED_DEVICES=$(adb devices | grep -v "List" | awk '{print $1}')
+echo "$CONNECTED_DEVICES"
 
 echo "2. Setting up ADB reverse port forwarding..."
-adb -s "$PARENT_DEVICE" reverse tcp:$PARENT_PORT tcp:$PARENT_PORT
-adb -s "$PARENT_DEVICE" reverse tcp:$BACKEND_PORT tcp:$BACKEND_PORT
+if echo "$CONNECTED_DEVICES" | grep -q "$PARENT_DEVICE"; then
+  adb -s "$PARENT_DEVICE" reverse tcp:$PARENT_PORT tcp:$PARENT_PORT || true
+  adb -s "$PARENT_DEVICE" reverse tcp:$BACKEND_PORT tcp:$BACKEND_PORT || true
+else
+  echo "⚠️ Warning: Parent device ($PARENT_DEVICE) not connected."
+fi
 
-adb -s "$CHILD_DEVICE" reverse tcp:$CHILD_PORT tcp:$CHILD_PORT
-adb -s "$CHILD_DEVICE" reverse tcp:$BACKEND_PORT tcp:$BACKEND_PORT
+if echo "$CONNECTED_DEVICES" | grep -q "$CHILD_DEVICE"; then
+  adb -s "$CHILD_DEVICE" reverse tcp:$CHILD_PORT tcp:$CHILD_PORT || true
+  adb -s "$CHILD_DEVICE" reverse tcp:$BACKEND_PORT tcp:$BACKEND_PORT || true
+else
+  echo "⚠️ Warning: Child device ($CHILD_DEVICE) not connected!"
+fi
 
 echo "3. Starting Backend Server (Logs: server.log)..."
 cd "$SERVER_DIR"
@@ -52,13 +66,22 @@ CHILD_METRO_PID=$!
 # Give Metro bundlers a few seconds to initialize
 sleep 5
 
-echo "6. Building & installing Parent App on $PARENT_DEVICE..."
-cd "$PARENT_DIR"
-npx react-native run-android --device="$PARENT_DEVICE" --port=$PARENT_PORT
+if echo "$CONNECTED_DEVICES" | grep -q "$PARENT_DEVICE"; then
+  echo "6. Building & installing Parent App on $PARENT_DEVICE..."
+  cd "$PARENT_DIR"
+  npx react-native run-android --device="$PARENT_DEVICE" --port=$PARENT_PORT
+else
+  echo "6. Skipping Parent App install ($PARENT_DEVICE not connected)."
+fi
 
-echo "7. Building & installing Child App on $CHILD_DEVICE..."
-cd "$CHILD_DIR"
-npx react-native run-android --device="$CHILD_DEVICE" --port=$CHILD_PORT
+if echo "$CONNECTED_DEVICES" | grep -q "$CHILD_DEVICE"; then
+  echo "7. Building & installing Child App on $CHILD_DEVICE..."
+  cd "$CHILD_DIR"
+  npx react-native run-android --device="$CHILD_DEVICE" --port=$CHILD_PORT
+else
+  echo "7. ⚠️ Cannot install Child App: device $CHILD_DEVICE is not connected!"
+  echo "   Please plug in the Child phone, allow USB debugging, and verify with 'adb devices'."
+fi
 
 echo "=========================================================="
 echo "All services and apps are running!"

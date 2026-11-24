@@ -1,96 +1,37 @@
-import {
-  getParentDevices,
-  getParentDeviceById,
-  updateParentDeviceStatus,
-  removeParentDevice,
-} from "../services/device.service.js";
+import { PrismaClient } from "@prisma/client";
 
-import { createAuditLog } from "../services/audit-log.service.js";
+const prisma = new PrismaClient();
 
-// ========== Get All Parent Devices ==========
-export const getDevices = async (req, res, next) => {
+// @desc    Check if a physical device is already locked to a role (PARENT or CHILD)
+// @route   GET /api/device/role/:hardwareId
+export const checkDeviceRole = async (req, res, next) => {
   try {
-    const devices = await getParentDevices(req.user.id);
+    const { hardwareId } = req.params;
+
+    if (!hardwareId) {
+      return res.status(400).json({
+        success: false,
+        message: "Hardware ID parameter is required.",
+      });
+    }
+
+    const record = await prisma.deviceRegistry.findUnique({
+      where: { hardwareId },
+    });
+
+    if (!record) {
+      return res.status(200).json({
+        success: true,
+        isRegistered: false,
+        role: null,
+      });
+    }
 
     return res.status(200).json({
       success: true,
-      message: "Devices retrieved successfully",
-      data: devices,
-    });
-  } catch (error) {
-    next(error);
-  }
-};
-
-// ========== Get Device Details ==========
-export const getDeviceDetails = async (req, res, next) => {
-  try {
-    const { deviceId } = req.params;
-
-    const device = await getParentDeviceById(req.user.id, deviceId);
-
-    return res.status(200).json({
-      success: true,
-      message: "Device details retrieved successfully",
-      data: device,
-    });
-  } catch (error) {
-    next(error);
-  }
-};
-
-// ========== Update Device Status ==========
-export const updateDeviceStatus = async (req, res, next) => {
-  try {
-    const { deviceId } = req.params;
-    const { status } = req.body;
-
-    const device = await updateParentDeviceStatus(
-      req.user.id,
-      deviceId,
-      status,
-    );
-
-    await createAuditLog({
-      actorId: req.user.id,
-      deviceId,
-      action: "DEVICE_STATUS_UPDATED",
-      entityType: "Device",
-      entityId: deviceId,
-      metadata: { status },
-      ipAddress: req.ip,
-    });
-
-    return res.status(200).json({
-      success: true,
-      message: "Device status updated successfully",
-      data: device,
-    });
-  } catch (error) {
-    next(error);
-  }
-};
-
-// ========== Remove Device ==========
-export const removeDevice = async (req, res, next) => {
-  try {
-    const { deviceId } = req.params;
-
-    const device = await removeParentDevice(req.user.id, deviceId);
-
-    await createAuditLog({
-      actorId: req.user.id,
-      deviceId,
-      action: "DEVICE_REMOVED",
-      entityType: "Device",
-      entityId: deviceId,
-      ipAddress: req.ip,
-    });
-
-    return res.status(200).json({
-      success: true,
-      message: "Device removed successfully",
-      data: device,
+      isRegistered: true,
+      role: record.role, // "PARENT" or "CHILD"
+      deviceModel: record.deviceModel,
     });
   } catch (error) {
     next(error);

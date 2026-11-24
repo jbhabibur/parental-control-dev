@@ -1,6 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Allows internet access -->
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Allows querying installed apps -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <application
       android:name=".MainApplication"
