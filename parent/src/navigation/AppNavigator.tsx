@@ -10,7 +10,14 @@ import VerifyOtpScreen from '../screens/VerifyOtpScreen';
 import HomeScreen, { ChildDevice } from '../screens/HomeScreen';
 import AddChildDeviceScreen from '../screens/AddChildDeviceScreen';
 import ChildDeviceDetailsScreen from '../screens/ChildDeviceDetailsScreen';
-import AppManagementScreen from '../screens/AppManagementScreen';
+import AppManagementScreen, {
+  ChildAppItem,
+  ChildDeviceItem,
+} from '../screens/AppManagementScreen';
+import AppLimitsScreen, {
+  AppLimitRulePayload,
+} from '../screens/AppLimitsScreen';
+import AppDetailUsageScreen from '../screens/AppDetailUsageScreen';
 
 // ==========================================
 // 1. NAVIGATION TYPES
@@ -22,7 +29,19 @@ export type RootStackParamList = {
   Home: { parent: any };
   AddChildDevice: undefined;
   ChildDeviceDetails: { device: ChildDevice };
-  AppManagement: { device: ChildDevice };
+  AppManagement: { device: ChildDevice | ChildDeviceItem };
+  AppLimits: {
+    device: ChildDevice | ChildDeviceItem;
+    existingRule?: AppLimitRulePayload;
+    onSaveRule?: (rule: AppLimitRulePayload) => void;
+  };
+  AppDetailUsage: {
+    device: ChildDevice | ChildDeviceItem;
+    app: ChildAppItem;
+    isBlocked?: boolean;
+    isAlwaysAllowed?: boolean;
+    activeLimitRule?: AppLimitRulePayload;
+  };
 };
 
 interface DeviceRoleResponse {
@@ -103,6 +122,8 @@ const AppNavigator: React.FC = () => {
           component={ChildDeviceDetailsScreen}
         />
         <Stack.Screen name="AppManagement" component={AppManagementScreen} />
+        <Stack.Screen name="AppLimits" component={AppLimitsScreen} />
+        <Stack.Screen name="AppDetailUsage" component={AppDetailUsageScreen} />
       </Stack.Navigator>
     </NavigationContainer>
   );

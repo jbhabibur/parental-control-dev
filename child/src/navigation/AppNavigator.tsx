@@ -1,11 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, ActivityIndicator, StyleSheet } from 'react-native';
+import {
+  View,
+  Text,
+  ActivityIndicator,
+  NativeModules,
+  StyleSheet,
+} from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import DeviceInfo from 'react-native-device-info';
 import apiClient from '../api/client';
+import { getChildSession, saveChildSession } from '../utils/childSession';
 import JoinFamilyScreen from '../screens/JoinFamilyScreen';
+import ChildPermissionsScreen from '../screens/ChildPermissionsScreen';
 import ChildHomeScreen from '../screens/ChildHomeScreen';
+
+const { UsageTrackerModule } = NativeModules;
 
 // ==========================================
 // 1. NAVIGATION TYPES
@@ -13,6 +23,7 @@ import ChildHomeScreen from '../screens/ChildHomeScreen';
 export interface ChildDeviceData {
   id: string;
   hardwareId: string;
+  sessionToken?: string | null;
   deviceName: string;
   deviceModel: string | null;
   parentId: string;
@@ -21,37 +32,108 @@ export interface ChildDeviceData {
 
 export type RootStackParamList = {
   JoinFamily: undefined;
+  ChildPermissions: { child: ChildDeviceData };
   ChildHome: { child: ChildDeviceData };
 };
 
-interface DeviceRoleResponse {
+interface VerifyChildResponse {
   success: boolean;
-  isRegistered: boolean;
+  isPaired: boolean;
   role: 'PARENT' | 'CHILD' | null;
+  sessionToken?: string;
   child?: ChildDeviceData;
 }
 
 // ==========================================
-// 2. SERVICE (1-Device-1-App Role Check)
+// 2. SERVICE (Session + HardwareId & Permission Check)
 // ==========================================
+const checkAllNativePermissions = async (): Promise<boolean> => {
+  try {
+    if (UsageTrackerModule?.checkAllPermissions) {
+      const permStatus = await UsageTrackerModule.checkAllPermissions();
+      return Boolean(
+        permStatus?.usageStats &&
+          permStatus?.overlay &&
+          permStatus?.accessibility &&
+          permStatus?.batteryOptimization &&
+          permStatus?.deviceAdmin,
+      );
+    }
+  } catch {}
+  return false;
+};
+
 const checkChildDeviceStatusService = async (): Promise<{
   isParentDevice: boolean;
   boundChild: ChildDeviceData | null;
+  allPermissionsGranted: boolean;
 }> => {
   const hardwareId = await DeviceInfo.getUniqueId();
-  const res = await apiClient.get<DeviceRoleResponse>(
-    `/device/role/${hardwareId}`,
-  );
+  const localSession = await getChildSession();
 
-  if (res.data?.isRegistered && res.data?.role === 'PARENT') {
-    return { isParentDevice: true, boundChild: null };
+  console.log('=== [DEBUG 1] START VERIFY ===', {
+    hardwareId,
+    hasLocalSession: Boolean(localSession),
+    localHardwareId: localSession?.child?.hardwareId,
+    baseURL: apiClient.defaults.baseURL,
+  });
+
+  try {
+    const res = await apiClient.post<VerifyChildResponse>(
+      '/device/verify-child',
+      {
+        hardwareId,
+        sessionToken: localSession?.sessionToken || null,
+      },
+    );
+
+    console.log('=== [DEBUG 2] API RESPONSE ===', res.data);
+
+    if (res.data?.role === 'PARENT') {
+      return {
+        isParentDevice: true,
+        boundChild: null,
+        allPermissionsGranted: false,
+      };
+    }
+
+    if (res.data?.isPaired && res.data?.role === 'CHILD' && res.data?.child) {
+      const validToken =
+        res.data.sessionToken || localSession?.sessionToken || '';
+      if (validToken) {
+        await saveChildSession(validToken, res.data.child);
+      }
+
+      const allGranted = await checkAllNativePermissions();
+      return {
+        isParentDevice: false,
+        boundChild: res.data.child,
+        allPermissionsGranted: allGranted,
+      };
+    }
+  } catch (err: any) {
+    console.log('=== [DEBUG 3] API ERROR ===', {
+      status: err?.response?.status,
+      data: err?.response?.data,
+      message: err?.message,
+    });
+
+    // Offline fallback: verify hardwareId matches local stored session
+    if (localSession && localSession.child.hardwareId === hardwareId) {
+      const allGranted = await checkAllNativePermissions();
+      return {
+        isParentDevice: false,
+        boundChild: localSession.child,
+        allPermissionsGranted: allGranted,
+      };
+    }
   }
 
-  if (res.data?.isRegistered && res.data?.role === 'CHILD' && res.data?.child) {
-    return { isParentDevice: false, boundChild: res.data.child };
-  }
-
-  return { isParentDevice: false, boundChild: null };
+  return {
+    isParentDevice: false,
+    boundChild: null,
+    allPermissionsGranted: false,
+  };
 };
 
 // ==========================================
@@ -66,14 +148,16 @@ const AppNavigator: React.FC = () => {
   const [existingChild, setExistingChild] = useState<ChildDeviceData | null>(
     null,
   );
+  const [hasAllPermissions, setHasAllPermissions] = useState<boolean>(false);
 
   useEffect(() => {
     const initRoleCheck = async () => {
       try {
-        const { isParentDevice, boundChild } =
+        const { isParentDevice, boundChild, allPermissionsGranted } =
           await checkChildDeviceStatusService();
         setIsBlockedParentDevice(isParentDevice);
         setExistingChild(boundChild);
+        setHasAllPermissions(allPermissionsGranted);
       } catch (err) {
         console.log('Initial child device role check skipped:', err);
       } finally {
@@ -104,13 +188,28 @@ const AppNavigator: React.FC = () => {
     );
   }
 
+  // Decide initial screen:
+  // 1. Not paired -> JoinFamily
+  // 2. Paired, missing any permission -> ChildPermissions (Mandatory Pagination)
+  // 3. Paired + All permissions granted -> ChildHome
+  const initialRoute: keyof RootStackParamList = !existingChild
+    ? 'JoinFamily'
+    : hasAllPermissions
+    ? 'ChildHome'
+    : 'ChildPermissions';
+
   return (
     <NavigationContainer>
       <Stack.Navigator
-        initialRouteName={existingChild ? 'ChildHome' : 'JoinFamily'}
+        initialRouteName={initialRoute}
         screenOptions={{ headerShown: false }}
       >
         <Stack.Screen name="JoinFamily" component={JoinFamilyScreen} />
+        <Stack.Screen
+          name="ChildPermissions"
+          component={ChildPermissionsScreen}
+          initialParams={existingChild ? { child: existingChild } : undefined}
+        />
         <Stack.Screen
           name="ChildHome"
           component={ChildHomeScreen}

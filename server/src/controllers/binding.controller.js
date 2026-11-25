@@ -59,17 +59,11 @@ export const bindChildDevice = async (req, res) => {
       where: { hardwareId },
     });
 
-    if (existingRegistry) {
-      if (existingRegistry.role === "PARENT") {
-        return res.status(403).json({
-          success: false,
-          message:
-            "This physical device is already registered as a Parent device. It cannot be bound as a Child.",
-        });
-      }
-      return res.status(409).json({
+    if (existingRegistry && existingRegistry.role === "PARENT") {
+      return res.status(403).json({
         success: false,
-        message: "This device is already registered as a Child device.",
+        message:
+          "This physical device is already registered as a Parent device. It cannot be bound as a Child.",
       });
     }
 
@@ -89,21 +83,41 @@ export const bindChildDevice = async (req, res) => {
       });
     }
 
-    // Atomic transaction: Register device role + Create ChildDevice + Mark code used
-    const [, newChild] = await prisma.$transaction([
-      prisma.deviceRegistry.create({
-        data: {
+    // Generate cryptographically secure session token for the child device
+    const sessionToken = crypto.randomBytes(32).toString("hex");
+    const resolvedDeviceName =
+      deviceName || deviceModel || "Child Android Device";
+
+    // Atomic transaction: Register/update device role + Upsert ChildDevice + Mark code used
+    const [, child] = await prisma.$transaction([
+      prisma.deviceRegistry.upsert({
+        where: { hardwareId },
+        update: {
+          role: "CHILD",
+          deviceModel: deviceModel || null,
+        },
+        create: {
           hardwareId,
           role: "CHILD",
           deviceModel: deviceModel || null,
         },
       }),
-      prisma.childDevice.create({
-        data: {
-          hardwareId,
-          deviceName: deviceName || deviceModel || "Child Android Device",
-          deviceModel: deviceModel || null,
+      prisma.childDevice.upsert({
+        where: { hardwareId },
+        update: {
           parentId: bindingRecord.parentId,
+          deviceName: resolvedDeviceName,
+          deviceModel: deviceModel || null,
+          sessionToken,
+          isActive: true,
+        },
+        create: {
+          hardwareId,
+          parentId: bindingRecord.parentId,
+          deviceName: resolvedDeviceName,
+          deviceModel: deviceModel || null,
+          sessionToken,
+          isActive: true,
         },
       }),
       prisma.bindingCode.update({
@@ -114,55 +128,14 @@ export const bindChildDevice = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: "Child device successfully bound to parent account.",
-      child: newChild,
+      message: "Device paired successfully",
+      sessionToken,
+      child,
     });
   } catch (error) {
     return res.status(500).json({
       success: false,
       message: "Device binding failed.",
-    });
-  }
-};
-
-// 3. Central Device Role Check Endpoint (Used by both Parent & Child apps on launch)
-export const checkDeviceRole = async (req, res) => {
-  try {
-    const { hardwareId } = req.params;
-
-    const registry = await prisma.deviceRegistry.findUnique({
-      where: { hardwareId },
-    });
-
-    if (!registry) {
-      return res.status(200).json({
-        success: true,
-        isRegistered: false,
-        role: null,
-      });
-    }
-
-    if (registry.role === "CHILD") {
-      const child = await prisma.childDevice.findUnique({
-        where: { hardwareId },
-      });
-      return res.status(200).json({
-        success: true,
-        isRegistered: true,
-        role: "CHILD",
-        child,
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      isRegistered: true,
-      role: "PARENT",
-    });
-  } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message: "Failed to check device role.",
     });
   }
 };

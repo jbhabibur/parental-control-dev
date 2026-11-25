@@ -5,12 +5,16 @@ import {
   TouchableOpacity,
   TextInput,
   FlatList,
+  ScrollView,
+  Modal,
   StyleSheet,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
+import { AppLimitRulePayload } from './AppLimitsScreen';
 import { socket } from '../services/socketService';
+import apiClient from '../api/client';
 
 export interface ChildAppItem {
   id: string;
@@ -18,8 +22,10 @@ export interface ChildAppItem {
   appName: string;
   isSystemApp: boolean;
   isInstalled: boolean;
-  installedAt?: string;
-  uninstalledAt?: string | null;
+  isBlocked?: boolean;
+  isAlwaysAllowed?: boolean;
+  installedAt: string;
+  uninstalledAt: string | null;
 }
 
 export interface ChildDeviceItem {
@@ -30,9 +36,40 @@ export interface ChildDeviceItem {
   isActive: boolean;
   installedApps?: ChildAppItem[];
   uninstalledApps?: ChildAppItem[];
+  todayUsageByPackage?: Record<string, number>;
+  appLimitRules?: Array<
+    Omit<AppLimitRulePayload, 'apps'> & {
+      apps?: ChildAppItem[];
+      targetPackages?: string[];
+    }
+  >;
 }
 
+type RuleCategory = 'BLOCKED' | 'ALLOWED';
+
 type Props = NativeStackScreenProps<RootStackParamList, 'AppManagement'>;
+
+const formatUsageDuration = (mins?: number) => {
+  if (!mins || mins <= 0) return '0m';
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h > 0 && m > 0) return `${h}h ${m}m`;
+  if (h > 0) return `${h}h 0m`;
+  return `${m}m`;
+};
+
+const formatRuleSubtitle = (rule: AppLimitRulePayload) => {
+  if (rule.limitType === 'TOTAL_TIME') {
+    const h = Math.floor(rule.totalMinutes / 60);
+    const m = rule.totalMinutes % 60;
+    const dur = h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+    return `Total Limit • ${dur}/day`;
+  }
+  if (rule.limitType === 'INDIVIDUAL_TIME') {
+    return `Individual Limits • ${rule.apps.length} apps`;
+  }
+  return `Downtime • ${rule.downtimeStart} - ${rule.downtimeEnd}`;
+};
 
 const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
   const initialDevice = route.params?.device as ChildDeviceItem;
@@ -42,32 +79,194 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     'MANAGEMENT',
   );
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedPackages, setSelectedPackages] = useState<string[]>([]);
   const [installedApps, setInstalledApps] = useState<ChildAppItem[]>(
     initialDevice?.installedApps || [],
   );
 
-  // Listen for live app sync updates from the child device
+  // Live today's screen time per packageName (hydrated from socket & updated in real time)
+  const [todayUsageMap, setTodayUsageMap] = useState<Record<string, number>>(
+    initialDevice?.todayUsageByPackage || {},
+  );
+
+  // Separate selected package lists for Blocked & Always Allowed (hydrated from DB)
+  const [blockedPackages, setBlockedPackages] = useState<string[]>(() =>
+    (initialDevice?.installedApps || [])
+      .filter(app => app.isBlocked)
+      .map(app => app.packageName),
+  );
+  const [allowedPackages, setAllowedPackages] = useState<string[]>(() =>
+    (initialDevice?.installedApps || [])
+      .filter(app => app.isAlwaysAllowed)
+      .map(app => app.packageName),
+  );
+
+  // Saved App Time Limit rules (hydrated from DB & updated via AppLimitsScreen)
+  const [savedLimitRules, setSavedLimitRules] = useState<AppLimitRulePayload[]>(
+    () => {
+      const rawRules = initialDevice?.appLimitRules || [];
+      const allApps = initialDevice?.installedApps || [];
+      return rawRules.map(rule => ({
+        ...rule,
+        remark: rule.remark || '',
+        downtimeStart: rule.downtimeStart || '10:00 PM',
+        downtimeEnd: rule.downtimeEnd || '07:00 AM',
+        geofenceName: rule.geofenceName || 'Geofence Zone',
+        apps:
+          rule.apps ||
+          allApps.filter(app =>
+            (rule.targetPackages || []).includes(app.packageName),
+          ),
+      }));
+    },
+  );
+
+  // Active section for "Add Apps" Modal
+  const [activeModalCategory, setActiveModalCategory] =
+    useState<RuleCategory | null>(null);
+  const [modalDraftSelection, setModalDraftSelection] = useState<string[]>([]);
+
+  // Remove Confirmation Modal state (for Blocked, Allowed, or Limit Rules)
+  const [removalTarget, setRemovalTarget] = useState<
+    | { type: 'APP'; app: ChildAppItem; category: RuleCategory }
+    | { type: 'LIMIT_RULE'; rule: AppLimitRulePayload }
+    | null
+  >(null);
+
+  // Fetch latest persisted rules & apps from backend REST API on mount
   useEffect(() => {
+    const fetchLatestAppManagement = async () => {
+      if (!initialDevice?.id) return;
+      try {
+        const res = await apiClient.get(`/app-management/${initialDevice.id}`);
+        const data = res.data?.data;
+        if (!data) return;
+
+        if (Array.isArray(data.apps)) {
+          setInstalledApps(data.apps);
+        }
+        if (Array.isArray(data.blockedPackages)) {
+          setBlockedPackages(data.blockedPackages);
+        }
+        if (Array.isArray(data.allowedPackages)) {
+          setAllowedPackages(data.allowedPackages);
+        }
+        if (Array.isArray(data.appLimitRules)) {
+          const appsSource: ChildAppItem[] = data.apps || installedApps;
+          setSavedLimitRules(
+            data.appLimitRules.map((rule: any) => ({
+              ...rule,
+              remark: rule.remark || '',
+              downtimeStart: rule.downtimeStart || '10:00 PM',
+              downtimeEnd: rule.downtimeEnd || '07:00 AM',
+              geofenceName: rule.geofenceName || 'Geofence Zone',
+              apps: appsSource.filter(app =>
+                (rule.targetPackages || []).includes(app.packageName),
+              ),
+            })),
+          );
+        }
+      } catch (err) {
+        console.log('App management initial fetch skipped:', err);
+      }
+    };
+
+    fetchLatestAppManagement();
+  }, [initialDevice?.id]);
+
+  // Listen for live app & usage sync updates from the child device
+  useEffect(() => {
+    const handleFamilySync = (payload: { devices?: ChildDeviceItem[] }) => {
+      const matched = payload?.devices?.find(d => d.id === initialDevice?.id);
+      if (!matched) return;
+
+      if (Array.isArray(matched.installedApps)) {
+        setInstalledApps(matched.installedApps);
+        setBlockedPackages(
+          matched.installedApps
+            .filter(a => a.isBlocked)
+            .map(a => a.packageName),
+        );
+        setAllowedPackages(
+          matched.installedApps
+            .filter(a => a.isAlwaysAllowed)
+            .map(a => a.packageName),
+        );
+      }
+      if (matched.todayUsageByPackage) {
+        setTodayUsageMap(matched.todayUsageByPackage);
+      }
+    };
+
     const handleAppsUpdated = (payload: {
       deviceId: string;
       installedApps: ChildAppItem[];
     }) => {
       if (payload.deviceId === initialDevice?.id) {
-        setInstalledApps(payload.installedApps || []);
+        const updatedApps = payload.installedApps || [];
+        setInstalledApps(updatedApps);
+        setBlockedPackages(
+          updatedApps.filter(a => a.isBlocked).map(a => a.packageName),
+        );
+        setAllowedPackages(
+          updatedApps.filter(a => a.isAlwaysAllowed).map(a => a.packageName),
+        );
       }
     };
 
+    const handleUsageSynced = (payload: {
+      deviceId?: string;
+      todayUsageByPackage?: Record<string, number>;
+    }) => {
+      if (
+        payload?.deviceId === initialDevice?.id &&
+        payload.todayUsageByPackage
+      ) {
+        setTodayUsageMap(prev => ({
+          ...prev,
+          ...payload.todayUsageByPackage,
+        }));
+      }
+    };
+
+    socket.on('family:sync', handleFamilySync);
     socket.on('parent:apps_updated', handleAppsUpdated);
+    socket.on('parent:usage_synced', handleUsageSynced);
+
     return () => {
+      socket.off('family:sync', handleFamilySync);
       socket.off('parent:apps_updated', handleAppsUpdated);
+      socket.off('parent:usage_synced', handleUsageSynced);
     };
   }, [initialDevice?.id]);
 
-  // Filter apps for the 'Applications' tab
-  const filteredApps = useMemo(() => {
-    const userApps = installedApps.filter(app => !app.isSystemApp);
+  // User-installed apps only
+  const userApps = useMemo(
+    () => installedApps.filter(app => !app.isSystemApp),
+    [installedApps],
+  );
 
+  // Set of all package names currently under any App Time Limit rule
+  const limitedPackagesSet = useMemo(() => {
+    const pkgSet = new Set<string>();
+    savedLimitRules.forEach(rule => {
+      rule.apps?.forEach(app => pkgSet.add(app.packageName));
+    });
+    return pkgSet;
+  }, [savedLimitRules]);
+
+  // Resolved app lists per section
+  const blockedAppsList = useMemo(
+    () => userApps.filter(app => blockedPackages.includes(app.packageName)),
+    [userApps, blockedPackages],
+  );
+
+  const allowedAppsList = useMemo(
+    () => userApps.filter(app => allowedPackages.includes(app.packageName)),
+    [userApps, allowedPackages],
+  );
+
+  // Filtered apps for the 'Applications' tab
+  const filteredApps = useMemo(() => {
     if (!searchQuery.trim()) {
       return userApps;
     }
@@ -78,14 +277,113 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
         app.appName.toLowerCase().includes(q) ||
         app.packageName.toLowerCase().includes(q),
     );
-  }, [installedApps, searchQuery]);
+  }, [userApps, searchQuery]);
 
-  const toggleSelectApp = (packageName: string) => {
-    setSelectedPackages(prev =>
+  // Open "Add Apps" modal for Blocked or Always Allowed
+  const openRuleSelectorModal = (category: RuleCategory) => {
+    setActiveModalCategory(category);
+    if (category === 'BLOCKED') {
+      setModalDraftSelection([...blockedPackages]);
+    } else {
+      setModalDraftSelection([...allowedPackages]);
+    }
+  };
+
+  const toggleDraftSelection = (packageName: string) => {
+    setModalDraftSelection(prev =>
       prev.includes(packageName)
         ? prev.filter(pkg => pkg !== packageName)
         : [...prev, packageName],
     );
+  };
+
+  const confirmModalSelection = () => {
+    if (!activeModalCategory) return;
+
+    if (activeModalCategory === 'BLOCKED') {
+      setBlockedPackages(modalDraftSelection);
+      setAllowedPackages(prev =>
+        prev.filter(pkg => !modalDraftSelection.includes(pkg)),
+      );
+      if (initialDevice?.id && socket.connected) {
+        socket.emit('parent:update_blocked_apps', {
+          deviceId: initialDevice.id,
+          blockedPackages: modalDraftSelection,
+        });
+      }
+    } else {
+      setAllowedPackages(modalDraftSelection);
+      setBlockedPackages(prev =>
+        prev.filter(pkg => !modalDraftSelection.includes(pkg)),
+      );
+      if (initialDevice?.id && socket.connected) {
+        socket.emit('parent:update_allowed_apps', {
+          deviceId: initialDevice.id,
+          allowedPackages: modalDraftSelection,
+        });
+      }
+    }
+
+    setActiveModalCategory(null);
+  };
+
+  const confirmRemoval = () => {
+    if (!removalTarget) return;
+
+    if (removalTarget.type === 'LIMIT_RULE') {
+      const updatedRules = savedLimitRules.filter(
+        r => r.id !== removalTarget.rule.id,
+      );
+      setSavedLimitRules(updatedRules);
+      if (initialDevice?.id && socket.connected) {
+        socket.emit('parent:delete_app_limit', {
+          deviceId: initialDevice.id,
+          ruleId: removalTarget.rule.id,
+        });
+      }
+    } else {
+      const { app, category } = removalTarget;
+      if (category === 'BLOCKED') {
+        const updated = blockedPackages.filter(pkg => pkg !== app.packageName);
+        setBlockedPackages(updated);
+        if (initialDevice?.id && socket.connected) {
+          socket.emit('parent:update_blocked_apps', {
+            deviceId: initialDevice.id,
+            blockedPackages: updated,
+          });
+        }
+      } else {
+        const updated = allowedPackages.filter(pkg => pkg !== app.packageName);
+        setAllowedPackages(updated);
+        if (initialDevice?.id && socket.connected) {
+          socket.emit('parent:update_allowed_apps', {
+            deviceId: initialDevice.id,
+            allowedPackages: updated,
+          });
+        }
+      }
+    }
+
+    setRemovalTarget(null);
+  };
+
+  // Navigate to separate AppLimitsScreen (Create or Edit)
+  const navigateToAppLimits = (existingRule?: AppLimitRulePayload) => {
+    navigation.navigate('AppLimits', {
+      device: {
+        ...initialDevice,
+        installedApps,
+      },
+      existingRule,
+      onSaveRule: (savedRule: AppLimitRulePayload) => {
+        setSavedLimitRules(prev => {
+          const exists = prev.some(r => r.id === savedRule.id);
+          return exists
+            ? prev.map(r => (r.id === savedRule.id ? savedRule : r))
+            : [...prev, savedRule];
+        });
+      },
+    });
   };
 
   const formatTimestamp = (isoDate?: string) => {
@@ -94,39 +392,128 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
 
-  const renderAppRow = ({ item }: { item: ChildAppItem }) => {
-    const isSelected = selectedPackages.includes(item.packageName);
+  // Reusable nested app list rendered directly under Blocked / Allowed sections
+  const renderSectionApps = (apps: ChildAppItem[], category: RuleCategory) => {
+    if (apps.length === 0) return null;
+
+    return (
+      <View style={styles.nestedAppsWrapper}>
+        {apps.map(item => (
+          <View key={item.packageName} style={styles.cleanAppRow}>
+            <View style={styles.cleanAppIconBox}>
+              <Text style={styles.cleanAppIconLetter}>
+                {item.appName ? item.appName.charAt(0).toUpperCase() : '?'}
+              </Text>
+            </View>
+
+            <Text style={styles.cleanAppName} numberOfLines={1}>
+              {item.appName}
+            </Text>
+
+            <View style={styles.cleanRowActions}>
+              <TouchableOpacity
+                style={styles.removeIconBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                onPress={() =>
+                  setRemovalTarget({ type: 'APP', app: item, category })
+                }
+              >
+                <Text style={styles.removeIconText}>✕</Text>
+              </TouchableOpacity>
+
+              <Text style={styles.cleanRowChevron}>›</Text>
+            </View>
+          </View>
+        ))}
+      </View>
+    );
+  };
+
+  // Row renderer for 'Applications' tab with 3 State Icons (Always Allowed, Limited, Blocked) + Live Usage
+  const renderApplicationRow = ({ item }: { item: ChildAppItem }) => {
+    const isBlocked = blockedPackages.includes(item.packageName);
+    const isAllowed = allowedPackages.includes(item.packageName);
+    const isLimited = limitedPackagesSet.has(item.packageName);
+    const matchingRule = savedLimitRules.find(r =>
+      r.apps?.some(a => a.packageName === item.packageName),
+    );
+    const todayMinutes = todayUsageMap[item.packageName] || 0;
 
     return (
       <TouchableOpacity
         style={styles.appRow}
         activeOpacity={0.7}
-        onPress={() => toggleSelectApp(item.packageName)}
+        onPress={() =>
+          navigation.navigate('AppDetailUsage', {
+            device: {
+              ...initialDevice,
+              installedApps,
+              todayUsageByPackage: todayUsageMap,
+            },
+            app: item,
+            isBlocked,
+            isAlwaysAllowed: isAllowed,
+            activeLimitRule: matchingRule,
+          })
+        }
       >
-        {/* Selection Radio Circle */}
-        <View
-          style={[styles.radioCircle, isSelected && styles.radioCircleSelected]}
-        >
-          {isSelected && <View style={styles.radioInnerDot} />}
-        </View>
-
-        {/* App Avatar Icon */}
+        {/* App Avatar */}
         <View style={styles.appIconBox}>
           <Text style={styles.appIconLetter}>
             {item.appName ? item.appName.charAt(0).toUpperCase() : '?'}
           </Text>
         </View>
 
-        {/* App Name */}
-        <Text style={styles.appNameText} numberOfLines={1}>
-          {item.appName}
-        </Text>
+        {/* App Name + Today's Usage Pill */}
+        <View style={styles.appInfoCol}>
+          <View style={styles.appNameWithUsageRow}>
+            <Text style={styles.appNameText} numberOfLines={1}>
+              {item.appName}
+            </Text>
+            <View
+              style={[
+                styles.usagePill,
+                todayMinutes > 0 && styles.usagePillActive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.usagePillText,
+                  todayMinutes > 0 && styles.usagePillTextActive,
+                ]}
+              >
+                {formatUsageDuration(todayMinutes)}
+              </Text>
+            </View>
+          </View>
+        </View>
 
-        {/* Timestamp & Chevron */}
+        {/* Right Side: State Icon (Blocked / Limited / Always Allowed) + Timestamp + Chevron */}
         <View style={styles.rightMeta}>
-          <Text style={styles.timeText}>
-            {formatTimestamp(item.installedAt)}
-          </Text>
+          {isBlocked && (
+            <View style={styles.stateIconBlocked}>
+              <Text style={styles.stateIconText}>🚫</Text>
+            </View>
+          )}
+
+          {!isBlocked && isLimited && (
+            <View style={styles.stateIconLimited}>
+              <Text style={styles.stateIconText}>⏱</Text>
+            </View>
+          )}
+
+          {!isBlocked && !isLimited && isAllowed && (
+            <View style={styles.stateIconAllowed}>
+              <Text style={styles.stateInfinityText}>∞</Text>
+            </View>
+          )}
+
+          {!isBlocked && !isLimited && !isAllowed && (
+            <Text style={styles.timeText}>
+              {formatTimestamp(item.installedAt)}
+            </Text>
+          )}
+
           <Text style={styles.rowChevron}>›</Text>
         </View>
       </TouchableOpacity>
@@ -199,15 +586,19 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
         </TouchableOpacity>
       </View>
 
-      {/* TAB 1: App Management (Default - Rules & Controls) */}
+      {/* TAB 1: App Management */}
       {activeTab === 'MANAGEMENT' ? (
-        <View style={styles.managementContainer}>
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{ paddingBottom: 28 }}
+        >
+          {/* Managed Device Summary */}
           <View style={styles.summaryBox}>
             <View>
               <Text style={styles.summaryTitle}>Managed Device</Text>
               <Text style={styles.summarySubtitle}>
                 {initialDevice?.deviceName || 'Child Device'} •{' '}
-                {filteredApps.length} User Apps
+                {userApps.length} User Apps
               </Text>
             </View>
             <TouchableOpacity
@@ -218,44 +609,139 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
             </TouchableOpacity>
           </View>
 
-          <View style={styles.ruleCard}>
-            <View style={styles.ruleRow}>
-              <View style={styles.ruleTextGroup}>
-                <Text style={styles.ruleTitle}>Always Allowed Apps</Text>
-                <Text style={styles.ruleDesc}>
-                  Apps permitted even during Downtime or Instant Block
-                </Text>
-              </View>
-              <Text style={styles.ruleCount}>0 ›</Text>
-            </View>
-
-            <View style={styles.divider} />
-
-            <View style={styles.ruleRow}>
+          {/* SECTION 1: Blocked Apps */}
+          <View style={styles.sectionCard}>
+            <TouchableOpacity
+              style={styles.ruleRow}
+              activeOpacity={0.7}
+              onPress={() => openRuleSelectorModal('BLOCKED')}
+            >
               <View style={styles.ruleTextGroup}>
                 <Text style={styles.ruleTitle}>Blocked Apps</Text>
                 <Text style={styles.ruleDesc}>
                   Apps restricted from opening on the child's device
                 </Text>
               </View>
-              <Text style={styles.ruleCount}>0 ›</Text>
-            </View>
+              <Text
+                style={
+                  blockedAppsList.length > 0
+                    ? styles.ruleCountActive
+                    : styles.ruleCount
+                }
+              >
+                {blockedAppsList.length} ›
+              </Text>
+            </TouchableOpacity>
 
-            <View style={styles.divider} />
+            {renderSectionApps(blockedAppsList, 'BLOCKED')}
+          </View>
 
-            <View style={styles.ruleRow}>
+          {/* SECTION 2: Always Allowed Apps */}
+          <View style={styles.sectionCard}>
+            <TouchableOpacity
+              style={styles.ruleRow}
+              activeOpacity={0.7}
+              onPress={() => openRuleSelectorModal('ALLOWED')}
+            >
+              <View style={styles.ruleTextGroup}>
+                <Text style={styles.ruleTitle}>Always Allowed Apps</Text>
+                <Text style={styles.ruleDesc}>
+                  Apps permitted even during Downtime or Instant Block
+                </Text>
+              </View>
+              <Text
+                style={
+                  allowedAppsList.length > 0
+                    ? styles.ruleCountActive
+                    : styles.ruleCount
+                }
+              >
+                {allowedAppsList.length} ›
+              </Text>
+            </TouchableOpacity>
+
+            {renderSectionApps(allowedAppsList, 'ALLOWED')}
+          </View>
+
+          {/* SECTION 3: App Time Limits (Navigates to separate AppLimitsScreen) */}
+          <View style={styles.sectionCard}>
+            <TouchableOpacity
+              style={styles.ruleRow}
+              activeOpacity={0.7}
+              onPress={() => navigateToAppLimits()}
+            >
               <View style={styles.ruleTextGroup}>
                 <Text style={styles.ruleTitle}>App Time Limits</Text>
                 <Text style={styles.ruleDesc}>
-                  Set daily usage durations for specific apps
+                  Set daily usage durations, downtime & geofence limits
                 </Text>
               </View>
-              <Text style={styles.ruleCount}>0 ›</Text>
-            </View>
+              <Text
+                style={
+                  savedLimitRules.length > 0
+                    ? styles.ruleCountActive
+                    : styles.ruleCount
+                }
+              >
+                {savedLimitRules.length} ›
+              </Text>
+            </TouchableOpacity>
+
+            {/* Saved App Limit Rules Directly Under App Time Limits */}
+            {savedLimitRules.length > 0 && (
+              <View style={styles.nestedAppsWrapper}>
+                {savedLimitRules.map(rule => {
+                  const title =
+                    rule.remark ||
+                    (rule.apps.length > 0
+                      ? rule.apps.map(a => a.appName).join(', ')
+                      : 'Time Limit Rule');
+
+                  return (
+                    <TouchableOpacity
+                      key={rule.id}
+                      style={styles.cleanAppRow}
+                      activeOpacity={0.7}
+                      onPress={() => navigateToAppLimits(rule)}
+                    >
+                      <View style={styles.cleanAppIconBox}>
+                        <Text style={styles.cleanAppIconLetter}>⏱</Text>
+                      </View>
+
+                      <View style={styles.limitInfoCol}>
+                        <Text style={styles.cleanAppName} numberOfLines={1}>
+                          {title}
+                        </Text>
+                        <Text style={styles.limitSubText} numberOfLines={1}>
+                          {formatRuleSubtitle(rule)}
+                          {rule.geofenceEnabled
+                            ? ` • 📍 ${rule.geofenceName}`
+                            : ''}
+                        </Text>
+                      </View>
+
+                      <View style={styles.cleanRowActions}>
+                        <TouchableOpacity
+                          style={styles.removeIconBtn}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          onPress={() =>
+                            setRemovalTarget({ type: 'LIMIT_RULE', rule })
+                          }
+                        >
+                          <Text style={styles.removeIconText}>✕</Text>
+                        </TouchableOpacity>
+
+                        <Text style={styles.cleanRowChevron}>›</Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
           </View>
-        </View>
+        </ScrollView>
       ) : (
-        /* TAB 2: Applications (Search + Full App List) */
+        /* TAB 2: Applications (Search + All Apps with 3 State Icons) */
         <>
           <View style={styles.searchBar}>
             <Text style={styles.searchIcon}>🔍</Text>
@@ -273,12 +759,21 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
               <Text style={styles.listSectionTitle}>
                 Recently Added ({filteredApps.length})
               </Text>
+
+              {/* Legend for the 3 State Icons */}
+              <View style={styles.legendRow}>
+                <Text style={styles.legendItem}>
+                  <Text style={styles.legendInfinity}>∞</Text> Always
+                </Text>
+                <Text style={styles.legendItem}>⏱ Limit</Text>
+                <Text style={styles.legendItem}>🚫 Block</Text>
+              </View>
             </View>
 
             <FlatList
               data={filteredApps}
               keyExtractor={item => item.packageName}
-              renderItem={renderAppRow}
+              renderItem={renderApplicationRow}
               showsVerticalScrollIndicator={false}
               ListEmptyComponent={
                 <Text style={styles.emptyText}>No apps found.</Text>
@@ -287,6 +782,150 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
           </View>
         </>
       )}
+
+      {/* ========================================== */}
+      {/* MODAL 1: ADD APPS SELECTOR                 */}
+      {/* ========================================== */}
+      <Modal
+        visible={Boolean(activeModalCategory)}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setActiveModalCategory(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.addAppsSheet}>
+            <Text style={styles.modalSheetTitle}>Add Apps</Text>
+
+            <View style={styles.modalListBox}>
+              <View style={styles.modalCategoryHeader}>
+                <Text style={styles.modalCategoryText}>
+                  Installed Apps ({userApps.length})
+                </Text>
+              </View>
+
+              <FlatList
+                data={userApps}
+                keyExtractor={item => item.packageName}
+                showsVerticalScrollIndicator={false}
+                renderItem={({ item }) => {
+                  const isChecked = modalDraftSelection.includes(
+                    item.packageName,
+                  );
+
+                  return (
+                    <TouchableOpacity
+                      style={styles.modalAppRow}
+                      activeOpacity={0.7}
+                      onPress={() => toggleDraftSelection(item.packageName)}
+                    >
+                      <View
+                        style={[
+                          styles.radioCircle,
+                          isChecked && styles.radioCircleSelected,
+                        ]}
+                      >
+                        {isChecked && <View style={styles.radioInnerDot} />}
+                      </View>
+
+                      <View style={styles.appIconBox}>
+                        <Text style={styles.appIconLetter}>
+                          {item.appName
+                            ? item.appName.charAt(0).toUpperCase()
+                            : '?'}
+                        </Text>
+                      </View>
+
+                      <Text style={styles.modalAppName} numberOfLines={1}>
+                        {item.appName}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                }}
+              />
+            </View>
+
+            <TouchableOpacity
+              style={[
+                styles.okButton,
+                modalDraftSelection.length > 0 && styles.okButtonActive,
+              ]}
+              activeOpacity={0.85}
+              onPress={confirmModalSelection}
+            >
+              <Text style={styles.okButtonText}>
+                OK
+                {modalDraftSelection.length > 0
+                  ? ` (${modalDraftSelection.length})`
+                  : ''}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.cancelButton}
+              onPress={() => setActiveModalCategory(null)}
+            >
+              <Text style={styles.cancelButtonText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ========================================== */}
+      {/* MODAL 2: REMOVE CONFIRMATION               */}
+      {/* ========================================== */}
+      <Modal
+        visible={Boolean(removalTarget)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setRemovalTarget(null)}
+      >
+        <View style={styles.confirmBackdrop}>
+          <View style={styles.confirmCard}>
+            <Text style={styles.confirmTitle}>
+              {removalTarget?.type === 'LIMIT_RULE'
+                ? 'Delete Time Limit Rule?'
+                : `Remove from ${
+                    removalTarget?.category === 'BLOCKED'
+                      ? 'Blocked Apps'
+                      : 'Always Allowed Apps'
+                  }?`}
+            </Text>
+            <Text style={styles.confirmMessage}>
+              {removalTarget?.type === 'LIMIT_RULE' ? (
+                'Are you sure you want to remove this app time limit rule?'
+              ) : (
+                <>
+                  Are you sure you want to remove{' '}
+                  <Text style={styles.confirmAppName}>
+                    {removalTarget?.app.appName}
+                  </Text>{' '}
+                  from{' '}
+                  {removalTarget?.category === 'BLOCKED'
+                    ? 'Blocked Apps'
+                    : 'Always Allowed Apps'}
+                  ?
+                </>
+              )}
+            </Text>
+
+            <View style={styles.confirmActions}>
+              <TouchableOpacity
+                style={styles.confirmCancelBtn}
+                onPress={() => setRemovalTarget(null)}
+              >
+                <Text style={styles.confirmCancelText}>Cancel</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.confirmRemoveBtn}
+                onPress={confirmRemoval}
+              >
+                <Text style={styles.confirmRemoveText}>Remove</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -380,9 +1019,6 @@ const styles = StyleSheet.create({
   tabLabelActive: {
     color: '#2563EB',
   },
-  managementContainer: {
-    flex: 1,
-  },
   summaryBox: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -413,11 +1049,12 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
-  ruleCard: {
+  sectionCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 18,
     paddingHorizontal: 16,
-    paddingVertical: 6,
+    paddingVertical: 4,
+    marginBottom: 12,
   },
   ruleRow: {
     flexDirection: 'row',
@@ -430,7 +1067,7 @@ const styles = StyleSheet.create({
     marginRight: 12,
   },
   ruleTitle: {
-    fontSize: 15,
+    fontSize: 15.5,
     fontWeight: '600',
     color: '#111827',
   },
@@ -444,9 +1081,74 @@ const styles = StyleSheet.create({
     color: '#9CA3AF',
     fontWeight: '600',
   },
-  divider: {
-    height: 1,
-    backgroundColor: '#F3F4F6',
+  ruleCountActive: {
+    fontSize: 14,
+    color: '#2563EB',
+    fontWeight: '700',
+  },
+  nestedAppsWrapper: {
+    borderTopWidth: 1,
+    borderTopColor: '#F3F4F6',
+    paddingTop: 4,
+    paddingBottom: 6,
+  },
+  cleanAppRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 11,
+  },
+  cleanAppIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 14,
+  },
+  cleanAppIconLetter: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#2563EB',
+  },
+  limitInfoCol: {
+    flex: 1,
+    marginRight: 10,
+  },
+  cleanAppName: {
+    flex: 1,
+    fontSize: 15.5,
+    fontWeight: '500',
+    color: '#1F2937',
+    marginRight: 10,
+  },
+  limitSubText: {
+    fontSize: 12,
+    color: '#6B7280',
+    marginTop: 2,
+  },
+  cleanRowActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  removeIconBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  removeIconText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#DC2626',
+  },
+  cleanRowChevron: {
+    fontSize: 20,
+    color: '#9CA3AF',
+    fontWeight: '400',
   },
   searchBar: {
     flexDirection: 'row',
@@ -476,6 +1178,9 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   listSectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     paddingBottom: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#F3F4F6',
@@ -486,10 +1191,170 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#4B5563',
   },
+  legendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  legendItem: {
+    fontSize: 11,
+    color: '#6B7280',
+    fontWeight: '500',
+  },
+  legendInfinity: {
+    color: '#10B981',
+    fontWeight: '800',
+    fontSize: 13,
+  },
   appRow: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 12,
+  },
+  appIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
+  appIconLetter: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#2563EB',
+  },
+  appInfoCol: {
+    flex: 1,
+    marginRight: 8,
+  },
+  appNameWithUsageRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  appNameText: {
+    fontSize: 15,
+    fontWeight: '500',
+    color: '#111827',
+    flexShrink: 1,
+  },
+  usagePill: {
+    backgroundColor: '#F3F4F6',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  usagePillActive: {
+    backgroundColor: '#EFF6FF',
+  },
+  usagePillText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#9CA3AF',
+  },
+  usagePillTextActive: {
+    color: '#2563EB',
+  },
+  rightMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  // 3 State Icons beside App Name
+  stateIconBlocked: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stateIconLimited: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#FEF3C7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stateIconAllowed: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#D1FAE5',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stateIconText: {
+    fontSize: 12,
+  },
+  stateInfinityText: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#10B981',
+    lineHeight: 18,
+  },
+  timeText: {
+    fontSize: 12,
+    color: '#9CA3AF',
+  },
+  rowChevron: {
+    fontSize: 18,
+    color: '#9CA3AF',
+  },
+  emptyText: {
+    textAlign: 'center',
+    color: '#9CA3AF',
+    marginTop: 24,
+    fontSize: 14,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'flex-end',
+  },
+  addAppsSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 24,
+    maxHeight: '85%',
+  },
+  modalSheetTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#111827',
+    textAlign: 'center',
+    marginBottom: 14,
+  },
+  modalListBox: {
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    maxHeight: 420,
+    marginBottom: 16,
+  },
+  modalCategoryHeader: {
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F3F4F6',
+    marginBottom: 6,
+  },
+  modalCategoryText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#4B5563',
+  },
+  modalAppRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
   },
   radioCircle: {
     width: 22,
@@ -510,45 +1375,91 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     backgroundColor: '#2563EB',
   },
-  appIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    backgroundColor: '#EFF6FF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-  },
-  appIconLetter: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#2563EB',
-  },
-  appNameText: {
+  modalAppName: {
     flex: 1,
     fontSize: 15,
     fontWeight: '500',
     color: '#111827',
-    marginRight: 8,
   },
-  rightMeta: {
-    flexDirection: 'row',
+  okButton: {
+    backgroundColor: '#93B4F8',
+    borderRadius: 24,
+    paddingVertical: 13,
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  okButtonActive: {
+    backgroundColor: '#2563EB',
+  },
+  okButtonText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  cancelButton: {
+    paddingVertical: 8,
     alignItems: 'center',
   },
-  timeText: {
-    fontSize: 12,
-    color: '#9CA3AF',
-    marginRight: 4,
+  cancelButtonText: {
+    color: '#6B7280',
+    fontSize: 15,
+    fontWeight: '600',
   },
-  rowChevron: {
-    fontSize: 18,
-    color: '#9CA3AF',
+  confirmBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 28,
   },
-  emptyText: {
-    textAlign: 'center',
-    color: '#9CA3AF',
-    marginTop: 24,
+  confirmCard: {
+    width: '100%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 20,
+  },
+  confirmTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#111827',
+    marginBottom: 8,
+  },
+  confirmMessage: {
     fontSize: 14,
+    color: '#4B5563',
+    lineHeight: 20,
+    marginBottom: 18,
+  },
+  confirmAppName: {
+    fontWeight: '700',
+    color: '#111827',
+  },
+  confirmActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+  },
+  confirmCancelBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: '#F3F4F6',
+  },
+  confirmCancelText: {
+    color: '#374151',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  confirmRemoveBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: '#DC2626',
+  },
+  confirmRemoveText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '600',
   },
 });
 

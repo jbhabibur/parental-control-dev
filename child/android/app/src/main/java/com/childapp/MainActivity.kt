@@ -1,4 +1,4 @@
-package com.childapp
+package com.childapp // Defines the app's package namespace
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate

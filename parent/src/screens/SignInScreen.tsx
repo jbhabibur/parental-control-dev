@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   View,
   Text,
@@ -43,6 +43,19 @@ interface SignInResponse {
 
 type Props = NativeStackScreenProps<RootStackParamList, 'SignIn'>;
 
+// Clean Eye On / Off Icon Component (Zero external dependency)
+const EyeToggleIcon: React.FC<{ visible: boolean }> = ({ visible }) => (
+  <View style={styles.eyeGraphicBox}>
+    {/* Outer Eye Shape */}
+    <View style={styles.eyeOuter}>
+      {/* Inner Pupil */}
+      <View style={styles.eyePupil} />
+    </View>
+    {/* Diagonal Slash when password is hidden */}
+    {!visible && <View style={styles.eyeSlash} />}
+  </View>
+);
+
 // ==========================================
 // 2. SERVICE (API & Device Logic)
 // ==========================================
@@ -73,7 +86,20 @@ const signInService = async (
 const SignInScreen: React.FC<Props> = ({ navigation }) => {
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
+  const [showPassword, setShowPassword] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
+
+  const scrollViewRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+
+  // Smoothly scroll focused input above the keyboard
+  const handleInputFocus = (scrollYOffset: number) => {
+    setTimeout(() => {
+      scrollViewRef.current?.scrollTo({
+        y: scrollYOffset,
+        animated: true,
+      });
+    }, 150);
+  };
 
   const handleSignIn = async (): Promise<void> => {
     if (!email.trim() || !password) {
@@ -108,21 +134,18 @@ const SignInScreen: React.FC<Props> = ({ navigation }) => {
   return (
     <SafeAreaView style={styles.container}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
         style={styles.flexOne}
       >
         <ScrollView
+          ref={scrollViewRef}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
-          {/* Top Header Bar */}
+          {/* Top Header Bar (Back button removed as SignIn is the initial screen) */}
           <View style={styles.topBar}>
-            <TouchableOpacity
-              onPress={() => navigation.canGoBack() && navigation.goBack()}
-              style={styles.iconButton}
-            >
-              <Text style={styles.backIcon}>←</Text>
-            </TouchableOpacity>
             <TouchableOpacity style={styles.iconButton}>
               <Text style={styles.dotsIcon}>•••</Text>
             </TouchableOpacity>
@@ -148,18 +171,29 @@ const SignInScreen: React.FC<Props> = ({ navigation }) => {
             autoCorrect={false}
             value={email}
             onChangeText={setEmail}
+            onFocus={() => handleInputFocus(80)}
           />
 
-          {/* Password Input */}
+          {/* Password Input with Eye On/Off Icon */}
           <Text style={styles.label}>Password</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="Please enter password"
-            placeholderTextColor="#9CA3AF"
-            secureTextEntry
-            value={password}
-            onChangeText={setPassword}
-          />
+          <View style={styles.passwordWrapper}>
+            <TextInput
+              style={styles.passwordField}
+              placeholder="Please enter password"
+              placeholderTextColor="#9CA3AF"
+              secureTextEntry={!showPassword}
+              value={password}
+              onChangeText={setPassword}
+              onFocus={() => handleInputFocus(160)}
+            />
+            <TouchableOpacity
+              style={styles.eyeButton}
+              onPress={() => setShowPassword(prev => !prev)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <EyeToggleIcon visible={showPassword} />
+            </TouchableOpacity>
+          </View>
 
           {/* Forgot Password */}
           <TouchableOpacity
@@ -228,16 +262,12 @@ const styles = StyleSheet.create({
   },
   topBar: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    justifyContent: 'flex-end',
     alignItems: 'center',
     marginBottom: 24,
   },
   iconButton: {
     padding: 4,
-  },
-  backIcon: {
-    fontSize: 24,
-    color: '#1F2937',
   },
   dotsIcon: {
     fontSize: 18,
@@ -278,6 +308,54 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: '#111827',
     marginBottom: 18,
+  },
+  passwordWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F3F4F6',
+    borderRadius: 10,
+    paddingLeft: 16,
+    paddingRight: 12,
+    marginBottom: 18,
+  },
+  passwordField: {
+    flex: 1,
+    paddingVertical: 14,
+    fontSize: 15,
+    color: '#111827',
+  },
+  eyeButton: {
+    padding: 6,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  eyeGraphicBox: {
+    width: 24,
+    height: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  eyeOuter: {
+    width: 20,
+    height: 12,
+    borderRadius: 10,
+    borderWidth: 1.8,
+    borderColor: '#6B7280',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  eyePupil: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#6B7280',
+  },
+  eyeSlash: {
+    position: 'absolute',
+    width: 22,
+    height: 1.8,
+    backgroundColor: '#6B7280',
+    transform: [{ rotate: '-45deg' }],
   },
   forgotButton: {
     alignSelf: 'flex-end',

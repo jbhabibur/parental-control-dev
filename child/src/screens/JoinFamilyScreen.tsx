@@ -16,6 +16,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import apiClient from '../api/client';
 import { getDevicePayload } from '../utils/deviceInfo';
+import { saveChildSession } from '../utils/childSession';
 import {
   RootStackParamList,
   ChildDeviceData,
@@ -34,6 +35,7 @@ interface BindChildPayload {
 interface BindChildResponse {
   success: boolean;
   message: string;
+  sessionToken?: string;
   child?: ChildDeviceData;
 }
 
@@ -122,7 +124,12 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
       const data = await bindChildDeviceService(fullCode);
 
       if (data.success && data.child) {
-        navigation.replace('ChildHome', { child: data.child });
+        const tokenToSave = data.sessionToken || data.child.sessionToken || '';
+        if (tokenToSave) {
+          await saveChildSession(tokenToSave, data.child);
+        }
+
+        navigation.replace('ChildPermissions', { child: data.child });
       }
     } catch (error: any) {
       const message =

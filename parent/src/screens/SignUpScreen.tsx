@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   View,
   Text,
@@ -35,6 +35,19 @@ interface SignUpOtpResponse {
 }
 
 type Props = NativeStackScreenProps<RootStackParamList, 'SignUp'>;
+
+// Clean Eye On / Off Icon Component (Zero external dependency)
+const EyeToggleIcon: React.FC<{ visible: boolean }> = ({ visible }) => (
+  <View style={styles.eyeGraphicBox}>
+    {/* Outer Eye Shape */}
+    <View style={styles.eyeOuter}>
+      {/* Inner Pupil */}
+      <View style={styles.eyePupil} />
+    </View>
+    {/* Diagonal Slash when password is hidden */}
+    {!visible && <View style={styles.eyeSlash} />}
+  </View>
+);
 
 // ==========================================
 // 2. SERVICE & VALIDATION
@@ -77,7 +90,22 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [confirmPassword, setConfirmPassword] = useState<string>('');
+  const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [showConfirmPassword, setShowConfirmPassword] =
+    useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
+
+  const scrollViewRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+
+  // Smoothly scroll focused input above the keyboard
+  const handleInputFocus = (scrollYOffset: number) => {
+    setTimeout(() => {
+      scrollViewRef.current?.scrollTo({
+        y: scrollYOffset,
+        animated: true,
+      });
+    }, 150);
+  };
 
   const handleSignUp = async (): Promise<void> => {
     if (!email.trim() || !password || !confirmPassword) {
@@ -128,12 +156,15 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
   return (
     <SafeAreaView style={styles.container}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
         style={styles.flexOne}
       >
         <ScrollView
+          ref={scrollViewRef}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
           {/* Top Header Bar */}
           <View style={styles.topBar}>
@@ -168,33 +199,54 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
             autoCorrect={false}
             value={email}
             onChangeText={setEmail}
+            onFocus={() => handleInputFocus(80)}
           />
 
-          {/* Password */}
+          {/* Password with Eye On/Off Icon */}
           <Text style={styles.label}>Password</Text>
-          <TextInput
-            style={styles.passwordInput}
-            placeholder="Please enter password"
-            placeholderTextColor="#9CA3AF"
-            secureTextEntry
-            value={password}
-            onChangeText={setPassword}
-          />
+          <View style={styles.passwordWrapper}>
+            <TextInput
+              style={styles.passwordField}
+              placeholder="Please enter password"
+              placeholderTextColor="#9CA3AF"
+              secureTextEntry={!showPassword}
+              value={password}
+              onChangeText={setPassword}
+              onFocus={() => handleInputFocus(160)}
+            />
+            <TouchableOpacity
+              style={styles.eyeButton}
+              onPress={() => setShowPassword(prev => !prev)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <EyeToggleIcon visible={showPassword} />
+            </TouchableOpacity>
+          </View>
           <Text style={styles.helperText}>
             Must be at least 8 characters and contain at least two of: Letters,
             Numbers, and Symbols
           </Text>
 
-          {/* Confirm Password */}
+          {/* Confirm Password with Eye On/Off Icon */}
           <Text style={styles.label}>Confirm</Text>
-          <TextInput
-            style={styles.confirmInput}
-            placeholder="Please enter password again"
-            placeholderTextColor="#9CA3AF"
-            secureTextEntry
-            value={confirmPassword}
-            onChangeText={setConfirmPassword}
-          />
+          <View style={styles.confirmWrapper}>
+            <TextInput
+              style={styles.passwordField}
+              placeholder="Please enter password again"
+              placeholderTextColor="#9CA3AF"
+              secureTextEntry={!showConfirmPassword}
+              value={confirmPassword}
+              onChangeText={setConfirmPassword}
+              onFocus={() => handleInputFocus(260)}
+            />
+            <TouchableOpacity
+              style={styles.eyeButton}
+              onPress={() => setShowConfirmPassword(prev => !prev)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <EyeToggleIcon visible={showConfirmPassword} />
+            </TouchableOpacity>
+          </View>
 
           {/* Sign Up Button */}
           <TouchableOpacity
@@ -301,29 +353,68 @@ const styles = StyleSheet.create({
     color: '#111827',
     marginBottom: 18,
   },
-  passwordInput: {
+  passwordWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
     backgroundColor: '#F3F4F6',
     borderRadius: 10,
-    paddingHorizontal: 16,
+    paddingLeft: 16,
+    paddingRight: 12,
+    marginBottom: 8,
+  },
+  confirmWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F3F4F6',
+    borderRadius: 10,
+    paddingLeft: 16,
+    paddingRight: 12,
+    marginBottom: 28,
+  },
+  passwordField: {
+    flex: 1,
     paddingVertical: 14,
     fontSize: 15,
     color: '#111827',
-    marginBottom: 8,
+  },
+  eyeButton: {
+    padding: 6,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  eyeGraphicBox: {
+    width: 24,
+    height: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  eyeOuter: {
+    width: 20,
+    height: 12,
+    borderRadius: 10,
+    borderWidth: 1.8,
+    borderColor: '#6B7280',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  eyePupil: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#6B7280',
+  },
+  eyeSlash: {
+    position: 'absolute',
+    width: 22,
+    height: 1.8,
+    backgroundColor: '#6B7280',
+    transform: [{ rotate: '-45deg' }],
   },
   helperText: {
     fontSize: 13,
     color: '#6B7280',
     lineHeight: 18,
     marginBottom: 18,
-  },
-  confirmInput: {
-    backgroundColor: '#F3F4F6',
-    borderRadius: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    fontSize: 15,
-    color: '#111827',
-    marginBottom: 28,
   },
   primaryButton: {
     backgroundColor: '#3B66F5',

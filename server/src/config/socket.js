@@ -10,6 +10,17 @@ let ioInstance = null;
 const activeDeviceSyncs = new Set();
 
 /**
+ * Helper to get YYYY-MM-DD string in local server/device time
+ */
+const getTodayIsoDate = () => {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+/**
  * Formats a child device record with structured installed/uninstalled app lists.
  */
 const formatDevicePayload = (device) => {
@@ -23,7 +34,21 @@ const formatDevicePayload = (device) => {
       return timeB - timeA;
     });
 
-  const { apps: _omitted, ...deviceMeta } = device;
+  // Aggregate today's usage minutes per packageName for quick dashboard overview
+  const todayUsageByPackage = {};
+  if (Array.isArray(device.usageSessions)) {
+    for (const session of device.usageSessions) {
+      todayUsageByPackage[session.packageName] =
+        (todayUsageByPackage[session.packageName] || 0) +
+        session.durationMinutes;
+    }
+  }
+
+  const {
+    apps: _omitted,
+    usageSessions: _omittedUsage,
+    ...deviceMeta
+  } = device;
 
   return {
     ...deviceMeta,
@@ -34,6 +59,7 @@ const formatDevicePayload = (device) => {
     },
     installedApps,
     uninstalledApps,
+    todayUsageByPackage,
   };
 };
 
@@ -163,6 +189,7 @@ const initializeSocket = (httpServer) => {
       console.log(`[SOCKET] Parent connected -> ${roomName} (${socket.id})`);
 
       try {
+        const todayDate = getTodayIsoDate();
         const rawDevices = await prisma.childDevice.findMany({
           where: { parentId: parent.id },
           orderBy: { createdAt: "desc" },
@@ -180,10 +207,23 @@ const initializeSocket = (httpServer) => {
                 appName: true,
                 isSystemApp: true,
                 isInstalled: true,
+                isBlocked: true,
+                isAlwaysAllowed: true,
                 installedAt: true,
                 uninstalledAt: true,
               },
               orderBy: { appName: "asc" },
+            },
+            appLimitRules: {
+              where: { isActive: true },
+              orderBy: { createdAt: "desc" },
+            },
+            usageSessions: {
+              where: { date: todayDate },
+              select: {
+                packageName: true,
+                durationMinutes: true,
+              },
             },
           },
         });
@@ -193,6 +233,198 @@ const initializeSocket = (httpServer) => {
       } catch (err) {
         console.error("[SOCKET] Failed initial family:sync:", err.message);
       }
+
+      // 1. Update Blocked Apps in Real-Time
+      socket.on(
+        "parent:update_blocked_apps",
+        async ({ deviceId, blockedPackages }) => {
+          try {
+            if (!deviceId || !Array.isArray(blockedPackages)) return;
+
+            const ownedDevice = await prisma.childDevice.findFirst({
+              where: { id: deviceId, parentId: parent.id },
+              select: { id: true, hardwareId: true },
+            });
+            if (!ownedDevice) return;
+
+            await prisma.$transaction([
+              prisma.childApp.updateMany({
+                where: { childDeviceId: ownedDevice.id },
+                data: { isBlocked: false },
+              }),
+              ...(blockedPackages.length > 0
+                ? [
+                    prisma.childApp.updateMany({
+                      where: {
+                        childDeviceId: ownedDevice.id,
+                        packageName: { in: blockedPackages },
+                      },
+                      data: {
+                        isBlocked: true,
+                        isAlwaysAllowed: false,
+                      },
+                    }),
+                  ]
+                : []),
+            ]);
+
+            io.to(`device:${ownedDevice.id}`).emit("child:rules_updated", {
+              type: "BLOCKED_APPS",
+              blockedPackages,
+            });
+
+            console.log(
+              `[SOCKET] Updated blocked apps (${blockedPackages.length}) for device:${ownedDevice.id}`,
+            );
+          } catch (err) {
+            console.error(
+              "[SOCKET] parent:update_blocked_apps error:",
+              err.message,
+            );
+          }
+        },
+      );
+
+      // 2. Update Always Allowed Apps in Real-Time
+      socket.on(
+        "parent:update_allowed_apps",
+        async ({ deviceId, allowedPackages }) => {
+          try {
+            if (!deviceId || !Array.isArray(allowedPackages)) return;
+
+            const ownedDevice = await prisma.childDevice.findFirst({
+              where: { id: deviceId, parentId: parent.id },
+              select: { id: true, hardwareId: true },
+            });
+            if (!ownedDevice) return;
+
+            await prisma.$transaction([
+              prisma.childApp.updateMany({
+                where: { childDeviceId: ownedDevice.id },
+                data: { isAlwaysAllowed: false },
+              }),
+              ...(allowedPackages.length > 0
+                ? [
+                    prisma.childApp.updateMany({
+                      where: {
+                        childDeviceId: ownedDevice.id,
+                        packageName: { in: allowedPackages },
+                      },
+                      data: {
+                        isAlwaysAllowed: true,
+                        isBlocked: false,
+                      },
+                    }),
+                  ]
+                : []),
+            ]);
+
+            io.to(`device:${ownedDevice.id}`).emit("child:rules_updated", {
+              type: "ALLOWED_APPS",
+              allowedPackages,
+            });
+
+            console.log(
+              `[SOCKET] Updated always-allowed apps (${allowedPackages.length}) for device:${ownedDevice.id}`,
+            );
+          } catch (err) {
+            console.error(
+              "[SOCKET] parent:update_allowed_apps error:",
+              err.message,
+            );
+          }
+        },
+      );
+
+      // 3. Create or Update App Time Limit / Downtime / Geofence Rule
+      socket.on("parent:save_app_limits", async ({ deviceId, rule }) => {
+        try {
+          if (!deviceId || !rule) return;
+
+          const ownedDevice = await prisma.childDevice.findFirst({
+            where: { id: deviceId, parentId: parent.id },
+            select: { id: true, hardwareId: true },
+          });
+          if (!ownedDevice) return;
+
+          const targetPackages = Array.isArray(rule.targetPackages)
+            ? rule.targetPackages
+            : Array.isArray(rule.apps)
+              ? rule.apps.map((a) => a.packageName).filter(Boolean)
+              : [];
+
+          const ruleData = {
+            childDeviceId: ownedDevice.id,
+            remark: rule.remark || null,
+            limitType: rule.limitType || "TOTAL_TIME",
+            dayPreset: rule.dayPreset || "EVERY_DAY",
+            customDays: Array.isArray(rule.customDays) ? rule.customDays : [],
+            totalMinutes: Number(rule.totalMinutes) || 60,
+            individualLimits: rule.individualLimits || {},
+            downtimeStart: rule.downtimeStart || null,
+            downtimeEnd: rule.downtimeEnd || null,
+            geofenceEnabled: Boolean(rule.geofenceEnabled),
+            geofenceName: rule.geofenceName || null,
+            geofenceRadiusMeters: Number(rule.geofenceRadiusMeters) || 200,
+            targetPackages,
+            isActive: true,
+          };
+
+          const existingRule = rule.id
+            ? await prisma.appLimitRule.findFirst({
+                where: { id: rule.id, childDeviceId: ownedDevice.id },
+              })
+            : null;
+
+          const savedRule = existingRule
+            ? await prisma.appLimitRule.update({
+                where: { id: existingRule.id },
+                data: ruleData,
+              })
+            : await prisma.appLimitRule.create({
+                data: ruleData,
+              });
+
+          io.to(`device:${ownedDevice.id}`).emit("child:rules_updated", {
+            type: "APP_LIMIT_UPSERTED",
+            rule: savedRule,
+          });
+
+          console.log(
+            `[SOCKET] Saved app limit rule (${savedRule.id}) for device:${ownedDevice.id}`,
+          );
+        } catch (err) {
+          console.error("[SOCKET] parent:save_app_limits error:", err.message);
+        }
+      });
+
+      // 4. Delete App Time Limit Rule
+      socket.on("parent:delete_app_limit", async ({ deviceId, ruleId }) => {
+        try {
+          if (!deviceId || !ruleId) return;
+
+          const ownedDevice = await prisma.childDevice.findFirst({
+            where: { id: deviceId, parentId: parent.id },
+            select: { id: true },
+          });
+          if (!ownedDevice) return;
+
+          await prisma.appLimitRule.deleteMany({
+            where: { id: ruleId, childDeviceId: ownedDevice.id },
+          });
+
+          io.to(`device:${ownedDevice.id}`).emit("child:rules_updated", {
+            type: "APP_LIMIT_DELETED",
+            ruleId,
+          });
+
+          console.log(
+            `[SOCKET] Deleted app limit rule (${ruleId}) for device:${ownedDevice.id}`,
+          );
+        } catch (err) {
+          console.error("[SOCKET] parent:delete_app_limit error:", err.message);
+        }
+      });
     }
 
     // ------------------------------------------
@@ -221,7 +453,7 @@ const initializeSocket = (httpServer) => {
         console.error("[SOCKET] Child online status error:", err.message);
       }
 
-      // Real-time Installed Apps Sync (Bulk Transaction)
+      // 1. Real-time Installed Apps Sync (Bulk Transaction)
       socket.on("child:sync_apps", async (payload) => {
         const installedApps = payload?.installedApps;
 
@@ -303,6 +535,8 @@ const initializeSocket = (httpServer) => {
               appName: true,
               isSystemApp: true,
               isInstalled: true,
+              isBlocked: true,
+              isAlwaysAllowed: true,
               installedAt: true,
               uninstalledAt: true,
             },
@@ -344,6 +578,72 @@ const initializeSocket = (httpServer) => {
           );
         } finally {
           activeDeviceSyncs.delete(device.id);
+        }
+      });
+
+      // 2. Real-time App Usage Sessions Sync from Child Device
+      socket.on("child:sync_usage", async (payload) => {
+        const sessions = payload?.sessions;
+        if (!Array.isArray(sessions) || sessions.length === 0) return;
+
+        try {
+          const formattedData = sessions
+            .filter((s) => s?.packageName && s?.startTime && s?.endTime)
+            .map((s) => {
+              const start = new Date(s.startTime);
+              const yyyy = start.getFullYear();
+              const mm = String(start.getMonth() + 1).padStart(2, "0");
+              const dd = String(start.getDate()).padStart(2, "0");
+
+              return {
+                childDeviceId: device.id,
+                packageName: String(s.packageName),
+                startTime: start,
+                endTime: new Date(s.endTime),
+                durationMinutes: Math.max(
+                  1,
+                  Math.round(Number(s.durationMinutes) || 1),
+                ),
+                date: `${yyyy}-${mm}-${dd}`,
+              };
+            });
+
+          if (formattedData.length === 0) return;
+
+          await prisma.appUsageSession.createMany({
+            data: formattedData,
+            skipDuplicates: true,
+          });
+
+          // Recalculate today's usage summary to notify Parent in real time
+          const todayDate = getTodayIsoDate();
+          const todaySessions = await prisma.appUsageSession.findMany({
+            where: { childDeviceId: device.id, date: todayDate },
+            select: { packageName: true, durationMinutes: true },
+          });
+
+          const todayUsageByPackage = {};
+          for (const item of todaySessions) {
+            todayUsageByPackage[item.packageName] =
+              (todayUsageByPackage[item.packageName] || 0) +
+              item.durationMinutes;
+          }
+
+          io.to(`parent:${device.parentId}`).emit("parent:usage_synced", {
+            deviceId: device.id,
+            hardwareId: device.hardwareId,
+            syncedCount: formattedData.length,
+            todayUsageByPackage,
+          });
+
+          console.log(
+            `[SOCKET] Synced ${formattedData.length} usage sessions for ${device.deviceName}`,
+          );
+        } catch (error) {
+          console.error(
+            `[SOCKET] child:sync_usage failed for ${device.deviceName}:`,
+            error.message,
+          );
         }
       });
     }

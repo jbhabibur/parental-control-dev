@@ -4,6 +4,7 @@ import deviceRouter from "./device.route.js";
 import bindingRouter from "./binding.route.js";
 import childAppRouter from "./child-app.route.js";
 import parentDashboardRouter from "./parent-dashboard.route.js";
+import appManagementRouter from "./app-management.routes.js";
 
 const router = express.Router();
 
@@ -31,5 +32,10 @@ router.use("/binding", bindingRouter);
 // CHILD INSTALLED & UNINSTALLED APPS
 // ==========================================
 router.use("/child-apps", childAppRouter);
+
+// ==========================================
+// APP MANAGEMENT & LIMIT RULES
+// ==========================================
+router.use("/app-management", appManagementRouter);
 
 export default router;
