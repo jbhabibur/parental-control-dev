@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { prisma } from "../config/database.js";
+import { getIO } from "../config/socket.js";
 
 // @desc    Check if a physical device is already locked to a role (PARENT or CHILD)
 // @route   GET /api/device/role/:hardwareId
@@ -122,6 +123,178 @@ export const verifyChildDevice = async (req, res, next) => {
       role: "CHILD",
       sessionToken: activeSessionToken,
       child: updatedChild,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Unbind a child device from the parent account & release child role lock
+// @route   DELETE /api/device/:childDeviceId/unbind
+export const unbindChildDevice = async (req, res, next) => {
+  try {
+    const { childDeviceId } = req.params;
+    const parentId = req.user?.id || req.parent?.id;
+
+    if (!childDeviceId) {
+      return res.status(400).json({
+        success: false,
+        message: "childDeviceId parameter is required.",
+      });
+    }
+
+    const childDevice = await prisma.childDevice.findUnique({
+      where: { id: childDeviceId },
+    });
+
+    if (!childDevice) {
+      return res.status(404).json({
+        success: false,
+        message: "Child device not found.",
+      });
+    }
+
+    if (parentId && childDevice.parentId !== parentId) {
+      return res.status(403).json({
+        success: false,
+        message: "Unauthorized to unbind this child device.",
+      });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.permissionRequest.deleteMany({
+        where: { childDeviceId: childDevice.id },
+      });
+
+      await tx.childApp.deleteMany({
+        where: { childDeviceId: childDevice.id },
+      });
+
+      await tx.childDevice.delete({
+        where: { id: childDevice.id },
+      });
+
+      await tx.deviceRegistry.deleteMany({
+        where: {
+          hardwareId: childDevice.hardwareId,
+          role: "CHILD",
+        },
+      });
+    });
+
+    try {
+      const io = req.app.get("io") || getIO();
+      const eventPayload = {
+        deviceId: childDevice.id,
+        hardwareId: childDevice.hardwareId,
+      };
+
+      io.to(`parent_${childDevice.parentId}`).emit(
+        "parent:device_unbound",
+        eventPayload,
+      );
+      io.to(`parent:${childDevice.parentId}`).emit(
+        "parent:device_unbound",
+        eventPayload,
+      );
+      io.to(`child_${childDevice.hardwareId}`).emit(
+        "child:unbound",
+        eventPayload,
+      );
+    } catch (socketError) {
+      console.error(
+        "[SOCKET] Failed to emit unbind event:",
+        socketError.message,
+      );
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Child device unbound successfully.",
+      unboundDeviceId: childDevice.id,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Child device reports disabled/missing permissions & alerts Parent in real-time
+// @route   POST /api/device/permission-status
+export const reportMissingPermissions = async (req, res, next) => {
+  try {
+    const { hardwareId, sessionToken, missingPermissions = [] } = req.body;
+
+    if (!hardwareId) {
+      return res.status(400).json({
+        success: false,
+        message: "hardwareId is required.",
+      });
+    }
+
+    const childDevice = await prisma.childDevice.findUnique({
+      where: { hardwareId },
+      select: {
+        id: true,
+        hardwareId: true,
+        deviceName: true,
+        parentId: true,
+        sessionToken: true,
+      },
+    });
+
+    if (!childDevice) {
+      return res.status(404).json({
+        success: false,
+        message: "Child device not found.",
+      });
+    }
+
+    if (
+      sessionToken &&
+      childDevice.sessionToken &&
+      childDevice.sessionToken !== sessionToken
+    ) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid child device session token.",
+      });
+    }
+
+    const normalizedMissing = Array.isArray(missingPermissions)
+      ? missingPermissions
+      : [];
+
+    const alertPayload = {
+      deviceId: childDevice.id,
+      hardwareId: childDevice.hardwareId,
+      deviceName: childDevice.deviceName,
+      category: "permissions",
+      missingPermissions: normalizedMissing,
+      missingPermissionsCount: normalizedMissing.length,
+      timestamp: new Date().toISOString(),
+    };
+
+    try {
+      const io = req.app.get("io") || getIO();
+      io.to(`parent_${childDevice.parentId}`).emit(
+        "parent:permission_off",
+        alertPayload,
+      );
+      io.to(`parent:${childDevice.parentId}`).emit(
+        "parent:permission_off",
+        alertPayload,
+      );
+    } catch (socketError) {
+      console.error(
+        "[SOCKET] Failed to emit parent:permission_off:",
+        socketError.message,
+      );
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Permission status reported to parent.",
+      missingCount: normalizedMissing.length,
     });
   } catch (error) {
     next(error);

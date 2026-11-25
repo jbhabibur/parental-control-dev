@@ -1,15 +1,22 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
   TouchableOpacity,
-  FlatList,
+  ScrollView,
   RefreshControl,
   ActivityIndicator,
   Alert,
+  Modal,
   StyleSheet,
+  StatusBar,
+  useWindowDimensions,
+  PixelRatio,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
 import * as Keychain from 'react-native-keychain';
@@ -18,7 +25,7 @@ import { RootStackParamList } from '../navigation/AppNavigator';
 import { socket, connectParentSocket } from '../services/socketService';
 
 // ==========================================
-// 1. TYPES (Matched with /parent/dashboard API)
+// 1. TYPES & THEMES
 // ==========================================
 export interface AppItem {
   id: string;
@@ -28,6 +35,13 @@ export interface AppItem {
   isInstalled: boolean;
   installedAt: string;
   uninstalledAt: string | null;
+}
+
+export interface DeviceAlertSummary {
+  unreadCount?: number;
+  deviceOnCount?: number;
+  missingPermissionsCount?: number;
+  lastTurnedOnText?: string;
 }
 
 export interface ChildDevice {
@@ -44,20 +58,139 @@ export interface ChildDevice {
   };
   installedApps?: AppItem[];
   uninstalledApps?: AppItem[];
+  alertSummary?: DeviceAlertSummary;
 }
+
+export type ThemeKey = 'ocean' | 'emerald' | 'sunset' | 'midnight';
+
+export interface DashboardTheme {
+  key: ThemeKey;
+  name: string;
+  subtitle: string;
+  primary: string;
+  primarySoft: string;
+  screenBg: string;
+  cardBg: string;
+  textPrimary: string;
+  textSecondary: string;
+  border: string;
+  statusBarStyle: 'light-content' | 'dark-content';
+}
+
+export const DASHBOARD_THEMES: Record<ThemeKey, DashboardTheme> = {
+  ocean: {
+    key: 'ocean',
+    name: 'Ocean Blue',
+    subtitle: 'Classic royal blue & soft slate',
+    primary: '#3563F6',
+    primarySoft: '#EEF2FF',
+    screenBg: '#F3F5FA',
+    cardBg: '#FFFFFF',
+    textPrimary: '#111827',
+    textSecondary: '#6B7280',
+    border: '#E5E7EB',
+    statusBarStyle: 'light-content',
+  },
+  emerald: {
+    key: 'emerald',
+    name: 'Emerald Fresh',
+    subtitle: 'Calm green & soft mint surface',
+    primary: '#059669',
+    primarySoft: '#ECFDF5',
+    screenBg: '#F2FBF7',
+    cardBg: '#FFFFFF',
+    textPrimary: '#0F172A',
+    textSecondary: '#475569',
+    border: '#D1FAE5',
+    statusBarStyle: 'light-content',
+  },
+  sunset: {
+    key: 'sunset',
+    name: 'Sunset Warm',
+    subtitle: 'Warm amber-coral & cream tint',
+    primary: '#EA580C',
+    primarySoft: '#FFF7ED',
+    screenBg: '#FDF7F2',
+    cardBg: '#FFFFFF',
+    textPrimary: '#1C1917',
+    textSecondary: '#57534E',
+    border: '#FFEDD5',
+    statusBarStyle: 'light-content',
+  },
+  midnight: {
+    key: 'midnight',
+    name: 'Midnight Slate',
+    subtitle: 'Sleek dark mode for low light',
+    primary: '#6366F1',
+    primarySoft: '#1E293B',
+    screenBg: '#0B1120',
+    cardBg: '#111827',
+    textPrimary: '#F8FAFC',
+    textSecondary: '#94A3B8',
+    border: '#1E293B',
+    statusBarStyle: 'light-content',
+  },
+};
+
+type BottomTabKey = 'device' | 'family' | 'settings';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 // ==========================================
-// 2. SERVICE
+// 2. RESPONSIVE HELPERS
 // ==========================================
+const BASE_WIDTH = 390;
+
+const rScale = (size: number, screenWidth: number, factor = 0.25): number => {
+  const scaled = (screenWidth / BASE_WIDTH) * size;
+  return Math.round(size + (scaled - size) * factor);
+};
+
+const rFont = (size: number, screenWidth: number): number => {
+  const scaledSize = rScale(size, screenWidth, 0.25);
+  return Math.round(PixelRatio.roundToNearestPixel(scaledSize));
+};
+
+// ==========================================
+// 3. SERVICE
+// ==========================================
+const THEME_SERVICE_KEY = 'parent_dashboard_theme';
+
+const getAuthToken = async (): Promise<string> => {
+  const credentials = await Keychain.getGenericPassword();
+  return credentials ? credentials.password : '';
+};
+
 const clearSessionService = async (): Promise<void> => {
   await Keychain.resetGenericPassword();
 };
 
+const saveSelectedThemeService = async (themeKey: ThemeKey): Promise<void> => {
+  try {
+    await Keychain.setGenericPassword(THEME_SERVICE_KEY, themeKey, {
+      service: THEME_SERVICE_KEY,
+    });
+  } catch {
+    // Ignore storage errors if keychain is unavailable
+  }
+};
+
+const loadSelectedThemeService = async (): Promise<ThemeKey | null> => {
+  try {
+    const stored = await Keychain.getGenericPassword({
+      service: THEME_SERVICE_KEY,
+    });
+    if (stored && stored.password && stored.password in DASHBOARD_THEMES) {
+      return stored.password as ThemeKey;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
 const fetchParentDashboardService = async (): Promise<ChildDevice[]> => {
-  const credentials = await Keychain.getGenericPassword();
-  const token = credentials ? credentials.password : '';
+  const token = await getAuthToken();
 
   const response = await apiClient.get('/parent/dashboard', {
     headers: {
@@ -68,15 +201,77 @@ const fetchParentDashboardService = async (): Promise<ChildDevice[]> => {
   return response.data?.data?.devices || [];
 };
 
+const unbindChildDeviceService = async (
+  childDeviceId: string,
+): Promise<void> => {
+  const token = await getAuthToken();
+
+  await apiClient.delete(`/device/${childDeviceId}/unbind`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+};
+
 // ==========================================
-// 3. UI COMPONENT
+// 4. UI COMPONENT
 // ==========================================
 const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const { parent } = route.params;
+  const { width: screenWidth } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+
+  const isSmallScreen = screenWidth < 360;
+  const isTablet = screenWidth >= 768;
+  const contentMaxWidth = isTablet ? 640 : undefined;
+  const hPad = rScale(isSmallScreen ? 12 : 16, screenWidth);
+  const topInsetPad = Math.max(insets.top, StatusBar.currentHeight || 0);
 
   const [devices, setDevices] = useState<ChildDevice[]>(parent?.devices || []);
+  const [selectedChildId, setSelectedChildId] = useState<string | null>(
+    parent?.devices?.[0]?.id ?? null,
+  );
+  const [childDropdownOpen, setChildDropdownOpen] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState<BottomTabKey>('device');
+  const [themeKey, setThemeKey] = useState<ThemeKey>('ocean');
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [fetching, setFetching] = useState<boolean>(false);
+  const [unbindingId, setUnbindingId] = useState<string | null>(null);
+
+  const theme = DASHBOARD_THEMES[themeKey];
+
+  useEffect(() => {
+    const hydrateTheme = async () => {
+      const saved = await loadSelectedThemeService();
+      if (saved) {
+        setThemeKey(saved);
+      }
+    };
+    hydrateTheme();
+  }, []);
+
+  const handleSelectTheme = async (nextTheme: ThemeKey) => {
+    setThemeKey(nextTheme);
+    await saveSelectedThemeService(nextTheme);
+  };
+
+  const selectedChild = useMemo<ChildDevice | undefined>(() => {
+    if (devices.length === 0) {
+      return undefined;
+    }
+    return devices.find(d => d.id === selectedChildId) || devices[0];
+  }, [devices, selectedChildId]);
+
+  useEffect(() => {
+    if (devices.length === 0) {
+      setSelectedChildId(null);
+      return;
+    }
+    const stillExists = devices.some(d => d.id === selectedChildId);
+    if (!stillExists) {
+      setSelectedChildId(devices[0].id);
+    }
+  }, [devices, selectedChildId]);
 
   const loadDashboard = useCallback(async (isPullToRefresh = false) => {
     try {
@@ -100,25 +295,23 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     }
   }, []);
 
-  // Automatically triggers API call whenever user comes back to Home (e.g., clicking "Done")
   useFocusEffect(
     useCallback(() => {
+      setActiveTab('device');
       loadDashboard(false);
     }, [loadDashboard]),
   );
 
-  // Real-time Socket listeners for initial sync, child app updates & online/offline status
+  // Real-time Socket listeners per child device
   useEffect(() => {
     connectParentSocket();
 
-    // 1. Initial sync right when parent socket connects
     const handleFamilySync = (payload: { devices: ChildDevice[] }) => {
       if (Array.isArray(payload?.devices)) {
         setDevices(payload.devices);
       }
     };
 
-    // 2. Live apps list update when child device syncs apps
     const handleAppsUpdated = (payload: {
       deviceId: string;
       appSummary: { total: number; installed: number; uninstalled: number };
@@ -139,7 +332,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       );
     };
 
-    // 3. Live online/offline status update
     const handleDeviceStatus = (payload: {
       deviceId: string;
       isActive: boolean;
@@ -153,16 +345,104 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       );
     };
 
+    const handleDeviceAlert = (payload: {
+      deviceId: string;
+      category?: 'device' | 'permissions';
+      unreadCount?: number;
+      missingPermissionsCount?: number;
+      deviceOnCount?: number;
+    }) => {
+      setDevices(prev =>
+        prev.map(device => {
+          if (device.id !== payload.deviceId) {
+            return device;
+          }
+
+          const prevUnread = device.alertSummary?.unreadCount ?? 0;
+          const prevMissing = device.alertSummary?.missingPermissionsCount ?? 7;
+          const prevDeviceOn = device.alertSummary?.deviceOnCount ?? 1;
+
+          return {
+            ...device,
+            alertSummary: {
+              ...device.alertSummary,
+              unreadCount:
+                typeof payload.unreadCount === 'number'
+                  ? payload.unreadCount
+                  : prevUnread + 1,
+              deviceOnCount:
+                typeof payload.deviceOnCount === 'number'
+                  ? payload.deviceOnCount
+                  : payload.category === 'device'
+                  ? prevDeviceOn + 1
+                  : prevDeviceOn,
+              missingPermissionsCount:
+                typeof payload.missingPermissionsCount === 'number'
+                  ? payload.missingPermissionsCount
+                  : payload.category === 'permissions'
+                  ? prevMissing + 1
+                  : prevMissing,
+            },
+          };
+        }),
+      );
+    };
+
+    const handleDeviceUnbound = (payload: { deviceId?: string }) => {
+      if (!payload?.deviceId) return;
+      setDevices(prev => prev.filter(d => d.id !== payload.deviceId));
+    };
+
     socket.on('family:sync', handleFamilySync);
     socket.on('parent:apps_updated', handleAppsUpdated);
     socket.on('device:status', handleDeviceStatus);
+    socket.on('device:alert', handleDeviceAlert);
+    socket.on('parent:device_alert', handleDeviceAlert);
+    socket.on('parent:device_unbound', handleDeviceUnbound);
 
     return () => {
       socket.off('family:sync', handleFamilySync);
       socket.off('parent:apps_updated', handleAppsUpdated);
       socket.off('device:status', handleDeviceStatus);
+      socket.off('device:alert', handleDeviceAlert);
+      socket.off('parent:device_alert', handleDeviceAlert);
+      socket.off('parent:device_unbound', handleDeviceUnbound);
     };
   }, []);
+
+  const executeUnbindChild = async (child: ChildDevice): Promise<void> => {
+    try {
+      setUnbindingId(child.id);
+      await unbindChildDeviceService(child.id);
+      setDevices(prev => prev.filter(d => d.id !== child.id));
+      Alert.alert(
+        'Unbound',
+        `${child.deviceName} has been removed from your family list.`,
+      );
+    } catch (error: any) {
+      const message =
+        error.response?.data?.message ||
+        'Failed to unbind child device. Please try again.';
+      Alert.alert('Unbind Failed', message);
+    } finally {
+      setUnbindingId(null);
+    }
+  };
+
+  const handleConfirmUnbindChild = (child: ChildDevice): void => {
+    Alert.alert(
+      'Unbind Child Device',
+      `Are you sure you want to unbind "${child.deviceName}"? Monitoring and app rules for this device will stop.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Unbind',
+          style: 'destructive',
+          onPress: () => executeUnbindChild(child),
+        },
+      ],
+    );
+  };
 
   const handleLogout = async (): Promise<void> => {
     socket.disconnect();
@@ -170,395 +450,1715 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     navigation.replace('SignIn');
   };
 
+  const deviceOnCount = selectedChild
+    ? selectedChild.alertSummary?.deviceOnCount ?? 1
+    : 0;
+
+  const missingPermissionsCount = selectedChild
+    ? selectedChild.alertSummary?.missingPermissionsCount ?? 7
+    : 0;
+
+  const totalAlertCount = selectedChild
+    ? selectedChild.alertSummary?.unreadCount ??
+      deviceOnCount + missingPermissionsCount
+    : 0;
+
+  const handleOpenDeviceAlerts = () => {
+    if (!selectedChild) {
+      Alert.alert('No Child Device', 'Please add a child device first.');
+      return;
+    }
+
+    navigation.navigate('DeviceAlerts', {
+      device: selectedChild,
+      missingPermissionsCount,
+    });
+  };
+
+  const handleOpenAppManagement = () => {
+    if (!selectedChild) {
+      Alert.alert('No Child Device', 'Please add a child device first.');
+      return;
+    }
+
+    navigation.navigate('AppManagement', { device: selectedChild });
+  };
+
+  const handleOpenChildDeviceDetails = () => {
+    if (!selectedChild) {
+      Alert.alert('No Child Device', 'Please add a child device first.');
+      return;
+    }
+
+    navigation.navigate('ChildDeviceDetails', { device: selectedChild });
+  };
+
+  const avatarSize = rScale(isSmallScreen ? 36 : 40, screenWidth);
+
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Header Section */}
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.headerTitle}>Parent Dashboard</Text>
-          <Text style={styles.headerSubtitle}>{parent?.email}</Text>
-        </View>
-        <TouchableOpacity
-          onPress={handleLogout}
-          style={styles.logoutButton}
-          activeOpacity={0.7}
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: theme.screenBg }]}
+      edges={['left', 'right']}
+    >
+      <StatusBar barStyle={theme.statusBarStyle} />
+
+      {/* Top Header with Safe Top Inset + Child Dropdown (Down Chevron) */}
+      <View
+        style={[
+          styles.topHeader,
+          {
+            backgroundColor: theme.primary,
+            paddingTop: topInsetPad + rScale(10, screenWidth),
+            paddingBottom: rScale(12, screenWidth),
+            paddingHorizontal: hPad,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.headerInner,
+            contentMaxWidth
+              ? { maxWidth: contentMaxWidth, alignSelf: 'center' }
+              : null,
+          ]}
         >
-          <Text style={styles.logoutButtonText}>Sign Out</Text>
-        </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.childDropdownTrigger}
+            activeOpacity={0.8}
+            onPress={() => {
+              if (devices.length > 0) {
+                setChildDropdownOpen(prev => !prev);
+              } else {
+                navigation.navigate('AddChildDevice');
+              }
+            }}
+          >
+            <View
+              style={[
+                styles.avatarCircle,
+                {
+                  width: avatarSize,
+                  height: avatarSize,
+                  borderRadius: avatarSize / 2,
+                },
+              ]}
+            >
+              <Text style={{ fontSize: rFont(19, screenWidth) }}>👾</Text>
+            </View>
+
+            <View style={styles.headerTextWrap}>
+              <View style={styles.titleChevronRow}>
+                <Text
+                  style={[
+                    styles.childTitle,
+                    { fontSize: rFont(16, screenWidth) },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {selectedChild
+                    ? selectedChild.deviceName
+                    : 'Add Child Device'}
+                </Text>
+                {devices.length > 0 && (
+                  <Text
+                    style={[
+                      styles.downChevron,
+                      { fontSize: rFont(14, screenWidth) },
+                    ]}
+                  >
+                    {childDropdownOpen ? '▴' : '▾'}
+                  </Text>
+                )}
+              </View>
+
+              <View style={styles.statusRow}>
+                <View
+                  style={[
+                    styles.statusChip,
+                    selectedChild?.isActive
+                      ? styles.statusChipOnline
+                      : styles.statusChipOffline,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.statusChipText,
+                      { fontSize: rFont(10.5, screenWidth) },
+                    ]}
+                  >
+                    {selectedChild
+                      ? selectedChild.isActive
+                        ? 'Online'
+                        : 'Offline'
+                      : 'No Device'}
+                  </Text>
+                </View>
+
+                <Text
+                  style={[
+                    styles.modelSubtitle,
+                    { fontSize: rFont(11.5, screenWidth) },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {selectedChild?.deviceModel || parent?.email || ''}
+                </Text>
+              </View>
+            </View>
+          </TouchableOpacity>
+
+          {/* Right Bell & "+" Add Child Icon */}
+          <View style={styles.headerRightIcons}>
+            {fetching && !refreshing && (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            )}
+
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              activeOpacity={0.8}
+              onPress={handleOpenDeviceAlerts}
+            >
+              <Text style={{ fontSize: rFont(19, screenWidth) }}>🔔</Text>
+              {totalAlertCount > 0 && <View style={styles.bellRedDot} />}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              activeOpacity={0.8}
+              onPress={() => navigation.navigate('AddChildDevice')}
+            >
+              <View
+                style={[
+                  styles.addCircleOutline,
+                  {
+                    width: rScale(23, screenWidth),
+                    height: rScale(23, screenWidth),
+                    borderRadius: rScale(11.5, screenWidth),
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.addPlusSign,
+                    {
+                      fontSize: rFont(15, screenWidth),
+                      lineHeight: rFont(17, screenWidth),
+                    },
+                  ]}
+                >
+                  +
+                </Text>
+              </View>
+            </TouchableOpacity>
+          </View>
+        </View>
       </View>
 
-      {/* Section Title + Inline Loading Indicator */}
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>
-          Connected Child Devices ({devices.length})
-        </Text>
-        {fetching && !refreshing && (
-          <ActivityIndicator size="small" color="#3B66F5" />
-        )}
-      </View>
-
-      {/* Pull-to-Refresh FlatList */}
-      <FlatList
-        data={devices}
-        keyExtractor={item => item.id}
-        contentContainerStyle={
-          devices.length === 0 ? styles.emptyListContent : styles.listContent
-        }
+      {/* Main Scroll Content */}
+      <ScrollView
+        style={styles.scrollView}
+        contentContainerStyle={[
+          styles.scrollContent,
+          {
+            padding: hPad,
+            paddingBottom: rScale(24, screenWidth),
+            maxWidth: contentMaxWidth,
+            width: '100%',
+            alignSelf: 'center',
+          },
+        ]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => loadDashboard(true)}
-            colors={['#3B66F5']}
-            tintColor="#3B66F5"
+            colors={[theme.primary]}
+            tintColor={theme.primary}
           />
         }
-        ListEmptyComponent={
-          <View style={styles.emptyCard}>
-            <Text style={styles.emptyTitle}>No child devices linked yet</Text>
-            <Text style={styles.emptySubtitle}>
-              You can add multiple child devices to monitor and manage from this
-              parent account. Pull down to refresh.
-            </Text>
-          </View>
-        }
-        renderItem={({ item }) => (
-          <TouchableOpacity
-            style={styles.deviceCard}
-            activeOpacity={0.85}
-            onPress={() =>
-              navigation.navigate('ChildDeviceDetails', { device: item })
-            }
-          >
-            <View style={styles.deviceInfoRow}>
-              <View>
-                <Text style={styles.deviceName}>{item.deviceName}</Text>
-                <Text style={styles.deviceModel}>
-                  {item.deviceModel || 'Android Device'}
+      >
+        {activeTab === 'settings' ? (
+          /* Settings Tab: 4 Themes + Account/Sign Out */
+          <View>
+            <View style={styles.sectionHeader}>
+              <View
+                style={[styles.themeBar, { backgroundColor: theme.primary }]}
+              />
+              <Text
+                style={[
+                  styles.sectionHeading,
+                  {
+                    color: theme.textPrimary,
+                    fontSize: rFont(15.5, screenWidth),
+                  },
+                ]}
+              >
+                Appearance & Themes
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.themeGridCard,
+                {
+                  backgroundColor: theme.cardBg,
+                  borderColor: theme.border,
+                  padding: rScale(12, screenWidth),
+                },
+              ]}
+            >
+              {(Object.keys(DASHBOARD_THEMES) as ThemeKey[]).map(key => {
+                const item = DASHBOARD_THEMES[key];
+                const isSelected = themeKey === key;
+
+                return (
+                  <TouchableOpacity
+                    key={item.key}
+                    activeOpacity={0.85}
+                    onPress={() => handleSelectTheme(item.key)}
+                    style={[
+                      styles.themeOptionRow,
+                      {
+                        padding: rScale(11, screenWidth),
+                        borderColor: isSelected ? item.primary : theme.border,
+                        backgroundColor: isSelected
+                          ? theme.primarySoft
+                          : 'transparent',
+                      },
+                    ]}
+                  >
+                    <View style={styles.themeOptionLeft}>
+                      <View
+                        style={[
+                          styles.swatchCircle,
+                          {
+                            backgroundColor: item.primary,
+                            width: rScale(26, screenWidth),
+                            height: rScale(26, screenWidth),
+                            borderRadius: rScale(13, screenWidth),
+                          },
+                        ]}
+                      />
+                      <View style={styles.flexShrinkWrap}>
+                        <Text
+                          style={[
+                            styles.themeOptionName,
+                            {
+                              color: theme.textPrimary,
+                              fontSize: rFont(14, screenWidth),
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {item.name}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.themeOptionSub,
+                            {
+                              color: theme.textSecondary,
+                              fontSize: rFont(12, screenWidth),
+                            },
+                          ]}
+                          numberOfLines={2}
+                        >
+                          {item.subtitle}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.radioOuter,
+                        {
+                          borderColor: isSelected
+                            ? item.primary
+                            : theme.textSecondary,
+                        },
+                      ]}
+                    >
+                      {isSelected && (
+                        <View
+                          style={[
+                            styles.radioInner,
+                            { backgroundColor: item.primary },
+                          ]}
+                        />
+                      )}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={styles.sectionHeader}>
+              <View
+                style={[styles.themeBar, { backgroundColor: theme.primary }]}
+              />
+              <Text
+                style={[
+                  styles.sectionHeading,
+                  {
+                    color: theme.textPrimary,
+                    fontSize: rFont(15.5, screenWidth),
+                  },
+                ]}
+              >
+                Account
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.menuCard,
+                {
+                  backgroundColor: theme.cardBg,
+                  borderColor: theme.border,
+                  paddingHorizontal: rScale(14, screenWidth),
+                },
+              ]}
+            >
+              <View style={styles.accountInfoRow}>
+                <Text
+                  style={[
+                    styles.accountLabel,
+                    {
+                      color: theme.textSecondary,
+                      fontSize: rFont(12, screenWidth),
+                    },
+                  ]}
+                >
+                  Signed in as
+                </Text>
+                <Text
+                  style={[
+                    styles.accountEmail,
+                    {
+                      color: theme.textPrimary,
+                      fontSize: rFont(14, screenWidth),
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {parent?.email}
                 </Text>
               </View>
 
+              <TouchableOpacity
+                style={styles.signOutBtn}
+                activeOpacity={0.8}
+                onPress={handleLogout}
+              >
+                <Text
+                  style={[
+                    styles.signOutText,
+                    { fontSize: rFont(14, screenWidth) },
+                  ]}
+                >
+                  Sign Out
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : activeTab === 'family' ? (
+          /* Family Tab: All Children List + Unbind + "+ Add Child Device" */
+          <View>
+            <View style={styles.familyHeaderRow}>
+              <Text
+                style={[
+                  styles.familySectionTitle,
+                  {
+                    color: theme.textPrimary,
+                    fontSize: rFont(15, screenWidth),
+                  },
+                ]}
+                numberOfLines={1}
+              >
+                Connected Children ({devices.length})
+              </Text>
+              <TouchableOpacity
+                style={[
+                  styles.addChildPillBtn,
+                  { backgroundColor: theme.primary },
+                ]}
+                activeOpacity={0.85}
+                onPress={() => navigation.navigate('AddChildDevice')}
+              >
+                <Text
+                  style={[
+                    styles.addChildPillText,
+                    { fontSize: rFont(12, screenWidth) },
+                  ]}
+                >
+                  + Add Child Device
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {devices.length === 0 ? (
               <View
                 style={[
-                  styles.statusBadge,
-                  item.isActive ? styles.statusActive : styles.statusInactive,
+                  styles.emptyCard,
+                  {
+                    backgroundColor: theme.cardBg,
+                    borderColor: theme.border,
+                    padding: rScale(20, screenWidth),
+                  },
                 ]}
               >
                 <Text
                   style={[
-                    styles.statusText,
-                    item.isActive
-                      ? styles.statusTextActive
-                      : styles.statusTextInactive,
+                    styles.emptyTitle,
+                    {
+                      color: theme.textPrimary,
+                      fontSize: rFont(15.5, screenWidth),
+                    },
                   ]}
                 >
-                  {item.isActive ? 'Active' : 'Inactive'}
+                  No child devices linked
+                </Text>
+                <Text
+                  style={[
+                    styles.emptySub,
+                    {
+                      color: theme.textSecondary,
+                      fontSize: rFont(13, screenWidth),
+                    },
+                  ]}
+                >
+                  Tap "+ Add Child Device" to connect a child device.
                 </Text>
               </View>
-            </View>
+            ) : (
+              devices.map(child => {
+                const isSelected = selectedChild?.id === child.id;
+                const isUnbinding = unbindingId === child.id;
 
-            {/* Installed & Uninstalled Apps Count Badges */}
-            {item.appSummary && (
-              <View style={styles.appSummaryRow}>
-                <View style={styles.installedPill}>
-                  <Text style={styles.installedPillText}>
-                    Installed Apps: {item.appSummary.installed}
-                  </Text>
-                </View>
+                return (
+                  <View
+                    key={child.id}
+                    style={[
+                      styles.childListCard,
+                      {
+                        padding: rScale(13, screenWidth),
+                        backgroundColor: theme.cardBg,
+                        borderColor: isSelected ? theme.primary : theme.border,
+                      },
+                    ]}
+                  >
+                    <TouchableOpacity
+                      activeOpacity={0.85}
+                      onPress={() => {
+                        setSelectedChildId(child.id);
+                        setActiveTab('device');
+                      }}
+                    >
+                      <View style={styles.childListTop}>
+                        <View style={styles.flexShrinkWrap}>
+                          <Text
+                            style={[
+                              styles.childListName,
+                              {
+                                color: theme.textPrimary,
+                                fontSize: rFont(14.5, screenWidth),
+                              },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {child.deviceName}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.childListModel,
+                              {
+                                color: theme.textSecondary,
+                                fontSize: rFont(12, screenWidth),
+                              },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {child.deviceModel || 'Android Device'}
+                          </Text>
+                        </View>
 
-                <View style={styles.uninstalledPill}>
-                  <Text style={styles.uninstalledPillText}>
-                    Uninstalled: {item.appSummary.uninstalled}
-                  </Text>
-                </View>
-              </View>
+                        <Text
+                          style={[
+                            styles.badgeState,
+                            { fontSize: rFont(11.5, screenWidth) },
+                            child.isActive
+                              ? styles.badgeStateOnline
+                              : styles.badgeStateOffline,
+                          ]}
+                        >
+                          {child.isActive ? 'Online' : 'Offline'}
+                        </Text>
+                      </View>
+
+                      {child.appSummary && (
+                        <View style={styles.summaryChipRow}>
+                          <Text
+                            style={[
+                              styles.chipBlue,
+                              {
+                                backgroundColor: theme.primarySoft,
+                                color: theme.primary,
+                                fontSize: rFont(11.5, screenWidth),
+                              },
+                            ]}
+                          >
+                            Installed: {child.appSummary.installed}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.chipRed,
+                              { fontSize: rFont(11.5, screenWidth) },
+                            ]}
+                          >
+                            Uninstalled: {child.appSummary.uninstalled}
+                          </Text>
+                        </View>
+                      )}
+                    </TouchableOpacity>
+
+                    {/* Unbind Action Row */}
+                    <View style={styles.unbindActionRow}>
+                      <TouchableOpacity
+                        style={[
+                          styles.selectChildBtn,
+                          { backgroundColor: theme.primarySoft },
+                        ]}
+                        activeOpacity={0.8}
+                        onPress={() => {
+                          setSelectedChildId(child.id);
+                          setActiveTab('device');
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.selectChildBtnText,
+                            {
+                              color: theme.primary,
+                              fontSize: rFont(12, screenWidth),
+                            },
+                          ]}
+                        >
+                          {isSelected ? 'Selected' : 'Select'}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.unbindBtn,
+                          isUnbinding && styles.disabledBtn,
+                        ]}
+                        activeOpacity={0.8}
+                        disabled={isUnbinding}
+                        onPress={() => handleConfirmUnbindChild(child)}
+                      >
+                        {isUnbinding ? (
+                          <ActivityIndicator size="small" color="#DC2626" />
+                        ) : (
+                          <Text
+                            style={[
+                              styles.unbindBtnText,
+                              { fontSize: rFont(12, screenWidth) },
+                            ]}
+                          >
+                            Unbind
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              })
             )}
-          </TouchableOpacity>
-        )}
-      />
-
-      {/* Screen Time & Apps Section */}
-      <View style={styles.sectionHeaderRow}>
-        <View style={styles.sectionTitleWrapper}>
-          <View style={styles.blueIndicator} />
-          <Text style={styles.sectionHeading}>Screen Time & Apps</Text>
-        </View>
-      </View>
-
-      <View style={styles.menuCard}>
-        <TouchableOpacity
-          style={styles.menuRow}
-          activeOpacity={0.7}
-          onPress={() => {
-            if (devices.length > 0) {
-              navigation.navigate('AppManagement', { device: devices[0] });
-            }
-          }}
-        >
-          <View style={styles.menuLeft}>
-            <View style={styles.menuIconBox}>
-              <Text style={styles.menuIconText}>📦</Text>
-              <View style={styles.warningDot}>
-                <Text style={styles.warningExclamation}>!</Text>
-              </View>
-            </View>
-            <Text style={styles.menuLabel}>App Management</Text>
           </View>
+        ) : (
+          /* Device Tab: Driven by Selected Child */
+          <>
+            {!selectedChild ? (
+              <View
+                style={[
+                  styles.emptyCard,
+                  {
+                    backgroundColor: theme.cardBg,
+                    borderColor: theme.border,
+                    padding: rScale(20, screenWidth),
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.emptyTitle,
+                    {
+                      color: theme.textPrimary,
+                      fontSize: rFont(15.5, screenWidth),
+                    },
+                  ]}
+                >
+                  No child device linked yet
+                </Text>
+                <Text
+                  style={[
+                    styles.emptySub,
+                    {
+                      color: theme.textSecondary,
+                      fontSize: rFont(13, screenWidth),
+                    },
+                  ]}
+                >
+                  Add a child device to view device alerts and manage apps.
+                </Text>
+                <TouchableOpacity
+                  style={[
+                    styles.primaryAddBtn,
+                    { backgroundColor: theme.primary },
+                  ]}
+                  activeOpacity={0.85}
+                  onPress={() => navigation.navigate('AddChildDevice')}
+                >
+                  <Text
+                    style={[
+                      styles.primaryAddBtnText,
+                      { fontSize: rFont(14, screenWidth) },
+                    ]}
+                  >
+                    + Add Child Device
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <>
+                {/* Selected Child Info & Details Trigger */}
+                <TouchableOpacity
+                  style={[
+                    styles.childSummaryCard,
+                    {
+                      padding: rScale(14, screenWidth),
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                  activeOpacity={0.9}
+                  onPress={handleOpenChildDeviceDetails}
+                >
+                  <View style={styles.childSummaryTop}>
+                    <View style={styles.flexShrinkWrap}>
+                      <Text
+                        style={[
+                          styles.childSummaryTitle,
+                          {
+                            color: theme.textPrimary,
+                            fontSize: rFont(15.5, screenWidth),
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {selectedChild.deviceName}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.childSummarySub,
+                          {
+                            color: theme.textSecondary,
+                            fontSize: rFont(12, screenWidth),
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {selectedChild.deviceModel || 'Android Device'} • Tap
+                        for device details
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.rightChevron,
+                        { fontSize: rFont(21, screenWidth) },
+                      ]}
+                    >
+                      ›
+                    </Text>
+                  </View>
 
-          <Text style={styles.chevronText}>›</Text>
-        </TouchableOpacity>
-      </View>
+                  {selectedChild.appSummary && (
+                    <View style={styles.summaryChipRow}>
+                      <Text
+                        style={[
+                          styles.chipBlue,
+                          {
+                            backgroundColor: theme.primarySoft,
+                            color: theme.primary,
+                            fontSize: rFont(11.5, screenWidth),
+                          },
+                        ]}
+                      >
+                        Installed: {selectedChild.appSummary.installed}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.chipRed,
+                          { fontSize: rFont(11.5, screenWidth) },
+                        ]}
+                      >
+                        Uninstalled: {selectedChild.appSummary.uninstalled}
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
 
-      {/* Add Device Button */}
-      <TouchableOpacity
-        style={styles.addButton}
-        activeOpacity={0.85}
-        onPress={() => navigation.navigate('AddChildDevice')}
+                {/* Device Alerts Card */}
+                <TouchableOpacity
+                  style={[
+                    styles.alertsCard,
+                    {
+                      padding: rScale(14, screenWidth),
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                  activeOpacity={0.9}
+                  onPress={handleOpenDeviceAlerts}
+                >
+                  <View style={styles.alertsHeaderRow}>
+                    <Text
+                      style={[
+                        styles.alertsHeading,
+                        {
+                          color: theme.textPrimary,
+                          fontSize: rFont(15.5, screenWidth),
+                        },
+                      ]}
+                    >
+                      Device Alerts
+                    </Text>
+                    <View style={styles.alertsRedDot} />
+                  </View>
+
+                  <View style={styles.alertLine}>
+                    <View style={styles.alertLineLeft}>
+                      <View style={styles.amberDot} />
+                      <View style={styles.alertLineTexts}>
+                        <Text
+                          style={[
+                            styles.alertLineTitle,
+                            {
+                              color: theme.textPrimary,
+                              fontSize: rFont(14, screenWidth),
+                            },
+                          ]}
+                        >
+                          Device On
+                        </Text>
+                        <Text
+                          style={[
+                            styles.alertLineDesc,
+                            {
+                              color: theme.textSecondary,
+                              fontSize: rFont(12, screenWidth),
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {selectedChild.alertSummary?.lastTurnedOnText ||
+                            `Device ${selectedChild.deviceName} has turned on`}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={styles.redCountCircle}>
+                      <Text
+                        style={[
+                          styles.redCountCircleText,
+                          { fontSize: rFont(11.5, screenWidth) },
+                        ]}
+                      >
+                        {deviceOnCount}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.alertLine}>
+                    <View style={styles.alertLineLeft}>
+                      <View style={styles.amberDot} />
+                      <Text
+                        style={[
+                          styles.alertLineTitle,
+                          {
+                            color: theme.textPrimary,
+                            fontSize: rFont(14, screenWidth),
+                          },
+                        ]}
+                      >
+                        Permissions missing
+                      </Text>
+                    </View>
+                    <View style={styles.redCountCircle}>
+                      <Text
+                        style={[
+                          styles.redCountCircleText,
+                          { fontSize: rFont(11.5, screenWidth) },
+                        ]}
+                      >
+                        {missingPermissionsCount}
+                      </Text>
+                    </View>
+                  </View>
+                </TouchableOpacity>
+
+                {/* Screen Time & Apps (Only App Management) */}
+                <View style={styles.sectionHeader}>
+                  <View
+                    style={[
+                      styles.themeBar,
+                      { backgroundColor: theme.primary },
+                    ]}
+                  />
+                  <Text
+                    style={[
+                      styles.sectionHeading,
+                      {
+                        color: theme.textPrimary,
+                        fontSize: rFont(15.5, screenWidth),
+                      },
+                    ]}
+                  >
+                    Screen Time & Apps
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.menuCard,
+                    {
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      paddingHorizontal: rScale(14, screenWidth),
+                    },
+                  ]}
+                >
+                  <TouchableOpacity
+                    style={[
+                      styles.menuRow,
+                      { paddingVertical: rScale(13, screenWidth) },
+                    ]}
+                    activeOpacity={0.75}
+                    onPress={handleOpenAppManagement}
+                  >
+                    <View style={styles.menuLeft}>
+                      <View style={styles.menuIconBox}>
+                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
+                          📦
+                        </Text>
+                        <View style={styles.warningBadge}>
+                          <Text style={styles.warningBadgeText}>!</Text>
+                        </View>
+                      </View>
+                      <Text
+                        style={[
+                          styles.menuTitle,
+                          {
+                            color: theme.textPrimary,
+                            fontSize: rFont(14.5, screenWidth),
+                          },
+                        ]}
+                      >
+                        App Management
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.rightChevron,
+                        { fontSize: rFont(21, screenWidth) },
+                      ]}
+                    >
+                      ›
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+          </>
+        )}
+      </ScrollView>
+
+      {/* Bottom Tab Bar (Device, Family, Settings) */}
+      <SafeAreaView
+        edges={['bottom']}
+        style={[
+          styles.bottomSafe,
+          { backgroundColor: theme.cardBg, borderTopColor: theme.border },
+        ]}
       >
-        <Text style={styles.addButtonText}>+ Add Child Device</Text>
-      </TouchableOpacity>
+        <View
+          style={[
+            styles.bottomTabBar,
+            {
+              backgroundColor: theme.cardBg,
+              paddingVertical: rScale(7, screenWidth),
+              maxWidth: contentMaxWidth,
+              width: '100%',
+              alignSelf: 'center',
+            },
+          ]}
+        >
+          <TouchableOpacity
+            style={styles.tabItem}
+            activeOpacity={0.8}
+            onPress={() => setActiveTab('device')}
+          >
+            <Text
+              style={[
+                styles.tabEmoji,
+                { fontSize: rFont(18, screenWidth) },
+                activeTab === 'device' && styles.tabEmojiActive,
+              ]}
+            >
+              📱
+            </Text>
+            <Text
+              style={[
+                styles.tabLabel,
+                {
+                  fontSize: rFont(11.5, screenWidth),
+                  color:
+                    activeTab === 'device'
+                      ? theme.primary
+                      : theme.textSecondary,
+                  fontWeight: activeTab === 'device' ? '700' : '600',
+                },
+              ]}
+            >
+              Device
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.tabItem}
+            activeOpacity={0.8}
+            onPress={() => setActiveTab('family')}
+          >
+            <Text
+              style={[
+                styles.tabEmoji,
+                { fontSize: rFont(18, screenWidth) },
+                activeTab === 'family' && styles.tabEmojiActive,
+              ]}
+            >
+              🏠
+            </Text>
+            <Text
+              style={[
+                styles.tabLabel,
+                {
+                  fontSize: rFont(11.5, screenWidth),
+                  color:
+                    activeTab === 'family'
+                      ? theme.primary
+                      : theme.textSecondary,
+                  fontWeight: activeTab === 'family' ? '700' : '600',
+                },
+              ]}
+            >
+              Family
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.tabItem}
+            activeOpacity={0.8}
+            onPress={() => setActiveTab('settings')}
+          >
+            <Text
+              style={[
+                styles.tabEmoji,
+                { fontSize: rFont(18, screenWidth) },
+                activeTab === 'settings' && styles.tabEmojiActive,
+              ]}
+            >
+              ⚙️
+            </Text>
+            <Text
+              style={[
+                styles.tabLabel,
+                {
+                  fontSize: rFont(11.5, screenWidth),
+                  color:
+                    activeTab === 'settings'
+                      ? theme.primary
+                      : theme.textSecondary,
+                  fontWeight: activeTab === 'settings' ? '700' : '600',
+                },
+              ]}
+            >
+              Settings
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+
+      {/* Top Dropdown Menu for Switching Child Device */}
+      <Modal
+        visible={childDropdownOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setChildDropdownOpen(false)}
+      >
+        <TouchableOpacity
+          style={[
+            styles.dropdownOverlay,
+            {
+              paddingTop: topInsetPad + rScale(62, screenWidth),
+              paddingHorizontal: hPad,
+            },
+          ]}
+          activeOpacity={1}
+          onPress={() => setChildDropdownOpen(false)}
+        >
+          <View
+            style={[
+              styles.dropdownMenuCard,
+              {
+                backgroundColor: theme.cardBg,
+                padding: rScale(14, screenWidth),
+                maxWidth: contentMaxWidth,
+                width: '100%',
+                alignSelf: 'center',
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.dropdownMenuHeader,
+                {
+                  color: theme.textSecondary,
+                  fontSize: rFont(13, screenWidth),
+                },
+              ]}
+            >
+              Switch Child Device
+            </Text>
+
+            {devices.map(child => {
+              const isSelected = selectedChild?.id === child.id;
+              return (
+                <TouchableOpacity
+                  key={child.id}
+                  style={[
+                    styles.dropdownItem,
+                    {
+                      backgroundColor: isSelected
+                        ? theme.primarySoft
+                        : theme.screenBg,
+                    },
+                  ]}
+                  activeOpacity={0.8}
+                  onPress={() => {
+                    setSelectedChildId(child.id);
+                    setChildDropdownOpen(false);
+                  }}
+                >
+                  <View style={styles.dropdownItemLeft}>
+                    <View
+                      style={[
+                        styles.dropdownStatusDot,
+                        child.isActive ? styles.dotOnline : styles.dotOffline,
+                      ]}
+                    />
+                    <View style={styles.flexShrinkWrap}>
+                      <Text
+                        style={[
+                          styles.dropdownItemName,
+                          {
+                            color: theme.textPrimary,
+                            fontSize: rFont(14.5, screenWidth),
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {child.deviceName}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.dropdownItemSub,
+                          {
+                            color: theme.textSecondary,
+                            fontSize: rFont(12, screenWidth),
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {child.deviceModel || 'Android Device'} •{' '}
+                        {child.isActive ? 'Online' : 'Offline'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {isSelected && (
+                    <Text
+                      style={[
+                        styles.selectedCheck,
+                        {
+                          color: theme.primary,
+                          fontSize: rFont(16, screenWidth),
+                        },
+                      ]}
+                    >
+                      ✓
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+
+            <TouchableOpacity
+              style={[
+                styles.dropdownAddBtn,
+                { backgroundColor: theme.primary },
+              ]}
+              activeOpacity={0.85}
+              onPress={() => {
+                setChildDropdownOpen(false);
+                navigation.navigate('AddChildDevice');
+              }}
+            >
+              <Text
+                style={[
+                  styles.dropdownAddText,
+                  { fontSize: rFont(13, screenWidth) },
+                ]}
+              >
+                + Add Child Device
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
     </SafeAreaView>
   );
 };
 
 // ==========================================
-// 4. STYLES
+// 5. STYLES
 // ==========================================
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F9FAFB',
-    padding: 20,
   },
-  header: {
+  flexShrinkWrap: {
+    flex: 1,
+    flexShrink: 1,
+  },
+  topHeader: {
+    width: '100%',
+  },
+  headerInner: {
+    width: '100%',
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 24,
+    justifyContent: 'space-between',
   },
-  headerTitle: {
-    fontSize: 22,
+  childDropdownTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    marginRight: 10,
+  },
+  avatarCircle: {
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  headerTextWrap: {
+    flex: 1,
+  },
+  titleChevronRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  childTitle: {
+    color: '#FFFFFF',
     fontWeight: '700',
-    color: '#111827',
+    flexShrink: 1,
   },
-  headerSubtitle: {
-    fontSize: 14,
-    color: '#6B7280',
-    marginTop: 2,
+  downChevron: {
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
-  logoutButton: {
-    backgroundColor: '#FEE2E2',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  logoutButtonText: {
-    color: '#DC2626',
-    fontWeight: '600',
-    fontSize: 13,
-  },
-  sectionHeader: {
+  statusRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 14,
-  },
-  sectionTitle: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#374151',
-  },
-  emptyListContent: {
-    flexGrow: 1,
-  },
-  listContent: {
-    paddingBottom: 16,
-  },
-  emptyCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 24,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#1F2937',
-  },
-  emptySubtitle: {
-    fontSize: 13,
-    color: '#6B7280',
-    textAlign: 'center',
-    marginTop: 6,
-    lineHeight: 19,
-  },
-  deviceCard: {
-    backgroundColor: '#FFFFFF',
-    padding: 16,
-    borderRadius: 12,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-  },
-  deviceInfoRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  deviceName: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#111827',
-  },
-  deviceModel: {
-    fontSize: 13,
-    color: '#6B7280',
+    gap: 8,
     marginTop: 4,
   },
-  statusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
+  statusChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
   },
-  statusActive: {
-    backgroundColor: '#DCFCE7',
+  statusChipOnline: {
+    backgroundColor: 'rgba(34, 197, 94, 0.3)',
   },
-  statusInactive: {
-    backgroundColor: '#F3F4F6',
+  statusChipOffline: {
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
   },
-  statusText: {
-    fontSize: 12,
+  statusChipText: {
+    color: '#FFFFFF',
     fontWeight: '600',
   },
-  statusTextActive: {
-    color: '#16A34A',
+  modelSubtitle: {
+    color: 'rgba(255, 255, 255, 0.88)',
+    flexShrink: 1,
   },
-  statusTextInactive: {
-    color: '#6B7280',
-  },
-  appSummaryRow: {
+  headerRightIcons: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
-    marginTop: 12,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#F3F4F6',
   },
-  installedPill: {
-    backgroundColor: '#EEF2FF',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  installedPillText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#3B66F5',
-  },
-  uninstalledPill: {
-    backgroundColor: '#FEF2F2',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  uninstalledPillText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#DC2626',
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 22,
-    marginBottom: 10,
-  },
-  sectionTitleWrapper: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  blueIndicator: {
-    width: 4,
-    height: 18,
-    borderRadius: 2,
-    backgroundColor: '#3B82F6',
-    marginRight: 8,
-  },
-  sectionHeading: {
-    fontSize: 17,
-    fontWeight: '700',
-    color: '#111827',
-  },
-  menuCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    paddingHorizontal: 16,
-    paddingVertical: 6,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-  },
-  menuRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 14,
-  },
-  menuLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-  },
-  menuIconBox: {
-    width: 34,
+  headerIconBtn: {
+    minWidth: 32,
     height: 34,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
   },
-  menuIconText: {
-    fontSize: 22,
+  bellRedDot: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#EF4444',
   },
-  warningDot: {
+  addCircleOutline: {
+    borderWidth: 1.8,
+    borderColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addPlusSign: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  scrollView: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
+  },
+  childSummaryCard: {
+    borderRadius: 16,
+    marginBottom: 12,
+    borderWidth: 1,
+  },
+  childSummaryTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  childSummaryTitle: {
+    fontWeight: '700',
+  },
+  childSummarySub: {
+    marginTop: 2,
+  },
+  rightChevron: {
+    color: '#9CA3AF',
+  },
+  summaryChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(156, 163, 175, 0.16)',
+  },
+  chipBlue: {
+    fontWeight: '600',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  chipRed: {
+    backgroundColor: '#FEF2F2',
+    color: '#DC2626',
+    fontWeight: '600',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  alertsCard: {
+    borderRadius: 16,
+    gap: 12,
+    borderWidth: 1,
+  },
+  alertsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  alertsHeading: {
+    fontWeight: '700',
+  },
+  alertsRedDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#EF4444',
+  },
+  alertLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  alertLineLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  amberDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: '#F59E0B',
+  },
+  alertLineTexts: {
+    flex: 1,
+  },
+  alertLineTitle: {
+    fontWeight: '600',
+  },
+  alertLineDesc: {
+    marginTop: 2,
+  },
+  redCountCircle: {
+    backgroundColor: '#EF4444',
+    minWidth: 22,
+    height: 22,
+    borderRadius: 11,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  redCountCircleText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 16,
+    marginBottom: 8,
+  },
+  themeBar: {
+    width: 4,
+    height: 16,
+    borderRadius: 2,
+    marginRight: 8,
+  },
+  sectionHeading: {
+    fontWeight: '700',
+  },
+  menuCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  menuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  menuLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flex: 1,
+  },
+  menuIconBox: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  warningBadge: {
     position: 'absolute',
     bottom: 0,
     right: 0,
-    width: 14,
-    height: 14,
-    borderRadius: 7,
+    width: 13,
+    height: 13,
+    borderRadius: 6.5,
     backgroundColor: '#F59E0B',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1.5,
     borderColor: '#FFFFFF',
   },
-  warningExclamation: {
+  warningBadgeText: {
     color: '#FFFFFF',
-    fontSize: 9,
+    fontSize: 8,
     fontWeight: '800',
   },
-  menuLabel: {
-    fontSize: 16,
-    fontWeight: '500',
-    color: '#1F2937',
+  menuTitle: {
+    fontWeight: '600',
+    flexShrink: 1,
   },
-  chevronText: {
-    fontSize: 22,
-    color: '#9CA3AF',
-    fontWeight: '400',
+  themeGridCard: {
+    borderRadius: 16,
+    gap: 10,
+    borderWidth: 1,
   },
-  addButton: {
+  themeOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderRadius: 12,
+    borderWidth: 1.5,
+    gap: 10,
+  },
+  themeOptionLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flex: 1,
+  },
+  swatchCircle: {},
+  themeOptionName: {
+    fontWeight: '700',
+  },
+  themeOptionSub: {
+    marginTop: 2,
+  },
+  radioOuter: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  radioInner: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  accountInfoRow: {
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(156, 163, 175, 0.16)',
+  },
+  accountLabel: {},
+  accountEmail: {
+    fontWeight: '600',
+    marginTop: 3,
+  },
+  familyHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+    gap: 8,
+  },
+  familySectionTitle: {
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  addChildPillBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+  },
+  addChildPillText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  childListCard: {
+    borderRadius: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+  },
+  childListTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  childListName: {
+    fontWeight: '700',
+  },
+  childListModel: {
+    marginTop: 2,
+  },
+  badgeState: {
+    fontWeight: '700',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+  },
+  badgeStateOnline: {
+    backgroundColor: '#DCFCE7',
+    color: '#16A34A',
+  },
+  badgeStateOffline: {
+    backgroundColor: '#F3F4F6',
+    color: '#6B7280',
+  },
+  unbindActionRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 8,
     marginTop: 12,
-    backgroundColor: '#3B66F5',
-    borderRadius: 28,
-    paddingVertical: 15,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(156, 163, 175, 0.16)',
+  },
+  selectChildBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  selectChildBtnText: {
+    fontWeight: '600',
+  },
+  unbindBtn: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    minWidth: 68,
     alignItems: 'center',
   },
-  addButtonText: {
+  unbindBtnText: {
+    color: '#DC2626',
+    fontWeight: '700',
+  },
+  disabledBtn: {
+    opacity: 0.6,
+  },
+  emptyCard: {
+    borderRadius: 16,
+    alignItems: 'center',
+    borderWidth: 1,
+  },
+  emptyTitle: {
+    fontWeight: '700',
+  },
+  emptySub: {
+    textAlign: 'center',
+    marginTop: 6,
+  },
+  primaryAddBtn: {
+    marginTop: 14,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    borderRadius: 20,
+  },
+  primaryAddBtnText: {
     color: '#FFFFFF',
-    fontSize: 16,
+    fontWeight: '700',
+  },
+  signOutBtn: {
+    marginVertical: 12,
+    backgroundColor: '#FEE2E2',
+    paddingVertical: 12,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  signOutText: {
+    color: '#DC2626',
+    fontWeight: '700',
+  },
+  bottomSafe: {
+    borderTopWidth: 1,
+  },
+  bottomTabBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+  },
+  tabItem: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 4,
+    flex: 1,
+  },
+  tabEmoji: {
+    opacity: 0.55,
+  },
+  tabEmojiActive: {
+    opacity: 1,
+  },
+  tabLabel: {
+    marginTop: 2,
+  },
+  dropdownOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(17, 24, 39, 0.35)',
+  },
+  dropdownMenuCard: {
+    borderRadius: 16,
+    elevation: 6,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 10,
+  },
+  dropdownMenuHeader: {
+    fontWeight: '700',
+    marginBottom: 10,
+    paddingHorizontal: 4,
+  },
+  dropdownItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    marginBottom: 6,
+    gap: 8,
+  },
+  dropdownItemLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  dropdownStatusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  dotOnline: {
+    backgroundColor: '#22C55E',
+  },
+  dotOffline: {
+    backgroundColor: '#9CA3AF',
+  },
+  dropdownItemName: {
     fontWeight: '600',
+  },
+  dropdownItemSub: {
+    marginTop: 2,
+  },
+  selectedCheck: {
+    fontWeight: '700',
+  },
+  dropdownAddBtn: {
+    marginTop: 6,
+    paddingVertical: 11,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  dropdownAddText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
 });
 

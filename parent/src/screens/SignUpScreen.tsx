@@ -10,6 +10,8 @@ import {
   Platform,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
+  PixelRatio,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -36,16 +38,51 @@ interface SignUpOtpResponse {
 
 type Props = NativeStackScreenProps<RootStackParamList, 'SignUp'>;
 
+// Responsive helpers adapted to screen width
+const BASE_WIDTH = 375;
+
+const rScale = (size: number, screenWidth: number, factor = 0.5): number => {
+  const scaled = (screenWidth / BASE_WIDTH) * size;
+  return size + (scaled - size) * factor;
+};
+
+const rFont = (size: number, screenWidth: number): number => {
+  return Math.round(
+    PixelRatio.roundToNearestPixel(rScale(size, screenWidth, 0.45)),
+  );
+};
+
 // Clean Eye On / Off Icon Component (Zero external dependency)
-const EyeToggleIcon: React.FC<{ visible: boolean }> = ({ visible }) => (
-  <View style={styles.eyeGraphicBox}>
+const EyeToggleIcon: React.FC<{ visible: boolean; size?: number }> = ({
+  visible,
+  size = 24,
+}) => (
+  <View style={[styles.eyeGraphicBox, { width: size, height: size }]}>
     {/* Outer Eye Shape */}
-    <View style={styles.eyeOuter}>
+    <View
+      style={[
+        styles.eyeOuter,
+        {
+          width: size * 0.84,
+          height: size * 0.5,
+          borderRadius: size * 0.42,
+        },
+      ]}
+    >
       {/* Inner Pupil */}
-      <View style={styles.eyePupil} />
+      <View
+        style={[
+          styles.eyePupil,
+          {
+            width: size * 0.25,
+            height: size * 0.25,
+            borderRadius: size * 0.125,
+          },
+        ]}
+      />
     </View>
     {/* Diagonal Slash when password is hidden */}
-    {!visible && <View style={styles.eyeSlash} />}
+    {!visible && <View style={[styles.eyeSlash, { width: size * 0.92 }]} />}
   </View>
 );
 
@@ -87,6 +124,13 @@ const signUpService = async (
 // 3. UI COMPONENT
 // ==========================================
 const SignUpScreen: React.FC<Props> = ({ navigation }) => {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+
+  const isSmallScreen = screenWidth < 360 || screenHeight < 680;
+  const isTablet = screenWidth >= 768;
+  const contentMaxWidth = isTablet ? 480 : undefined;
+  const hPad = rScale(isSmallScreen ? 18 : 24, screenWidth);
+
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [confirmPassword, setConfirmPassword] = useState<string>('');
@@ -101,7 +145,7 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
   const handleInputFocus = (scrollYOffset: number) => {
     setTimeout(() => {
       scrollViewRef.current?.scrollTo({
-        y: scrollYOffset,
+        y: rScale(scrollYOffset, screenWidth),
         animated: true,
       });
     }, 150);
@@ -153,6 +197,9 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
     );
   };
 
+  const inputPadV = rScale(isSmallScreen ? 12 : 14, screenWidth);
+  const inputPadH = rScale(16, screenWidth);
+
   return (
     <SafeAreaView style={styles.container}>
       <KeyboardAvoidingView
@@ -162,36 +209,96 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
       >
         <ScrollView
           ref={scrollViewRef}
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              paddingHorizontal: hPad,
+              paddingTop: rScale(12, screenWidth),
+              paddingBottom: rScale(isSmallScreen ? 22 : 28, screenWidth),
+              maxWidth: contentMaxWidth,
+              width: '100%',
+              alignSelf: 'center',
+            },
+          ]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
           {/* Top Header Bar */}
-          <View style={styles.topBar}>
+          <View
+            style={[
+              styles.topBar,
+              { marginBottom: rScale(isSmallScreen ? 16 : 24, screenWidth) },
+            ]}
+          >
             <TouchableOpacity
               onPress={() => navigation.goBack()}
               style={styles.iconButton}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <Text style={styles.backIcon}>←</Text>
+              <Text
+                style={[styles.backIcon, { fontSize: rFont(24, screenWidth) }]}
+              >
+                ←
+              </Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.iconButton}>
-              <Text style={styles.dotsIcon}>•••</Text>
+            <TouchableOpacity
+              style={styles.iconButton}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Text
+                style={[styles.dotsIcon, { fontSize: rFont(18, screenWidth) }]}
+              >
+                •••
+              </Text>
             </TouchableOpacity>
           </View>
 
           {/* Title & Subtext */}
-          <Text style={styles.title}>Create an Account</Text>
-          <View style={styles.subtitleRow}>
-            <Text style={styles.subtitleText}>Already have an account? </Text>
+          <Text
+            style={[
+              styles.title,
+              { fontSize: rFont(isSmallScreen ? 25 : 28, screenWidth) },
+            ]}
+          >
+            Create an Account
+          </Text>
+          <View
+            style={[
+              styles.subtitleRow,
+              { marginBottom: rScale(isSmallScreen ? 18 : 26, screenWidth) },
+            ]}
+          >
+            <Text
+              style={[
+                styles.subtitleText,
+                { fontSize: rFont(15, screenWidth) },
+              ]}
+            >
+              Already have an account?{' '}
+            </Text>
             <TouchableOpacity onPress={() => navigation.navigate('SignIn')}>
-              <Text style={styles.linkText}>Sign in</Text>
+              <Text
+                style={[styles.linkText, { fontSize: rFont(15, screenWidth) }]}
+              >
+                Sign in
+              </Text>
             </TouchableOpacity>
           </View>
 
           {/* Email */}
-          <Text style={styles.label}>Email</Text>
+          <Text style={[styles.label, { fontSize: rFont(15, screenWidth) }]}>
+            Email
+          </Text>
           <TextInput
-            style={styles.input}
+            style={[
+              styles.input,
+              {
+                paddingHorizontal: inputPadH,
+                paddingVertical: inputPadV,
+                fontSize: rFont(15, screenWidth),
+                marginBottom: rScale(16, screenWidth),
+              },
+            ]}
             placeholder="Please enter email"
             placeholderTextColor="#9CA3AF"
             keyboardType="email-address"
@@ -203,10 +310,27 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
           />
 
           {/* Password with Eye On/Off Icon */}
-          <Text style={styles.label}>Password</Text>
-          <View style={styles.passwordWrapper}>
+          <Text style={[styles.label, { fontSize: rFont(15, screenWidth) }]}>
+            Password
+          </Text>
+          <View
+            style={[
+              styles.passwordWrapper,
+              {
+                paddingLeft: inputPadH,
+                paddingRight: rScale(12, screenWidth),
+                marginBottom: rScale(8, screenWidth),
+              },
+            ]}
+          >
             <TextInput
-              style={styles.passwordField}
+              style={[
+                styles.passwordField,
+                {
+                  paddingVertical: inputPadV,
+                  fontSize: rFont(15, screenWidth),
+                },
+              ]}
               placeholder="Please enter password"
               placeholderTextColor="#9CA3AF"
               secureTextEntry={!showPassword}
@@ -219,19 +343,48 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
               onPress={() => setShowPassword(prev => !prev)}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <EyeToggleIcon visible={showPassword} />
+              <EyeToggleIcon
+                visible={showPassword}
+                size={rScale(24, screenWidth)}
+              />
             </TouchableOpacity>
           </View>
-          <Text style={styles.helperText}>
+          <Text
+            style={[
+              styles.helperText,
+              {
+                fontSize: rFont(13, screenWidth),
+                lineHeight: rFont(18, screenWidth),
+                marginBottom: rScale(16, screenWidth),
+              },
+            ]}
+          >
             Must be at least 8 characters and contain at least two of: Letters,
             Numbers, and Symbols
           </Text>
 
           {/* Confirm Password with Eye On/Off Icon */}
-          <Text style={styles.label}>Confirm</Text>
-          <View style={styles.confirmWrapper}>
+          <Text style={[styles.label, { fontSize: rFont(15, screenWidth) }]}>
+            Confirm
+          </Text>
+          <View
+            style={[
+              styles.confirmWrapper,
+              {
+                paddingLeft: inputPadH,
+                paddingRight: rScale(12, screenWidth),
+                marginBottom: rScale(isSmallScreen ? 20 : 28, screenWidth),
+              },
+            ]}
+          >
             <TextInput
-              style={styles.passwordField}
+              style={[
+                styles.passwordField,
+                {
+                  paddingVertical: inputPadV,
+                  fontSize: rFont(15, screenWidth),
+                },
+              ]}
               placeholder="Please enter password again"
               placeholderTextColor="#9CA3AF"
               secureTextEntry={!showConfirmPassword}
@@ -244,37 +397,93 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
               onPress={() => setShowConfirmPassword(prev => !prev)}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <EyeToggleIcon visible={showConfirmPassword} />
+              <EyeToggleIcon
+                visible={showConfirmPassword}
+                size={rScale(24, screenWidth)}
+              />
             </TouchableOpacity>
           </View>
 
           {/* Sign Up Button */}
           <TouchableOpacity
-            style={[styles.primaryButton, loading && styles.disabledButton]}
+            style={[
+              styles.primaryButton,
+              { paddingVertical: rScale(15, screenWidth) },
+              loading && styles.disabledButton,
+            ]}
             onPress={handleSignUp}
             disabled={loading}
           >
             {loading ? (
               <ActivityIndicator color="#FFFFFF" />
             ) : (
-              <Text style={styles.primaryButtonText}>Sign up</Text>
+              <Text
+                style={[
+                  styles.primaryButtonText,
+                  { fontSize: rFont(16, screenWidth) },
+                ]}
+              >
+                Sign up
+              </Text>
             )}
           </TouchableOpacity>
 
           {/* Bottom Section */}
-          <View style={styles.bottomSection}>
+          <View
+            style={[
+              styles.bottomSection,
+              { paddingTop: rScale(isSmallScreen ? 22 : 32, screenWidth) },
+            ]}
+          >
             <TouchableOpacity
-              style={styles.googleButton}
+              style={[
+                styles.googleButton,
+                {
+                  paddingVertical: rScale(13, screenWidth),
+                  marginBottom: rScale(16, screenWidth),
+                },
+              ]}
               onPress={handleGoogleSignUp}
             >
-              <Text style={styles.googleIcon}>G</Text>
-              <Text style={styles.googleButtonText}>Google</Text>
+              <Text
+                style={[
+                  styles.googleIcon,
+                  { fontSize: rFont(18, screenWidth) },
+                ]}
+              >
+                G
+              </Text>
+              <Text
+                style={[
+                  styles.googleButtonText,
+                  { fontSize: rFont(16, screenWidth) },
+                ]}
+              >
+                Google
+              </Text>
             </TouchableOpacity>
 
-            <Text style={styles.termsText}>
+            <Text
+              style={[
+                styles.termsText,
+                {
+                  fontSize: rFont(13, screenWidth),
+                  lineHeight: rFont(19, screenWidth),
+                },
+              ]}
+            >
               By signing up, you agree to the{' '}
-              <Text style={styles.termsLink}>Terms of Service</Text> and{' '}
-              <Text style={styles.termsLink}>Privacy Policy</Text>
+              <Text
+                style={[styles.termsLink, { fontSize: rFont(13, screenWidth) }]}
+              >
+                Terms of Service
+              </Text>{' '}
+              and{' '}
+              <Text
+                style={[styles.termsLink, { fontSize: rFont(13, screenWidth) }]}
+              >
+                Privacy Policy
+              </Text>
             </Text>
           </View>
         </ScrollView>
@@ -296,30 +505,23 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: 24,
-    paddingTop: 12,
-    paddingBottom: 28,
   },
   topBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 24,
   },
   iconButton: {
     padding: 4,
   },
   backIcon: {
-    fontSize: 24,
     color: '#1F2937',
   },
   dotsIcon: {
-    fontSize: 18,
     color: '#1F2937',
     letterSpacing: 2,
   },
   title: {
-    fontSize: 28,
     fontWeight: '700',
     color: '#1F2937',
     marginBottom: 8,
@@ -327,19 +529,16 @@ const styles = StyleSheet.create({
   subtitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 26,
+    flexWrap: 'wrap',
   },
   subtitleText: {
-    fontSize: 15,
     color: '#6B7280',
   },
   linkText: {
-    fontSize: 15,
     color: '#3B66F5',
     fontWeight: '500',
   },
   label: {
-    fontSize: 15,
     fontWeight: '600',
     color: '#374151',
     marginBottom: 8,
@@ -347,34 +546,22 @@ const styles = StyleSheet.create({
   input: {
     backgroundColor: '#F3F4F6',
     borderRadius: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    fontSize: 15,
     color: '#111827',
-    marginBottom: 18,
   },
   passwordWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#F3F4F6',
     borderRadius: 10,
-    paddingLeft: 16,
-    paddingRight: 12,
-    marginBottom: 8,
   },
   confirmWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#F3F4F6',
     borderRadius: 10,
-    paddingLeft: 16,
-    paddingRight: 12,
-    marginBottom: 28,
   },
   passwordField: {
     flex: 1,
-    paddingVertical: 14,
-    fontSize: 15,
     color: '#111827',
   },
   eyeButton: {
@@ -383,43 +570,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   eyeGraphicBox: {
-    width: 24,
-    height: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },
   eyeOuter: {
-    width: 20,
-    height: 12,
-    borderRadius: 10,
     borderWidth: 1.8,
     borderColor: '#6B7280',
     alignItems: 'center',
     justifyContent: 'center',
   },
   eyePupil: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
     backgroundColor: '#6B7280',
   },
   eyeSlash: {
     position: 'absolute',
-    width: 22,
     height: 1.8,
     backgroundColor: '#6B7280',
     transform: [{ rotate: '-45deg' }],
   },
   helperText: {
-    fontSize: 13,
     color: '#6B7280',
-    lineHeight: 18,
-    marginBottom: 18,
   },
   primaryButton: {
     backgroundColor: '#3B66F5',
     borderRadius: 28,
-    paddingVertical: 15,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -428,12 +602,10 @@ const styles = StyleSheet.create({
   },
   primaryButtonText: {
     color: '#FFFFFF',
-    fontSize: 16,
     fontWeight: '600',
   },
   bottomSection: {
     marginTop: 'auto',
-    paddingTop: 32,
   },
   googleButton: {
     flexDirection: 'row',
@@ -442,28 +614,21 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E5E7EB',
     borderRadius: 28,
-    paddingVertical: 13,
     backgroundColor: '#FFFFFF',
-    marginBottom: 16,
   },
   googleIcon: {
-    fontSize: 18,
     fontWeight: '700',
     color: '#EA4335',
     marginRight: 10,
   },
   googleButtonText: {
-    fontSize: 16,
     fontWeight: '600',
     color: '#374151',
   },
   termsText: {
-    fontSize: 13,
     color: '#6B7280',
-    lineHeight: 19,
   },
   termsLink: {
-    fontSize: 13,
     color: '#3B66F5',
     fontWeight: '500',
   },

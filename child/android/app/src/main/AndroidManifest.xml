@@ -1,24 +1,28 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Allows internet access -->
+    <!-- Internet & Network -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Allows querying installed apps -->
+    <!-- Installed Apps & Usage Tracking -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
-
-    <!-- 1. Allows tracking app usage & showing app in Usage Access settings -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
 
-    <!-- 2. Allows showing block/downtime overlay over other apps -->
+    <!-- Overlay & Battery Optimization -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-
-    <!-- 3. Allows keeping background sync active without battery restriction -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Keep Process Alive (Foreground Service + Notification + Boot) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
       android:name=".MainApplication"
@@ -68,12 +72,14 @@
         </intent-filter>
       </receiver>
 
-      <!-- Layer 3: Accessibility Service for App Blocking & Settings Tamper Protection -->
+      <!-- Layer 3: Accessibility Service (Protected against task kill & reboot) -->
       <service
         android:name=".AppBlockerAccessibilityService"
         android:label="@string/app_name"
         android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
-        android:exported="true">
+        android:exported="true"
+        android:directBootAware="true"
+        android:stopWithTask="false">
         <intent-filter>
           <action android:name="android.accessibilityservice.AccessibilityService" />
         </intent-filter>
@@ -81,6 +87,32 @@
           android:name="android.accessibilityservice"
           android:resource="@xml/accessibility_service_config" />
       </service>
+
+      <!-- Layer 4: Foreground Service to prevent OS / MIUI from killing the process -->
+      <service
+        android:name=".MonitorForegroundService"
+        android:enabled="true"
+        android:exported="false"
+        android:stopWithTask="false"
+        android:foregroundServiceType="specialUse">
+        <property
+          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="Parental control real-time protection and app supervision" />
+      </service>
+
+      <!-- Layer 5: Boot Receiver to restart protection after phone reboot -->
+      <receiver
+        android:name=".BootReceiver"
+        android:enabled="true"
+        android:exported="true"
+        android:directBootAware="true">
+        <intent-filter>
+          <action android:name="android.intent.action.BOOT_COMPLETED" />
+          <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+          <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+          <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        </intent-filter>
+      </receiver>
 
     </application>
 </manifest>

@@ -1,10 +1,37 @@
 import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
+import {
+  computeEffectiveAppLists,
+  isExemptSystemOrDialerApp,
+} from "../utils/app-policy.helper.js";
+
+/**
+ * Helper: Safely extract authenticated Parent ID regardless of middleware property name.
+ */
+const getAuthenticatedParentId = (req) => {
+  return req.user?.id || req.parent?.id || req.userId || req.parentId;
+};
+
+/**
+ * Helper: Safely broadcast socket events without crashing REST responses.
+ */
+const safeEmitToDevice = (device, eventName, payload) => {
+  try {
+    const io = getIO();
+    io.to(`device:${device.id}`).emit(eventName, payload);
+    if (device.hardwareId) {
+      io.to(`child_${device.hardwareId}`).emit(eventName, payload);
+    }
+  } catch (err) {
+    console.warn(`[SOCKET WARN] Could not emit ${eventName}:`, err.message);
+  }
+};
 
 /**
  * Verify that the authenticated parent owns the target child device.
  */
 const verifyDeviceOwnership = async (parentId, deviceId) => {
+  if (!parentId || !deviceId) return null;
   return prisma.childDevice.findFirst({
     where: { id: deviceId, parentId },
     select: { id: true, hardwareId: true, parentId: true, deviceName: true },
@@ -13,11 +40,17 @@ const verifyDeviceOwnership = async (parentId, deviceId) => {
 
 /**
  * GET /api/app-management/:deviceId
- * Fetch installed apps, blocked/always-allowed lists, and active time limit rules.
+ * Fetch installed apps, blocked/always-allowed lists, and time limit rules.
  */
 export const getDeviceAppManagement = async (req, res, next) => {
   try {
-    const parentId = req.user.id;
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
     const { deviceId } = req.params;
 
     const device = await verifyDeviceOwnership(parentId, deviceId);
@@ -38,21 +71,22 @@ export const getDeviceAppManagement = async (req, res, next) => {
       }),
     ]);
 
+    const { blockedPackages, allowedPackages, alwaysAllowedPackages } =
+      computeEffectiveAppLists(apps);
+
     return res.status(200).json({
       success: true,
       data: {
         deviceId: device.id,
         apps,
-        blockedPackages: apps
-          .filter((a) => a.isBlocked)
-          .map((a) => a.packageName),
-        allowedPackages: apps
-          .filter((a) => a.isAlwaysAllowed)
-          .map((a) => a.packageName),
+        blockedPackages,
+        allowedPackages,
+        alwaysAllowedPackages,
         appLimitRules,
       },
     });
   } catch (error) {
+    console.error("[getDeviceAppManagement ERROR]:", error);
     next(error);
   }
 };
@@ -63,7 +97,13 @@ export const getDeviceAppManagement = async (req, res, next) => {
  */
 export const getAppDetailUsage = async (req, res, next) => {
   try {
-    const parentId = req.user.id;
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
     const { deviceId, packageName } = req.params;
     const decodedPackage = decodeURIComponent(packageName);
 
@@ -80,7 +120,6 @@ export const getAppDetailUsage = async (req, res, next) => {
     ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const targetDate = req.query.date || fallbackDate;
 
-    // 7 days ago threshold for daily average calculation
     const sevenDaysAgo = new Date();
     sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
@@ -117,7 +156,6 @@ export const getAppDetailUsage = async (req, res, next) => {
     );
     const dailyAverageMinutes = Math.round(total7DaysMinutes / 7);
 
-    // Map sessions into 2-hour buckets matching AppDetailUsageScreen chart slots
     const slots = [
       { label: "08 AM", startHour: 0, endHour: 9, minutes: 0 },
       { label: "10 AM", startHour: 9, endHour: 11, minutes: 0 },
@@ -169,6 +207,7 @@ export const getAppDetailUsage = async (req, res, next) => {
       },
     });
   } catch (error) {
+    console.error("[getAppDetailUsage ERROR]:", error);
     next(error);
   }
 };
@@ -229,11 +268,15 @@ export const syncAppUsageSessions = async (req, res, next) => {
         skipDuplicates: true,
       });
 
-      const io = getIO();
-      io.to(`parent:${device.parentId}`).emit("parent:usage_synced", {
-        deviceId: device.id,
-        syncedCount: formattedData.length,
-      });
+      try {
+        const io = getIO();
+        io.to(`parent:${device.parentId}`).emit("parent:usage_synced", {
+          deviceId: device.id,
+          syncedCount: formattedData.length,
+        });
+      } catch (err) {
+        console.warn("[SOCKET WARN] parent:usage_synced:", err.message);
+      }
     }
 
     return res.status(200).json({
@@ -242,17 +285,25 @@ export const syncAppUsageSessions = async (req, res, next) => {
       data: { syncedCount: formattedData.length },
     });
   } catch (error) {
+    console.error("[syncAppUsageSessions ERROR]:", error);
     next(error);
   }
 };
 
 /**
  * PUT /api/app-management/:deviceId/blocked-apps
- * Replace the blocked apps list for a child device and broadcast in real time.
+ * Update blocked apps for non-exempt, non-AlwaysAllowed apps.
+ * Rejects attempts to directly block apps currently in AlwaysAllowed.
  */
 export const updateBlockedApps = async (req, res, next) => {
   try {
-    const parentId = req.user.id;
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
     const { deviceId } = req.params;
     const { blockedPackages = [] } = req.body;
 
@@ -269,50 +320,130 @@ export const updateBlockedApps = async (req, res, next) => {
         .json({ success: false, message: "Child device not found" });
     }
 
+    const installedApps = await prisma.childApp.findMany({
+      where: { childDeviceId: device.id, isInstalled: true },
+      select: {
+        packageName: true,
+        isSystemApp: true,
+        isEmergencyApp: true,
+        isAlwaysAllowed: true,
+      },
+    });
+
+    const alwaysAllowedSet = new Set(
+      installedApps
+        .filter((app) => app.isAlwaysAllowed)
+        .map((app) => app.packageName),
+    );
+
+    const conflictingAlwaysAllowed = blockedPackages.filter((pkg) =>
+      alwaysAllowedSet.has(pkg),
+    );
+
+    if (conflictingAlwaysAllowed.length > 0) {
+      return res.status(409).json({
+        success: false,
+        code: "REMOVE_FROM_ALWAYS_ALLOWED_FIRST",
+        message: "Remove apps from Always Allowed first before blocking them.",
+        conflictingPackages: conflictingAlwaysAllowed,
+      });
+    }
+
+    const validNonExemptPackages = new Set(
+      installedApps
+        .filter((app) => !isExemptSystemOrDialerApp(app))
+        .map((app) => app.packageName),
+    );
+
+    const targetBlockedPackages = blockedPackages.filter((pkg) =>
+      validNonExemptPackages.has(pkg),
+    );
+
     await prisma.$transaction([
+      // Unblock non-exempt, non-always-allowed apps before applying new blocked list
       prisma.childApp.updateMany({
-        where: { childDeviceId: device.id },
+        where: {
+          childDeviceId: device.id,
+          isInstalled: true,
+          isAlwaysAllowed: false,
+          isSystemApp: false,
+          isEmergencyApp: false,
+        },
         data: { isBlocked: false },
       }),
-      ...(blockedPackages.length > 0
+      // Guarantee emergency/dialer/system apps stay unblocked
+      prisma.childApp.updateMany({
+        where: {
+          childDeviceId: device.id,
+          OR: [{ isSystemApp: true }, { isEmergencyApp: true }],
+        },
+        data: { isBlocked: false },
+      }),
+      ...(targetBlockedPackages.length > 0
         ? [
             prisma.childApp.updateMany({
               where: {
                 childDeviceId: device.id,
-                packageName: { in: blockedPackages },
+                isInstalled: true,
+                isAlwaysAllowed: false,
+                isSystemApp: false,
+                isEmergencyApp: false,
+                packageName: { in: targetBlockedPackages },
               },
               data: {
                 isBlocked: true,
-                isAlwaysAllowed: false, // Prevent conflict between blocked & always allowed
               },
             }),
           ]
         : []),
     ]);
 
-    const io = getIO();
-    io.to(`device:${device.id}`).emit("child:rules_updated", {
+    const updatedApps = await prisma.childApp.findMany({
+      where: { childDeviceId: device.id, isInstalled: true },
+      orderBy: { appName: "asc" },
+    });
+
+    const {
+      blockedPackages: effectiveBlocked,
+      allowedPackages: effectiveAllowed,
+      alwaysAllowedPackages: effectiveAlwaysAllowed,
+    } = computeEffectiveAppLists(updatedApps);
+
+    safeEmitToDevice(device, "child:rules_updated", {
       type: "BLOCKED_APPS",
-      blockedPackages,
+      blockedPackages: effectiveBlocked,
+      allowedPackages: effectiveAllowed,
+      alwaysAllowedPackages: effectiveAlwaysAllowed,
     });
 
     return res.status(200).json({
       success: true,
       message: "Blocked apps updated successfully",
-      data: { blockedPackages },
+      data: {
+        blockedPackages: effectiveBlocked,
+        allowedPackages: effectiveAllowed,
+        alwaysAllowedPackages: effectiveAlwaysAllowed,
+      },
     });
   } catch (error) {
+    console.error("[updateBlockedApps ERROR]:", error);
     next(error);
   }
 };
 
 /**
  * PUT /api/app-management/:deviceId/allowed-apps
- * Replace the always-allowed apps list for a child device and broadcast in real time.
+ * Add or remove apps in AlwaysAllowed. Apps in AlwaysAllowed are never blocked.
  */
 export const updateAlwaysAllowedApps = async (req, res, next) => {
   try {
-    const parentId = req.user.id;
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
     const { deviceId } = req.params;
     const { allowedPackages = [] } = req.body;
 
@@ -329,17 +460,29 @@ export const updateAlwaysAllowedApps = async (req, res, next) => {
         .json({ success: false, message: "Child device not found" });
     }
 
+    const installedApps = await prisma.childApp.findMany({
+      where: { childDeviceId: device.id, isInstalled: true },
+      select: { packageName: true },
+    });
+
+    const installedPackageSet = new Set(
+      installedApps.map((app) => app.packageName),
+    );
+    const validAllowedPackages = allowedPackages.filter((pkg) =>
+      installedPackageSet.has(pkg),
+    );
+
     await prisma.$transaction([
       prisma.childApp.updateMany({
         where: { childDeviceId: device.id },
         data: { isAlwaysAllowed: false },
       }),
-      ...(allowedPackages.length > 0
+      ...(validAllowedPackages.length > 0
         ? [
             prisma.childApp.updateMany({
               where: {
                 childDeviceId: device.id,
-                packageName: { in: allowedPackages },
+                packageName: { in: validAllowedPackages },
               },
               data: {
                 isAlwaysAllowed: true,
@@ -350,18 +493,35 @@ export const updateAlwaysAllowedApps = async (req, res, next) => {
         : []),
     ]);
 
-    const io = getIO();
-    io.to(`device:${device.id}`).emit("child:rules_updated", {
+    const updatedApps = await prisma.childApp.findMany({
+      where: { childDeviceId: device.id, isInstalled: true },
+      orderBy: { appName: "asc" },
+    });
+
+    const {
+      blockedPackages: effectiveBlocked,
+      allowedPackages: effectiveAllowed,
+      alwaysAllowedPackages: effectiveAlwaysAllowed,
+    } = computeEffectiveAppLists(updatedApps);
+
+    safeEmitToDevice(device, "child:rules_updated", {
       type: "ALLOWED_APPS",
-      allowedPackages,
+      blockedPackages: effectiveBlocked,
+      allowedPackages: effectiveAllowed,
+      alwaysAllowedPackages: effectiveAlwaysAllowed,
     });
 
     return res.status(200).json({
       success: true,
       message: "Always allowed apps updated successfully",
-      data: { allowedPackages },
+      data: {
+        blockedPackages: effectiveBlocked,
+        allowedPackages: effectiveAllowed,
+        alwaysAllowedPackages: effectiveAlwaysAllowed,
+      },
     });
   } catch (error) {
+    console.error("[updateAlwaysAllowedApps ERROR]:", error);
     next(error);
   }
 };
@@ -372,7 +532,13 @@ export const updateAlwaysAllowedApps = async (req, res, next) => {
  */
 export const upsertAppLimitRule = async (req, res, next) => {
   try {
-    const parentId = req.user.id;
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
     const { deviceId } = req.params;
     const {
       id,
@@ -437,8 +603,7 @@ export const upsertAppLimitRule = async (req, res, next) => {
           data: ruleData,
         });
 
-    const io = getIO();
-    io.to(`device:${device.id}`).emit("child:rules_updated", {
+    safeEmitToDevice(device, "child:rules_updated", {
       type: "APP_LIMIT_UPSERTED",
       rule: savedRule,
     });
@@ -449,6 +614,7 @@ export const upsertAppLimitRule = async (req, res, next) => {
       data: savedRule,
     });
   } catch (error) {
+    console.error("[upsertAppLimitRule ERROR]:", error);
     next(error);
   }
 };
@@ -459,7 +625,13 @@ export const upsertAppLimitRule = async (req, res, next) => {
  */
 export const deleteAppLimitRule = async (req, res, next) => {
   try {
-    const parentId = req.user.id;
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
     const { deviceId, ruleId } = req.params;
 
     const device = await verifyDeviceOwnership(parentId, deviceId);
@@ -473,8 +645,7 @@ export const deleteAppLimitRule = async (req, res, next) => {
       where: { id: ruleId, childDeviceId: device.id },
     });
 
-    const io = getIO();
-    io.to(`device:${device.id}`).emit("child:rules_updated", {
+    safeEmitToDevice(device, "child:rules_updated", {
       type: "APP_LIMIT_DELETED",
       ruleId,
     });
@@ -484,6 +655,7 @@ export const deleteAppLimitRule = async (req, res, next) => {
       message: "App limit rule deleted successfully",
     });
   } catch (error) {
+    console.error("[deleteAppLimitRule ERROR]:", error);
     next(error);
   }
 };

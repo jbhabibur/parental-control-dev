@@ -1,3 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Parental Control Child</string>
     <string name="device_admin_description">Protects this device from unauthorized app uninstallation.</string>

@@ -12,7 +12,9 @@ import DeviceInfo from 'react-native-device-info';
 import apiClient from '../api/client';
 import { getChildSession, saveChildSession } from '../utils/childSession';
 import JoinFamilyScreen from '../screens/JoinFamilyScreen';
-import ChildPermissionsScreen from '../screens/ChildPermissionsScreen';
+import ChildPermissionsScreen, {
+  PermissionStatusMap,
+} from '../screens/ChildPermissionsScreen';
 import ChildHomeScreen from '../screens/ChildHomeScreen';
 
 const { UsageTrackerModule } = NativeModules;
@@ -28,11 +30,17 @@ export interface ChildDeviceData {
   deviceModel: string | null;
   parentId: string;
   isActive?: boolean;
+  isLocked?: boolean;
+  allowAppInstall?: boolean;
+  allowUninstall?: boolean;
 }
 
 export type RootStackParamList = {
   JoinFamily: undefined;
-  ChildPermissions: { child: ChildDeviceData };
+  ChildPermissions: {
+    child: ChildDeviceData;
+    initialStepIndex?: number;
+  };
   ChildHome: { child: ChildDeviceData };
 };
 
@@ -44,29 +52,32 @@ interface VerifyChildResponse {
   child?: ChildDeviceData;
 }
 
+const ORDERED_PERMISSION_KEYS: Array<keyof PermissionStatusMap> = [
+  'usageStats',
+  'overlay',
+  'accessibility',
+  'batteryOptimization',
+  'deviceAdmin',
+];
+
 // ==========================================
 // 2. SERVICE (Session + HardwareId & Permission Check)
 // ==========================================
-const checkAllNativePermissions = async (): Promise<boolean> => {
+const getFirstMissingPermissionIndex = async (): Promise<number> => {
   try {
     if (UsageTrackerModule?.checkAllPermissions) {
-      const permStatus = await UsageTrackerModule.checkAllPermissions();
-      return Boolean(
-        permStatus?.usageStats &&
-          permStatus?.overlay &&
-          permStatus?.accessibility &&
-          permStatus?.batteryOptimization &&
-          permStatus?.deviceAdmin,
-      );
+      const permStatus: PermissionStatusMap =
+        await UsageTrackerModule.checkAllPermissions();
+      return ORDERED_PERMISSION_KEYS.findIndex(key => !permStatus?.[key]);
     }
   } catch {}
-  return false;
+  return 0;
 };
 
 const checkChildDeviceStatusService = async (): Promise<{
   isParentDevice: boolean;
   boundChild: ChildDeviceData | null;
-  allPermissionsGranted: boolean;
+  missingPermissionIndex: number;
 }> => {
   const hardwareId = await DeviceInfo.getUniqueId();
   const localSession = await getChildSession();
@@ -93,7 +104,7 @@ const checkChildDeviceStatusService = async (): Promise<{
       return {
         isParentDevice: true,
         boundChild: null,
-        allPermissionsGranted: false,
+        missingPermissionIndex: -1,
       };
     }
 
@@ -104,11 +115,11 @@ const checkChildDeviceStatusService = async (): Promise<{
         await saveChildSession(validToken, res.data.child);
       }
 
-      const allGranted = await checkAllNativePermissions();
+      const missingIdx = await getFirstMissingPermissionIndex();
       return {
         isParentDevice: false,
         boundChild: res.data.child,
-        allPermissionsGranted: allGranted,
+        missingPermissionIndex: missingIdx,
       };
     }
   } catch (err: any) {
@@ -120,11 +131,11 @@ const checkChildDeviceStatusService = async (): Promise<{
 
     // Offline fallback: verify hardwareId matches local stored session
     if (localSession && localSession.child.hardwareId === hardwareId) {
-      const allGranted = await checkAllNativePermissions();
+      const missingIdx = await getFirstMissingPermissionIndex();
       return {
         isParentDevice: false,
         boundChild: localSession.child,
-        allPermissionsGranted: allGranted,
+        missingPermissionIndex: missingIdx,
       };
     }
   }
@@ -132,7 +143,7 @@ const checkChildDeviceStatusService = async (): Promise<{
   return {
     isParentDevice: false,
     boundChild: null,
-    allPermissionsGranted: false,
+    missingPermissionIndex: -1,
   };
 };
 
@@ -148,16 +159,20 @@ const AppNavigator: React.FC = () => {
   const [existingChild, setExistingChild] = useState<ChildDeviceData | null>(
     null,
   );
-  const [hasAllPermissions, setHasAllPermissions] = useState<boolean>(false);
+  const [missingPermissionIndex, setMissingPermissionIndex] =
+    useState<number>(-1);
 
   useEffect(() => {
     const initRoleCheck = async () => {
       try {
-        const { isParentDevice, boundChild, allPermissionsGranted } =
-          await checkChildDeviceStatusService();
+        const {
+          isParentDevice,
+          boundChild,
+          missingPermissionIndex: idx,
+        } = await checkChildDeviceStatusService();
         setIsBlockedParentDevice(isParentDevice);
         setExistingChild(boundChild);
-        setHasAllPermissions(allPermissionsGranted);
+        setMissingPermissionIndex(idx);
       } catch (err) {
         console.log('Initial child device role check skipped:', err);
       } finally {
@@ -188,15 +203,13 @@ const AppNavigator: React.FC = () => {
     );
   }
 
-  // Decide initial screen:
-  // 1. Not paired -> JoinFamily
-  // 2. Paired, missing any permission -> ChildPermissions (Mandatory Pagination)
-  // 3. Paired + All permissions granted -> ChildHome
+  const hasMissingPermission = existingChild && missingPermissionIndex !== -1;
+
   const initialRoute: keyof RootStackParamList = !existingChild
     ? 'JoinFamily'
-    : hasAllPermissions
-    ? 'ChildHome'
-    : 'ChildPermissions';
+    : hasMissingPermission
+    ? 'ChildPermissions'
+    : 'ChildHome';
 
   return (
     <NavigationContainer>
@@ -208,7 +221,15 @@ const AppNavigator: React.FC = () => {
         <Stack.Screen
           name="ChildPermissions"
           component={ChildPermissionsScreen}
-          initialParams={existingChild ? { child: existingChild } : undefined}
+          initialParams={
+            existingChild
+              ? {
+                  child: existingChild,
+                  initialStepIndex:
+                    missingPermissionIndex !== -1 ? missingPermissionIndex : 0,
+                }
+              : undefined
+          }
         />
         <Stack.Screen
           name="ChildHome"

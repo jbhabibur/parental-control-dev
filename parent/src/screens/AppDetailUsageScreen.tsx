@@ -8,6 +8,8 @@ import {
   ActivityIndicator,
   RefreshControl,
   StyleSheet,
+  useWindowDimensions,
+  PixelRatio,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -41,6 +43,50 @@ export interface AppUsageStatsResponse {
 }
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AppDetailUsage'>;
+
+const BASE_WIDTH = 375;
+
+const EMERGENCY_AND_DIALER_PACKAGES = new Set([
+  'com.android.phone',
+  'com.android.dialer',
+  'com.google.android.dialer',
+  'com.samsung.android.dialer',
+  'com.miui.incallui',
+  'com.android.incallui',
+  'com.android.server.telecom',
+  'com.android.emergency',
+  'com.google.android.apps.safetyhub',
+  'com.android.settings',
+  'com.android.systemui',
+]);
+
+const isExemptSystemOrDialer = (
+  app?: ChildAppItem,
+  alwaysAllowedList?: string[],
+): boolean => {
+  if (!app) return false;
+  if (
+    app.isSystemApp ||
+    app.isEmergencyApp ||
+    EMERGENCY_AND_DIALER_PACKAGES.has(app.packageName)
+  ) {
+    return true;
+  }
+  return Array.isArray(alwaysAllowedList)
+    ? alwaysAllowedList.includes(app.packageName)
+    : false;
+};
+
+const rScale = (size: number, screenWidth: number, factor = 0.5): number => {
+  const scaled = (screenWidth / BASE_WIDTH) * size;
+  return size + (scaled - size) * factor;
+};
+
+const rFont = (size: number, screenWidth: number): number => {
+  return Math.round(
+    PixelRatio.roundToNearestPixel(rScale(size, screenWidth, 0.45)),
+  );
+};
 
 const formatDuration = (mins: number) => {
   const h = Math.floor(mins / 60);
@@ -76,14 +122,25 @@ const DEFAULT_HOURLY_SLOTS: HourlyUsagePoint[] = [
 ];
 
 const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
+  const { width: screenWidth } = useWindowDimensions();
+
+  const isSmallScreen = screenWidth < 360;
+  const isTablet = screenWidth >= 768;
+  const contentMaxWidth = isTablet ? 640 : undefined;
+  const hPad = rScale(isSmallScreen ? 12 : 16, screenWidth);
+
   const device = route.params?.device as ChildDeviceItem;
   const app = route.params?.app as ChildAppItem;
 
-  const [isBlocked, setIsBlocked] = useState<boolean>(
-    Boolean(route.params?.isBlocked),
-  );
+  const isSystemOrDialer = isExemptSystemOrDialer(app);
+
   const [isAlwaysAllowed, setIsAlwaysAllowed] = useState<boolean>(
-    Boolean(route.params?.isAlwaysAllowed),
+    Boolean(route.params?.isAlwaysAllowed) || isSystemOrDialer,
+  );
+  const [isBlocked, setIsBlocked] = useState<boolean>(
+    isSystemOrDialer || Boolean(route.params?.isAlwaysAllowed)
+      ? false
+      : Boolean(route.params?.isBlocked),
   );
   const [activeLimitRule, setActiveLimitRule] = useState<
     AppLimitRulePayload | undefined
@@ -108,7 +165,6 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     sessions: [],
   });
 
-  // Generate last 14 days for the Customize Calendar Picker
   const recentCalendarDays = useMemo(() => {
     const days: Date[] = [];
     for (let i = 0; i < 14; i++) {
@@ -119,7 +175,6 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     return days;
   }, []);
 
-  // Resolve active target date based on selected tab
   const resolvedDate = useMemo(() => {
     const now = new Date();
     if (selectedTab === 'TODAY') return now;
@@ -131,7 +186,6 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     return customDate;
   }, [selectedTab, customDate]);
 
-  // Fetch usage telemetry & live restriction state from backend API
   const fetchAppUsageDetails = useCallback(
     async (isPullRefresh = false) => {
       if (!device?.id || !app?.packageName) return;
@@ -170,17 +224,23 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           });
         }
 
-        // Sync latest block / always-allowed / active time limit rule dynamically
         if (mgmtRes?.data?.success && mgmtRes?.data?.data) {
           const { blockedPackages, allowedPackages, appLimitRules } =
             mgmtRes.data.data;
 
-          if (Array.isArray(blockedPackages)) {
+          const allowedNow =
+            isSystemOrDialer ||
+            (Array.isArray(allowedPackages) &&
+              allowedPackages.includes(app.packageName));
+
+          setIsAlwaysAllowed(allowedNow);
+
+          if (isSystemOrDialer || allowedNow) {
+            setIsBlocked(false);
+          } else if (Array.isArray(blockedPackages)) {
             setIsBlocked(blockedPackages.includes(app.packageName));
           }
-          if (Array.isArray(allowedPackages)) {
-            setIsAlwaysAllowed(allowedPackages.includes(app.packageName));
-          }
+
           if (Array.isArray(appLimitRules)) {
             const matchedRule = appLimitRules.find(
               (r: AppLimitRulePayload) =>
@@ -194,7 +254,6 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           }
         }
       } catch {
-        // Fallback clean empty state when no telemetry has been synced yet
         setUsageData({
           totalMinutes: 0,
           dailyAverageMinutes: 0,
@@ -208,14 +267,13 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
         setRefreshing(false);
       }
     },
-    [device?.id, app?.packageName, resolvedDate, selectedTab],
+    [device?.id, app?.packageName, resolvedDate, selectedTab, isSystemOrDialer],
   );
 
   useEffect(() => {
     fetchAppUsageDetails();
   }, [fetchAppUsageDetails]);
 
-  // Listen for real-time usage syncs from the child device via Socket.IO
   useEffect(() => {
     if (!socket || !device?.id) return;
 
@@ -231,7 +289,6 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     };
   }, [device?.id, selectedTab, fetchAppUsageDetails]);
 
-  // Calculate max value for dynamic chart scaling
   const maxChartMinutes = useMemo(() => {
     const maxVal = Math.max(
       ...usageData.hourlyBreakdown.map(item => item.minutes),
@@ -241,6 +298,22 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
   }, [usageData.hourlyBreakdown]);
 
   const statusBadge = useMemo(() => {
+    if (isSystemOrDialer) {
+      return {
+        label: 'Emergency / System',
+        bg: '#D1FAE5',
+        color: '#059669',
+        icon: '🛡',
+      };
+    }
+    if (isAlwaysAllowed) {
+      return {
+        label: 'Always Allowed',
+        bg: '#D1FAE5',
+        color: '#059669',
+        icon: '∞',
+      };
+    }
     if (isBlocked) {
       return {
         label: 'Blocked',
@@ -257,33 +330,46 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
         icon: '⏱',
       };
     }
-    if (isAlwaysAllowed) {
-      return {
-        label: 'Always Allowed',
-        bg: '#D1FAE5',
-        color: '#059669',
-        icon: '∞',
-      };
-    }
     return {
       label: 'Standard Access',
       bg: '#EFF6FF',
       color: '#2563EB',
       icon: '✓',
     };
-  }, [isBlocked, isAlwaysAllowed, activeLimitRule]);
+  }, [isSystemOrDialer, isBlocked, isAlwaysAllowed, activeLimitRule]);
+
+  const avatarSize = rScale(isSmallScreen ? 46 : 54, screenWidth);
+  const barWidth = rScale(isSmallScreen ? 10 : 14, screenWidth);
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Top Header */}
-      <View style={styles.header}>
+      <View
+        style={[
+          styles.header,
+          {
+            paddingHorizontal: hPad,
+            paddingVertical: rScale(12, screenWidth),
+            maxWidth: contentMaxWidth,
+            width: '100%',
+            alignSelf: 'center',
+          },
+        ]}
+      >
         <TouchableOpacity
           onPress={() => navigation.goBack()}
           style={styles.iconBtn}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
-          <Text style={styles.backArrow}>←</Text>
+          <Text
+            style={[styles.backArrow, { fontSize: rFont(22, screenWidth) }]}
+          >
+            ←
+          </Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle} numberOfLines={1}>
+        <Text
+          style={[styles.headerTitle, { fontSize: rFont(18, screenWidth) }]}
+          numberOfLines={1}
+        >
           App Usage Details
         </Text>
         <View style={styles.headerSpacer} />
@@ -291,7 +377,16 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
 
       <ScrollView
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          {
+            paddingHorizontal: hPad,
+            paddingBottom: rScale(32, screenWidth),
+            maxWidth: contentMaxWidth,
+            width: '100%',
+            alignSelf: 'center',
+          },
+        ]}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -301,37 +396,70 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           />
         }
       >
-        {/* 1. App Identity & Current Rule Status Card */}
-        <View style={styles.appProfileCard}>
-          <View style={styles.appAvatar}>
-            <Text style={styles.appAvatarLetter}>
+        <View
+          style={[
+            styles.appProfileCard,
+            { padding: rScale(isSmallScreen ? 13 : 16, screenWidth) },
+          ]}
+        >
+          <View
+            style={[
+              styles.appAvatar,
+              {
+                width: avatarSize,
+                height: avatarSize,
+                borderRadius: rScale(15, screenWidth),
+                marginRight: rScale(14, screenWidth),
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.appAvatarLetter,
+                { fontSize: rFont(24, screenWidth) },
+              ]}
+            >
               {app?.appName ? app.appName.charAt(0).toUpperCase() : '?'}
             </Text>
           </View>
 
           <View style={styles.appProfileInfo}>
-            <Text style={styles.appName} numberOfLines={1}>
+            <Text
+              style={[styles.appName, { fontSize: rFont(18, screenWidth) }]}
+              numberOfLines={1}
+            >
               {app?.appName || 'Unknown App'}
             </Text>
-            <Text style={styles.packageText} numberOfLines={1}>
+            <Text
+              style={[styles.packageText, { fontSize: rFont(12, screenWidth) }]}
+              numberOfLines={1}
+            >
               {app?.packageName}
             </Text>
 
             <View
               style={[styles.statusPill, { backgroundColor: statusBadge.bg }]}
             >
-              <Text style={[styles.statusText, { color: statusBadge.color }]}>
+              <Text
+                style={[
+                  styles.statusText,
+                  {
+                    color: statusBadge.color,
+                    fontSize: rFont(12, screenWidth),
+                  },
+                ]}
+              >
                 {statusBadge.icon} {statusBadge.label}
               </Text>
             </View>
           </View>
         </View>
 
-        {/* 2. Date Filter Bar: Today | Yesterday | Customize */}
         <View style={styles.dateSegmentBar}>
           <TouchableOpacity
             style={[
               styles.dateTab,
+              { paddingVertical: rScale(8, screenWidth) },
               selectedTab === 'TODAY' && styles.dateTabActive,
             ]}
             onPress={() => setSelectedTab('TODAY')}
@@ -339,8 +467,10 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             <Text
               style={[
                 styles.dateTabText,
+                { fontSize: rFont(isSmallScreen ? 12 : 13.5, screenWidth) },
                 selectedTab === 'TODAY' && styles.dateTabTextActive,
               ]}
+              numberOfLines={1}
             >
               Today
             </Text>
@@ -349,6 +479,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           <TouchableOpacity
             style={[
               styles.dateTab,
+              { paddingVertical: rScale(8, screenWidth) },
               selectedTab === 'YESTERDAY' && styles.dateTabActive,
             ]}
             onPress={() => setSelectedTab('YESTERDAY')}
@@ -356,8 +487,10 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             <Text
               style={[
                 styles.dateTabText,
+                { fontSize: rFont(isSmallScreen ? 12 : 13.5, screenWidth) },
                 selectedTab === 'YESTERDAY' && styles.dateTabTextActive,
               ]}
+              numberOfLines={1}
             >
               Yesterday
             </Text>
@@ -366,6 +499,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           <TouchableOpacity
             style={[
               styles.dateTab,
+              { paddingVertical: rScale(8, screenWidth) },
               selectedTab === 'CUSTOM' && styles.dateTabActive,
             ]}
             onPress={() => {
@@ -376,8 +510,10 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             <Text
               style={[
                 styles.dateTabText,
+                { fontSize: rFont(isSmallScreen ? 12 : 13.5, screenWidth) },
                 selectedTab === 'CUSTOM' && styles.dateTabTextActive,
               ]}
+              numberOfLines={1}
             >
               {selectedTab === 'CUSTOM'
                 ? customDate.toLocaleDateString('en-US', {
@@ -389,14 +525,29 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           </TouchableOpacity>
         </View>
 
-        {/* 3. Usage Chart Card */}
-        <View style={styles.card}>
+        <View
+          style={[
+            styles.card,
+            { padding: rScale(isSmallScreen ? 13 : 16, screenWidth) },
+          ]}
+        >
           <View style={styles.chartHeaderRow}>
-            <View>
-              <Text style={styles.cardSubLabel}>
+            <View style={styles.flexShrinkWrap}>
+              <Text
+                style={[
+                  styles.cardSubLabel,
+                  { fontSize: rFont(12.5, screenWidth) },
+                ]}
+                numberOfLines={1}
+              >
                 Screen Time • {formatDisplayDate(resolvedDate)}
               </Text>
-              <Text style={styles.totalDurationHero}>
+              <Text
+                style={[
+                  styles.totalDurationHero,
+                  { fontSize: rFont(28, screenWidth) },
+                ]}
+              >
                 {formatDuration(usageData.totalMinutes)}
               </Text>
             </View>
@@ -406,27 +557,58 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                 style={styles.changeDateChip}
                 onPress={() => setIsCalendarVisible(true)}
               >
-                <Text style={styles.changeDateText}>📅 Change Date</Text>
+                <Text
+                  style={[
+                    styles.changeDateText,
+                    { fontSize: rFont(12, screenWidth) },
+                  ]}
+                >
+                  📅 Change Date
+                </Text>
               </TouchableOpacity>
             )}
           </View>
 
           {loading ? (
-            <View style={styles.chartLoader}>
+            <View
+              style={[styles.chartLoader, { height: rScale(150, screenWidth) }]}
+            >
               <ActivityIndicator color="#2563EB" />
             </View>
           ) : (
-            <View style={styles.chartContainer}>
-              {/* Y-Axis Guidelines */}
+            <View
+              style={[
+                styles.chartContainer,
+                { height: rScale(155, screenWidth) },
+              ]}
+            >
               <View style={styles.yAxisColumn}>
-                <Text style={styles.axisLabel}>{maxChartMinutes}m</Text>
-                <Text style={styles.axisLabel}>
+                <Text
+                  style={[
+                    styles.axisLabel,
+                    { fontSize: rFont(10.5, screenWidth) },
+                  ]}
+                >
+                  {maxChartMinutes}m
+                </Text>
+                <Text
+                  style={[
+                    styles.axisLabel,
+                    { fontSize: rFont(10.5, screenWidth) },
+                  ]}
+                >
                   {Math.round(maxChartMinutes / 2)}m
                 </Text>
-                <Text style={styles.axisLabel}>0m</Text>
+                <Text
+                  style={[
+                    styles.axisLabel,
+                    { fontSize: rFont(10.5, screenWidth) },
+                  ]}
+                >
+                  0m
+                </Text>
               </View>
 
-              {/* Bars */}
               <View style={styles.barsArea}>
                 {usageData.hourlyBreakdown.map((point, idx) => {
                   const heightPercent = Math.min(
@@ -435,10 +617,25 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                   );
                   return (
                     <View key={idx} style={styles.barColumn}>
-                      <Text style={styles.barTopValue}>
+                      <Text
+                        style={[
+                          styles.barTopValue,
+                          { fontSize: rFont(9.5, screenWidth) },
+                        ]}
+                        numberOfLines={1}
+                      >
                         {point.minutes > 0 ? `${point.minutes}m` : ''}
                       </Text>
-                      <View style={styles.barTrack}>
+                      <View
+                        style={[
+                          styles.barTrack,
+                          {
+                            width: barWidth,
+                            height: rScale(105, screenWidth),
+                            borderRadius: barWidth / 2,
+                          },
+                        ]}
+                      >
                         <View
                           style={[
                             styles.barFill,
@@ -449,11 +646,25 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                               )}%`,
                               backgroundColor:
                                 point.minutes > 0 ? '#3B66F5' : '#E5E7EB',
+                              borderRadius: barWidth / 2,
                             },
                           ]}
                         />
                       </View>
-                      <Text style={styles.xAxisLabel}>{point.label}</Text>
+                      <Text
+                        style={[
+                          styles.xAxisLabel,
+                          {
+                            fontSize: rFont(
+                              isSmallScreen ? 8.5 : 10,
+                              screenWidth,
+                            ),
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {point.label}
+                      </Text>
                     </View>
                   );
                 })}
@@ -462,27 +673,69 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           )}
         </View>
 
-        {/* 4. Key Usage Metrics Grid */}
-        <View style={styles.metricsRow}>
-          <View style={styles.metricBox}>
-            <Text style={styles.metricLabel}>App Opens</Text>
-            <Text style={styles.metricValue}>{usageData.launchCount}x</Text>
+        <View
+          style={[
+            styles.metricsRow,
+            { flexDirection: isSmallScreen ? 'column' : 'row' },
+          ]}
+        >
+          <View
+            style={[styles.metricBox, { padding: rScale(14, screenWidth) }]}
+          >
+            <Text
+              style={[
+                styles.metricLabel,
+                { fontSize: rFont(12.5, screenWidth) },
+              ]}
+            >
+              App Opens
+            </Text>
+            <Text
+              style={[styles.metricValue, { fontSize: rFont(20, screenWidth) }]}
+            >
+              {usageData.launchCount}x
+            </Text>
           </View>
 
-          <View style={styles.metricBox}>
-            <Text style={styles.metricLabel}>Daily Average</Text>
-            <Text style={styles.metricValue}>
+          <View
+            style={[styles.metricBox, { padding: rScale(14, screenWidth) }]}
+          >
+            <Text
+              style={[
+                styles.metricLabel,
+                { fontSize: rFont(12.5, screenWidth) },
+              ]}
+            >
+              Daily Average
+            </Text>
+            <Text
+              style={[styles.metricValue, { fontSize: rFont(20, screenWidth) }]}
+            >
               {formatDuration(usageData.dailyAverageMinutes)}
             </Text>
           </View>
         </View>
 
-        {/* 5. App Metadata & Active Limit Info */}
-        <Text style={styles.sectionTitle}>App Details & Restrictions</Text>
-        <View style={styles.card}>
+        <Text
+          style={[styles.sectionTitle, { fontSize: rFont(13.5, screenWidth) }]}
+        >
+          App Details & Restrictions
+        </Text>
+        <View
+          style={[
+            styles.card,
+            { padding: rScale(isSmallScreen ? 13 : 16, screenWidth) },
+          ]}
+        >
           <View style={styles.detailRow}>
-            <Text style={styles.detailKey}>Installed On</Text>
-            <Text style={styles.detailVal}>
+            <Text
+              style={[styles.detailKey, { fontSize: rFont(14, screenWidth) }]}
+            >
+              Installed On
+            </Text>
+            <Text
+              style={[styles.detailVal, { fontSize: rFont(14, screenWidth) }]}
+            >
               {app?.installedAt
                 ? new Date(app.installedAt).toLocaleDateString('en-US', {
                     month: 'short',
@@ -496,8 +749,14 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           <View style={styles.divider} />
 
           <View style={styles.detailRow}>
-            <Text style={styles.detailKey}>Last Active</Text>
-            <Text style={styles.detailVal}>
+            <Text
+              style={[styles.detailKey, { fontSize: rFont(14, screenWidth) }]}
+            >
+              Last Active
+            </Text>
+            <Text
+              style={[styles.detailVal, { fontSize: rFont(14, screenWidth) }]}
+            >
               {usageData.lastUsedAt
                 ? new Date(usageData.lastUsedAt).toLocaleTimeString([], {
                     hour: '2-digit',
@@ -510,9 +769,21 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           <View style={styles.divider} />
 
           <View style={styles.detailRow}>
-            <Text style={styles.detailKey}>Restriction Rule</Text>
-            <Text style={styles.detailVal}>
-              {activeLimitRule
+            <Text
+              style={[styles.detailKey, { fontSize: rFont(14, screenWidth) }]}
+            >
+              Restriction Rule
+            </Text>
+            <Text
+              style={[styles.detailVal, { fontSize: rFont(14, screenWidth) }]}
+            >
+              {isSystemOrDialer
+                ? 'Emergency / Dialer (Always Allowed)'
+                : isAlwaysAllowed
+                ? 'Always Allowed (Exempt)'
+                : isBlocked
+                ? 'Blocked'
+                : activeLimitRule
                 ? activeLimitRule.limitType === 'DOWNTIME'
                   ? `Downtime (${activeLimitRule.downtimeStart} - ${activeLimitRule.downtimeEnd})`
                   : `Daily Limit (${formatDuration(
@@ -521,20 +792,29 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                             activeLimitRule.totalMinutes
                         : activeLimitRule.totalMinutes,
                     )})`
-                : isBlocked
-                ? 'Completely Blocked'
-                : isAlwaysAllowed
-                ? 'Exempt from Limits'
-                : 'None'}
+                : 'Unblocked'}
             </Text>
           </View>
         </View>
 
-        {/* 6. Usage Timeline / Sessions */}
-        <Text style={styles.sectionTitle}>Usage Sessions</Text>
-        <View style={styles.card}>
+        <Text
+          style={[styles.sectionTitle, { fontSize: rFont(13.5, screenWidth) }]}
+        >
+          Usage Sessions
+        </Text>
+        <View
+          style={[
+            styles.card,
+            { padding: rScale(isSmallScreen ? 13 : 16, screenWidth) },
+          ]}
+        >
           {usageData.sessions.length === 0 ? (
-            <Text style={styles.emptySessionText}>
+            <Text
+              style={[
+                styles.emptySessionText,
+                { fontSize: rFont(13.5, screenWidth) },
+              ]}
+            >
               No usage sessions recorded for {formatDisplayDate(resolvedDate)}.
             </Text>
           ) : (
@@ -542,15 +822,32 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               <View key={session.id}>
                 {idx > 0 && <View style={styles.divider} />}
                 <View style={styles.sessionRow}>
-                  <View>
-                    <Text style={styles.sessionTime}>
+                  <View style={styles.flexShrinkWrap}>
+                    <Text
+                      style={[
+                        styles.sessionTime,
+                        { fontSize: rFont(14.5, screenWidth) },
+                      ]}
+                      numberOfLines={1}
+                    >
                       {session.startTime} – {session.endTime}
                     </Text>
-                    <Text style={styles.sessionDevice}>
+                    <Text
+                      style={[
+                        styles.sessionDevice,
+                        { fontSize: rFont(12, screenWidth) },
+                      ]}
+                      numberOfLines={1}
+                    >
                       {device?.deviceName || 'Child Device'}
                     </Text>
                   </View>
-                  <Text style={styles.sessionDur}>
+                  <Text
+                    style={[
+                      styles.sessionDur,
+                      { fontSize: rFont(14, screenWidth) },
+                    ]}
+                  >
                     {formatDuration(session.durationMinutes)}
                   </Text>
                 </View>
@@ -560,19 +857,41 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
         </View>
       </ScrollView>
 
-      {/* ========================================== */}
-      {/* CUSTOMIZE DATE PICKER MODAL                */}
-      {/* ========================================== */}
       <Modal
         visible={isCalendarVisible}
         transparent
         animationType="fade"
         onRequestClose={() => setIsCalendarVisible(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.calendarCard}>
-            <Text style={styles.calendarTitle}>Select Date</Text>
-            <Text style={styles.calendarSubtitle}>
+        <View
+          style={[
+            styles.modalBackdrop,
+            { paddingHorizontal: rScale(20, screenWidth) },
+          ]}
+        >
+          <View
+            style={[
+              styles.calendarCard,
+              {
+                padding: rScale(20, screenWidth),
+                maxWidth: isTablet ? 460 : undefined,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.calendarTitle,
+                { fontSize: rFont(18, screenWidth) },
+              ]}
+            >
+              Select Date
+            </Text>
+            <Text
+              style={[
+                styles.calendarSubtitle,
+                { fontSize: rFont(12.5, screenWidth) },
+              ]}
+            >
               Choose a day from the last 14 days
             </Text>
 
@@ -585,6 +904,10 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                     key={formatDateIso(dayObj)}
                     style={[
                       styles.dateChip,
+                      {
+                        width: isSmallScreen ? '23%' : '22%',
+                        paddingVertical: rScale(10, screenWidth),
+                      },
                       isSelected && styles.dateChipActive,
                     ]}
                     onPress={() => {
@@ -596,6 +919,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                     <Text
                       style={[
                         styles.dateChipDay,
+                        { fontSize: rFont(11, screenWidth) },
                         isSelected && styles.dateChipTextActive,
                       ]}
                     >
@@ -604,6 +928,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                     <Text
                       style={[
                         styles.dateChipNum,
+                        { fontSize: rFont(15, screenWidth) },
                         isSelected && styles.dateChipTextActive,
                       ]}
                     >
@@ -618,7 +943,14 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               style={styles.closeModalBtn}
               onPress={() => setIsCalendarVisible(false)}
             >
-              <Text style={styles.closeModalText}>Cancel</Text>
+              <Text
+                style={[
+                  styles.closeModalText,
+                  { fontSize: rFont(15, screenWidth) },
+                ]}
+              >
+                Cancel
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -632,23 +964,23 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#F3F4F6',
   },
+  flexShrinkWrap: {
+    flex: 1,
+    flexShrink: 1,
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
   },
   iconBtn: {
     padding: 4,
   },
   backArrow: {
-    fontSize: 22,
     color: '#111827',
     fontWeight: '600',
   },
   headerTitle: {
-    fontSize: 18,
     fontWeight: '700',
     color: '#111827',
   },
@@ -656,28 +988,21 @@ const styles = StyleSheet.create({
     width: 28,
   },
   scrollContent: {
-    paddingHorizontal: 16,
-    paddingBottom: 32,
+    flexGrow: 1,
   },
   appProfileCard: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
     borderRadius: 18,
-    padding: 16,
     marginBottom: 14,
   },
   appAvatar: {
-    width: 54,
-    height: 54,
-    borderRadius: 15,
     backgroundColor: '#EFF6FF',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 14,
   },
   appAvatarLetter: {
-    fontSize: 24,
     fontWeight: '800',
     color: '#2563EB',
   },
@@ -685,12 +1010,10 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   appName: {
-    fontSize: 18,
     fontWeight: '700',
     color: '#111827',
   },
   packageText: {
-    fontSize: 12,
     color: '#6B7280',
     marginTop: 2,
     marginBottom: 8,
@@ -702,7 +1025,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   statusText: {
-    fontSize: 12,
     fontWeight: '700',
   },
   dateSegmentBar: {
@@ -714,16 +1036,16 @@ const styles = StyleSheet.create({
   },
   dateTab: {
     flex: 1,
-    paddingVertical: 8,
     borderRadius: 19,
     alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
   },
   dateTabActive: {
     backgroundColor: '#FFFFFF',
     elevation: 1,
   },
   dateTabText: {
-    fontSize: 13.5,
     fontWeight: '600',
     color: '#6B7280',
   },
@@ -733,7 +1055,6 @@ const styles = StyleSheet.create({
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 18,
-    padding: 16,
     marginBottom: 14,
   },
   chartHeaderRow: {
@@ -741,14 +1062,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     marginBottom: 16,
+    gap: 8,
   },
   cardSubLabel: {
-    fontSize: 12.5,
     color: '#6B7280',
     fontWeight: '500',
   },
   totalDurationHero: {
-    fontSize: 28,
     fontWeight: '800',
     color: '#111827',
     marginTop: 2,
@@ -760,18 +1080,15 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   changeDateText: {
-    fontSize: 12,
     fontWeight: '600',
     color: '#2563EB',
   },
   chartLoader: {
-    height: 150,
     justifyContent: 'center',
     alignItems: 'center',
   },
   chartContainer: {
     flexDirection: 'row',
-    height: 155,
     paddingTop: 8,
   },
   yAxisColumn: {
@@ -780,7 +1097,6 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   axisLabel: {
-    fontSize: 10.5,
     color: '#9CA3AF',
   },
   barsArea: {
@@ -794,31 +1110,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   barTopValue: {
-    fontSize: 9.5,
     color: '#4B5563',
     fontWeight: '600',
     marginBottom: 4,
     height: 13,
   },
   barTrack: {
-    width: 14,
-    height: 105,
     backgroundColor: '#F3F4F6',
-    borderRadius: 7,
     justifyContent: 'flex-end',
     overflow: 'hidden',
   },
   barFill: {
     width: '100%',
-    borderRadius: 7,
   },
   xAxisLabel: {
-    fontSize: 10,
     color: '#6B7280',
     marginTop: 6,
   },
   metricsRow: {
-    flexDirection: 'row',
     gap: 12,
     marginBottom: 14,
   },
@@ -826,21 +1135,17 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
-    padding: 14,
   },
   metricLabel: {
-    fontSize: 12.5,
     color: '#6B7280',
     fontWeight: '500',
   },
   metricValue: {
-    fontSize: 20,
     fontWeight: '700',
     color: '#111827',
     marginTop: 4,
   },
   sectionTitle: {
-    fontSize: 13.5,
     fontWeight: '600',
     color: '#6B7280',
     marginBottom: 8,
@@ -851,14 +1156,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: 10,
+    gap: 10,
   },
   detailKey: {
-    fontSize: 14,
     color: '#4B5563',
     fontWeight: '500',
   },
   detailVal: {
-    fontSize: 14,
     color: '#111827',
     fontWeight: '600',
     maxWidth: '60%',
@@ -871,7 +1175,6 @@ const styles = StyleSheet.create({
   emptySessionText: {
     textAlign: 'center',
     color: '#9CA3AF',
-    fontSize: 13.5,
     paddingVertical: 12,
   },
   sessionRow: {
@@ -879,19 +1182,17 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: 10,
+    gap: 10,
   },
   sessionTime: {
-    fontSize: 14.5,
     fontWeight: '600',
     color: '#111827',
   },
   sessionDevice: {
-    fontSize: 12,
     color: '#6B7280',
     marginTop: 2,
   },
   sessionDur: {
-    fontSize: 14,
     fontWeight: '700',
     color: '#2563EB',
   },
@@ -900,22 +1201,18 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.45)',
     justifyContent: 'center',
     alignItems: 'center',
-    paddingHorizontal: 20,
   },
   calendarCard: {
     width: '100%',
     backgroundColor: '#FFFFFF',
     borderRadius: 22,
-    padding: 20,
   },
   calendarTitle: {
-    fontSize: 18,
     fontWeight: '700',
     color: '#111827',
     textAlign: 'center',
   },
   calendarSubtitle: {
-    fontSize: 12.5,
     color: '#6B7280',
     textAlign: 'center',
     marginTop: 4,
@@ -929,8 +1226,6 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   dateChip: {
-    width: '22%',
-    paddingVertical: 10,
     borderRadius: 12,
     backgroundColor: '#F3F4F6',
     alignItems: 'center',
@@ -939,12 +1234,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#2563EB',
   },
   dateChipDay: {
-    fontSize: 11,
     color: '#6B7280',
     fontWeight: '600',
   },
   dateChipNum: {
-    fontSize: 15,
     color: '#111827',
     fontWeight: '700',
     marginTop: 2,
@@ -957,7 +1250,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   closeModalText: {
-    fontSize: 15,
     fontWeight: '600',
     color: '#6B7280',
   },

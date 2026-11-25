@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   ScrollView,
   Modal,
   StyleSheet,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -21,6 +22,7 @@ export interface ChildAppItem {
   packageName: string;
   appName: string;
   isSystemApp: boolean;
+  isEmergencyApp?: boolean;
   isInstalled: boolean;
   isBlocked?: boolean;
   isAlwaysAllowed?: boolean;
@@ -49,6 +51,29 @@ type RuleCategory = 'BLOCKED' | 'ALLOWED';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AppManagement'>;
 
+// Emergency, dialer, and essential system packages that must remain accessible
+const PROTECTED_EMERGENCY_DIALER_PACKAGES = new Set([
+  'com.android.phone',
+  'com.android.dialer',
+  'com.google.android.dialer',
+  'com.samsung.android.dialer',
+  'com.miui.incallui',
+  'com.android.incallui',
+  'com.android.server.telecom',
+  'com.android.emergency',
+  'com.google.android.apps.safetyhub',
+  'com.android.settings',
+  'com.android.systemui',
+]);
+
+const isProtectedSystemOrDialerApp = (app: ChildAppItem) => {
+  return Boolean(
+    app.isSystemApp ||
+      app.isEmergencyApp ||
+      PROTECTED_EMERGENCY_DIALER_PACKAGES.has(app.packageName),
+  );
+};
+
 const formatUsageDuration = (mins?: number) => {
   if (!mins || mins <= 0) return '0m';
   const h = Math.floor(mins / 60);
@@ -74,7 +99,6 @@ const formatRuleSubtitle = (rule: AppLimitRulePayload) => {
 const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
   const initialDevice = route.params?.device as ChildDeviceItem;
 
-  // Default to the first tab ('App Management')
   const [activeTab, setActiveTab] = useState<'MANAGEMENT' | 'APPLICATIONS'>(
     'MANAGEMENT',
   );
@@ -83,24 +107,21 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     initialDevice?.installedApps || [],
   );
 
-  // Live today's screen time per packageName (hydrated from socket & updated in real time)
   const [todayUsageMap, setTodayUsageMap] = useState<Record<string, number>>(
     initialDevice?.todayUsageByPackage || {},
   );
 
-  // Separate selected package lists for Blocked & Always Allowed (hydrated from DB)
   const [blockedPackages, setBlockedPackages] = useState<string[]>(() =>
     (initialDevice?.installedApps || [])
-      .filter(app => app.isBlocked)
+      .filter(app => !isProtectedSystemOrDialerApp(app) && app.isBlocked)
       .map(app => app.packageName),
   );
   const [allowedPackages, setAllowedPackages] = useState<string[]>(() =>
     (initialDevice?.installedApps || [])
-      .filter(app => app.isAlwaysAllowed)
+      .filter(app => !isProtectedSystemOrDialerApp(app) && app.isAlwaysAllowed)
       .map(app => app.packageName),
   );
 
-  // Saved App Time Limit rules (hydrated from DB & updated via AppLimitsScreen)
   const [savedLimitRules, setSavedLimitRules] = useState<AppLimitRulePayload[]>(
     () => {
       const rawRules = initialDevice?.appLimitRules || [];
@@ -120,19 +141,48 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     },
   );
 
-  // Active section for "Add Apps" Modal
   const [activeModalCategory, setActiveModalCategory] =
     useState<RuleCategory | null>(null);
   const [modalDraftSelection, setModalDraftSelection] = useState<string[]>([]);
 
-  // Remove Confirmation Modal state (for Blocked, Allowed, or Limit Rules)
   const [removalTarget, setRemovalTarget] = useState<
     | { type: 'APP'; app: ChildAppItem; category: RuleCategory }
     | { type: 'LIMIT_RULE'; rule: AppLimitRulePayload }
     | null
   >(null);
 
-  // Fetch latest persisted rules & apps from backend REST API on mount
+  const applyAppStateFromServer = useCallback(
+    (appsList: ChildAppItem[], rawLimitRules?: any[]) => {
+      setInstalledApps(appsList);
+      setBlockedPackages(
+        appsList
+          .filter(a => !isProtectedSystemOrDialerApp(a) && a.isBlocked)
+          .map(a => a.packageName),
+      );
+      setAllowedPackages(
+        appsList
+          .filter(a => !isProtectedSystemOrDialerApp(a) && a.isAlwaysAllowed)
+          .map(a => a.packageName),
+      );
+
+      if (Array.isArray(rawLimitRules)) {
+        setSavedLimitRules(
+          rawLimitRules.map((rule: any) => ({
+            ...rule,
+            remark: rule.remark || '',
+            downtimeStart: rule.downtimeStart || '10:00 PM',
+            downtimeEnd: rule.downtimeEnd || '07:00 AM',
+            geofenceName: rule.geofenceName || 'Geofence Zone',
+            apps: appsList.filter(app =>
+              (rule.targetPackages || []).includes(app.packageName),
+            ),
+          })),
+        );
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     const fetchLatestAppManagement = async () => {
       if (!initialDevice?.id) return;
@@ -141,17 +191,49 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
         const data = res.data?.data;
         if (!data) return;
 
-        if (Array.isArray(data.apps)) {
-          setInstalledApps(data.apps);
-        }
+        const appsSource: ChildAppItem[] = Array.isArray(data.apps)
+          ? data.apps
+          : initialDevice?.installedApps || [];
+
+        setInstalledApps(appsSource);
+
+        const protectedSet = new Set(
+          appsSource
+            .filter(app => isProtectedSystemOrDialerApp(app))
+            .map(app => app.packageName),
+        );
+
         if (Array.isArray(data.blockedPackages)) {
-          setBlockedPackages(data.blockedPackages);
+          setBlockedPackages(
+            data.blockedPackages.filter(
+              (pkg: string) => !protectedSet.has(pkg),
+            ),
+          );
+        } else {
+          setBlockedPackages(
+            appsSource
+              .filter(a => !isProtectedSystemOrDialerApp(a) && a.isBlocked)
+              .map(a => a.packageName),
+          );
         }
+
         if (Array.isArray(data.allowedPackages)) {
-          setAllowedPackages(data.allowedPackages);
+          setAllowedPackages(
+            data.allowedPackages.filter(
+              (pkg: string) => !protectedSet.has(pkg),
+            ),
+          );
+        } else {
+          setAllowedPackages(
+            appsSource
+              .filter(
+                a => !isProtectedSystemOrDialerApp(a) && a.isAlwaysAllowed,
+              )
+              .map(a => a.packageName),
+          );
         }
+
         if (Array.isArray(data.appLimitRules)) {
-          const appsSource: ChildAppItem[] = data.apps || installedApps;
           setSavedLimitRules(
             data.appLimitRules.map((rule: any) => ({
               ...rule,
@@ -171,26 +253,15 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     };
 
     fetchLatestAppManagement();
-  }, [initialDevice?.id]);
+  }, [initialDevice?.id, initialDevice?.installedApps]);
 
-  // Listen for live app & usage sync updates from the child device
   useEffect(() => {
     const handleFamilySync = (payload: { devices?: ChildDeviceItem[] }) => {
       const matched = payload?.devices?.find(d => d.id === initialDevice?.id);
       if (!matched) return;
 
       if (Array.isArray(matched.installedApps)) {
-        setInstalledApps(matched.installedApps);
-        setBlockedPackages(
-          matched.installedApps
-            .filter(a => a.isBlocked)
-            .map(a => a.packageName),
-        );
-        setAllowedPackages(
-          matched.installedApps
-            .filter(a => a.isAlwaysAllowed)
-            .map(a => a.packageName),
-        );
+        applyAppStateFromServer(matched.installedApps, matched.appLimitRules);
       }
       if (matched.todayUsageByPackage) {
         setTodayUsageMap(matched.todayUsageByPackage);
@@ -202,14 +273,7 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
       installedApps: ChildAppItem[];
     }) => {
       if (payload.deviceId === initialDevice?.id) {
-        const updatedApps = payload.installedApps || [];
-        setInstalledApps(updatedApps);
-        setBlockedPackages(
-          updatedApps.filter(a => a.isBlocked).map(a => a.packageName),
-        );
-        setAllowedPackages(
-          updatedApps.filter(a => a.isAlwaysAllowed).map(a => a.packageName),
-        );
+        applyAppStateFromServer(payload.installedApps || []);
       }
     };
 
@@ -237,15 +301,109 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
       socket.off('parent:apps_updated', handleAppsUpdated);
       socket.off('parent:usage_synced', handleUsageSynced);
     };
-  }, [initialDevice?.id]);
+  }, [initialDevice?.id, applyAppStateFromServer]);
 
-  // User-installed apps only
+  const syncRuleChange = async (
+    type: RuleCategory,
+    updatedPackages: string[],
+  ) => {
+    if (!initialDevice?.id) return;
+
+    setInstalledApps(prev =>
+      prev.map(app => {
+        if (isProtectedSystemOrDialerApp(app)) {
+          return { ...app, isBlocked: false };
+        }
+        if (type === 'BLOCKED') {
+          const isNowBlocked = updatedPackages.includes(app.packageName);
+          return {
+            ...app,
+            isBlocked: isNowBlocked,
+            isAlwaysAllowed: isNowBlocked ? false : app.isAlwaysAllowed,
+          };
+        } else {
+          const isNowAllowed = updatedPackages.includes(app.packageName);
+          return {
+            ...app,
+            isAlwaysAllowed: isNowAllowed,
+            isBlocked: isNowAllowed ? false : app.isBlocked,
+          };
+        }
+      }),
+    );
+
+    try {
+      if (type === 'BLOCKED') {
+        await apiClient.put(
+          `/app-management/${initialDevice.id}/blocked-apps`,
+          {
+            blockedPackages: updatedPackages,
+          },
+        );
+      } else {
+        await apiClient.put(
+          `/app-management/${initialDevice.id}/allowed-apps`,
+          {
+            allowedPackages: updatedPackages,
+          },
+        );
+      }
+    } catch (err: any) {
+      const serverCode = err?.response?.data?.code;
+      if (serverCode === 'REMOVE_FROM_ALWAYS_ALLOWED_FIRST') {
+        Alert.alert(
+          'Action Required',
+          'Remove the app from Always Allowed first before blocking it.',
+        );
+        return;
+      }
+
+      console.error('Failed to save app rule via REST:', err);
+      if (socket.connected) {
+        if (type === 'BLOCKED') {
+          socket.emit('parent:update_blocked_apps', {
+            deviceId: initialDevice.id,
+            blockedPackages: updatedPackages,
+          });
+        } else {
+          socket.emit('parent:update_allowed_apps', {
+            deviceId: initialDevice.id,
+            allowedPackages: updatedPackages,
+          });
+        }
+      } else {
+        Alert.alert(
+          'Sync Error',
+          'Could not save app rule to server. Please check your internet connection.',
+        );
+      }
+    }
+  };
+
+  const syncDeleteLimitRule = async (ruleId: string) => {
+    if (!initialDevice?.id) return;
+
+    try {
+      await apiClient.delete(
+        `/app-management/${initialDevice.id}/limits/${ruleId}`,
+      );
+    } catch (err) {
+      console.error('Failed to delete time limit rule via REST:', err);
+      if (socket.connected) {
+        socket.emit('parent:delete_app_limit', {
+          deviceId: initialDevice.id,
+          ruleId,
+        });
+      }
+    }
+  };
+
+  // Manageable user apps excluding emergency/dialer/core system apps
   const userApps = useMemo(
-    () => installedApps.filter(app => !app.isSystemApp),
+    () => installedApps.filter(app => !isProtectedSystemOrDialerApp(app)),
     [installedApps],
   );
 
-  // Set of all package names currently under any App Time Limit rule
   const limitedPackagesSet = useMemo(() => {
     const pkgSet = new Set<string>();
     savedLimitRules.forEach(rule => {
@@ -254,10 +412,14 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     return pkgSet;
   }, [savedLimitRules]);
 
-  // Resolved app lists per section
   const blockedAppsList = useMemo(
-    () => userApps.filter(app => blockedPackages.includes(app.packageName)),
-    [userApps, blockedPackages],
+    () =>
+      userApps.filter(
+        app =>
+          blockedPackages.includes(app.packageName) &&
+          !allowedPackages.includes(app.packageName),
+      ),
+    [userApps, blockedPackages, allowedPackages],
   );
 
   const allowedAppsList = useMemo(
@@ -265,7 +427,6 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     [userApps, allowedPackages],
   );
 
-  // Filtered apps for the 'Applications' tab
   const filteredApps = useMemo(() => {
     if (!searchQuery.trim()) {
       return userApps;
@@ -279,17 +440,31 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     );
   }, [userApps, searchQuery]);
 
-  // Open "Add Apps" modal for Blocked or Always Allowed
   const openRuleSelectorModal = (category: RuleCategory) => {
     setActiveModalCategory(category);
     if (category === 'BLOCKED') {
-      setModalDraftSelection([...blockedPackages]);
+      // Never include Always Allowed apps in the block selection draft
+      setModalDraftSelection(
+        blockedPackages.filter(pkg => !allowedPackages.includes(pkg)),
+      );
     } else {
       setModalDraftSelection([...allowedPackages]);
     }
   };
 
   const toggleDraftSelection = (packageName: string) => {
+    // Enforce rule: apps currently in Always Allowed cannot be selected for blocking directly
+    if (
+      activeModalCategory === 'BLOCKED' &&
+      allowedPackages.includes(packageName)
+    ) {
+      Alert.alert(
+        'Always Allowed App',
+        'Remove this app from Always Allowed first before blocking it.',
+      );
+      return;
+    }
+
     setModalDraftSelection(prev =>
       prev.includes(packageName)
         ? prev.filter(pkg => pkg !== packageName)
@@ -301,27 +476,17 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     if (!activeModalCategory) return;
 
     if (activeModalCategory === 'BLOCKED') {
-      setBlockedPackages(modalDraftSelection);
-      setAllowedPackages(prev =>
-        prev.filter(pkg => !modalDraftSelection.includes(pkg)),
+      const sanitizedBlocked = modalDraftSelection.filter(
+        pkg => !allowedPackages.includes(pkg),
       );
-      if (initialDevice?.id && socket.connected) {
-        socket.emit('parent:update_blocked_apps', {
-          deviceId: initialDevice.id,
-          blockedPackages: modalDraftSelection,
-        });
-      }
+      setBlockedPackages(sanitizedBlocked);
+      syncRuleChange('BLOCKED', sanitizedBlocked);
     } else {
       setAllowedPackages(modalDraftSelection);
       setBlockedPackages(prev =>
         prev.filter(pkg => !modalDraftSelection.includes(pkg)),
       );
-      if (initialDevice?.id && socket.connected) {
-        socket.emit('parent:update_allowed_apps', {
-          deviceId: initialDevice.id,
-          allowedPackages: modalDraftSelection,
-        });
-      }
+      syncRuleChange('ALLOWED', modalDraftSelection);
     }
 
     setActiveModalCategory(null);
@@ -331,43 +496,27 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     if (!removalTarget) return;
 
     if (removalTarget.type === 'LIMIT_RULE') {
-      const updatedRules = savedLimitRules.filter(
-        r => r.id !== removalTarget.rule.id,
-      );
+      const ruleId = removalTarget.rule.id;
+      const updatedRules = savedLimitRules.filter(r => r.id !== ruleId);
       setSavedLimitRules(updatedRules);
-      if (initialDevice?.id && socket.connected) {
-        socket.emit('parent:delete_app_limit', {
-          deviceId: initialDevice.id,
-          ruleId: removalTarget.rule.id,
-        });
-      }
+      syncDeleteLimitRule(ruleId);
     } else {
       const { app, category } = removalTarget;
       if (category === 'BLOCKED') {
         const updated = blockedPackages.filter(pkg => pkg !== app.packageName);
         setBlockedPackages(updated);
-        if (initialDevice?.id && socket.connected) {
-          socket.emit('parent:update_blocked_apps', {
-            deviceId: initialDevice.id,
-            blockedPackages: updated,
-          });
-        }
+        syncRuleChange('BLOCKED', updated);
       } else {
+        // Removing from Always Allowed restores normal unblocked/manageable state
         const updated = allowedPackages.filter(pkg => pkg !== app.packageName);
         setAllowedPackages(updated);
-        if (initialDevice?.id && socket.connected) {
-          socket.emit('parent:update_allowed_apps', {
-            deviceId: initialDevice.id,
-            allowedPackages: updated,
-          });
-        }
+        syncRuleChange('ALLOWED', updated);
       }
     }
 
     setRemovalTarget(null);
   };
 
-  // Navigate to separate AppLimitsScreen (Create or Edit)
   const navigateToAppLimits = (existingRule?: AppLimitRulePayload) => {
     navigation.navigate('AppLimits', {
       device: {
@@ -392,7 +541,6 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
 
-  // Reusable nested app list rendered directly under Blocked / Allowed sections
   const renderSectionApps = (apps: ChildAppItem[], category: RuleCategory) => {
     if (apps.length === 0) return null;
 
@@ -429,10 +577,9 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     );
   };
 
-  // Row renderer for 'Applications' tab with 3 State Icons (Always Allowed, Limited, Blocked) + Live Usage
   const renderApplicationRow = ({ item }: { item: ChildAppItem }) => {
-    const isBlocked = blockedPackages.includes(item.packageName);
     const isAllowed = allowedPackages.includes(item.packageName);
+    const isBlocked = !isAllowed && blockedPackages.includes(item.packageName);
     const isLimited = limitedPackagesSet.has(item.packageName);
     const matchingRule = savedLimitRules.find(r =>
       r.apps?.some(a => a.packageName === item.packageName),
@@ -457,14 +604,12 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
           })
         }
       >
-        {/* App Avatar */}
         <View style={styles.appIconBox}>
           <Text style={styles.appIconLetter}>
             {item.appName ? item.appName.charAt(0).toUpperCase() : '?'}
           </Text>
         </View>
 
-        {/* App Name + Today's Usage Pill */}
         <View style={styles.appInfoCol}>
           <View style={styles.appNameWithUsageRow}>
             <Text style={styles.appNameText} numberOfLines={1}>
@@ -488,7 +633,6 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
           </View>
         </View>
 
-        {/* Right Side: State Icon (Blocked / Limited / Always Allowed) + Timestamp + Chevron */}
         <View style={styles.rightMeta}>
           {isBlocked && (
             <View style={styles.stateIconBlocked}>
@@ -549,7 +693,7 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
         <Text style={styles.warningChevron}>›</Text>
       </TouchableOpacity>
 
-      {/* Segmented Tabs (Default: App Management) */}
+      {/* Segmented Tabs */}
       <View style={styles.tabContainer}>
         <TouchableOpacity
           style={[
@@ -592,7 +736,6 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingBottom: 28 }}
         >
-          {/* Managed Device Summary */}
           <View style={styles.summaryBox}>
             <View>
               <Text style={styles.summaryTitle}>Managed Device</Text>
@@ -619,7 +762,7 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
               <View style={styles.ruleTextGroup}>
                 <Text style={styles.ruleTitle}>Blocked Apps</Text>
                 <Text style={styles.ruleDesc}>
-                  Apps restricted from opening on the child's device
+                  Block non-allowed apps (remove from Always Allowed first)
                 </Text>
               </View>
               <Text
@@ -646,7 +789,7 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
               <View style={styles.ruleTextGroup}>
                 <Text style={styles.ruleTitle}>Always Allowed Apps</Text>
                 <Text style={styles.ruleDesc}>
-                  Apps permitted even during Downtime or Instant Block
+                  Add or remove apps that stay allowed anytime
                 </Text>
               </View>
               <Text
@@ -663,7 +806,7 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
             {renderSectionApps(allowedAppsList, 'ALLOWED')}
           </View>
 
-          {/* SECTION 3: App Time Limits (Navigates to separate AppLimitsScreen) */}
+          {/* SECTION 3: App Time Limits */}
           <View style={styles.sectionCard}>
             <TouchableOpacity
               style={styles.ruleRow}
@@ -687,7 +830,6 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
               </Text>
             </TouchableOpacity>
 
-            {/* Saved App Limit Rules Directly Under App Time Limits */}
             {savedLimitRules.length > 0 && (
               <View style={styles.nestedAppsWrapper}>
                 {savedLimitRules.map(rule => {
@@ -741,7 +883,7 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
           </View>
         </ScrollView>
       ) : (
-        /* TAB 2: Applications (Search + All Apps with 3 State Icons) */
+        /* TAB 2: Applications */
         <>
           <View style={styles.searchBar}>
             <Text style={styles.searchIcon}>🔍</Text>
@@ -760,7 +902,6 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
                 Recently Added ({filteredApps.length})
               </Text>
 
-              {/* Legend for the 3 State Icons */}
               <View style={styles.legendRow}>
                 <Text style={styles.legendItem}>
                   <Text style={styles.legendInfinity}>∞</Text> Always
@@ -783,9 +924,7 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
         </>
       )}
 
-      {/* ========================================== */}
-      {/* MODAL 1: ADD APPS SELECTOR                 */}
-      {/* ========================================== */}
+      {/* MODAL 1: ADD APPS SELECTOR */}
       <Modal
         visible={Boolean(activeModalCategory)}
         animationType="slide"
@@ -794,12 +933,23 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.addAppsSheet}>
-            <Text style={styles.modalSheetTitle}>Add Apps</Text>
+            <Text style={styles.modalSheetTitle}>
+              {activeModalCategory === 'BLOCKED'
+                ? 'Select Blocked Apps'
+                : 'Select Always Allowed Apps'}
+            </Text>
+
+            {activeModalCategory === 'BLOCKED' && (
+              <Text style={styles.modalRuleHint}>
+                Apps in Always Allowed are locked here; remove them from Always
+                Allowed first to block.
+              </Text>
+            )}
 
             <View style={styles.modalListBox}>
               <View style={styles.modalCategoryHeader}>
                 <Text style={styles.modalCategoryText}>
-                  Installed Apps ({userApps.length})
+                  Manageable Apps ({userApps.length})
                 </Text>
               </View>
 
@@ -808,13 +958,21 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
                 keyExtractor={item => item.packageName}
                 showsVerticalScrollIndicator={false}
                 renderItem={({ item }) => {
-                  const isChecked = modalDraftSelection.includes(
+                  const isInAlwaysAllowed = allowedPackages.includes(
                     item.packageName,
                   );
+                  const isBlockedForSelection =
+                    activeModalCategory === 'BLOCKED' && isInAlwaysAllowed;
+                  const isChecked =
+                    !isBlockedForSelection &&
+                    modalDraftSelection.includes(item.packageName);
 
                   return (
                     <TouchableOpacity
-                      style={styles.modalAppRow}
+                      style={[
+                        styles.modalAppRow,
+                        isBlockedForSelection && styles.modalAppRowDisabled,
+                      ]}
                       activeOpacity={0.7}
                       onPress={() => toggleDraftSelection(item.packageName)}
                     >
@@ -822,6 +980,7 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
                         style={[
                           styles.radioCircle,
                           isChecked && styles.radioCircleSelected,
+                          isBlockedForSelection && styles.radioCircleDisabled,
                         ]}
                       >
                         {isChecked && <View style={styles.radioInnerDot} />}
@@ -835,9 +994,23 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
                         </Text>
                       </View>
 
-                      <Text style={styles.modalAppName} numberOfLines={1}>
-                        {item.appName}
-                      </Text>
+                      <View style={styles.modalAppTextCol}>
+                        <Text
+                          style={[
+                            styles.modalAppName,
+                            isBlockedForSelection &&
+                              styles.modalAppNameDisabled,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {item.appName}
+                        </Text>
+                        {isBlockedForSelection && (
+                          <Text style={styles.modalLockedBadgeText}>
+                            In Always Allowed
+                          </Text>
+                        )}
+                      </View>
                     </TouchableOpacity>
                   );
                 }}
@@ -870,9 +1043,7 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
         </View>
       </Modal>
 
-      {/* ========================================== */}
-      {/* MODAL 2: REMOVE CONFIRMATION               */}
-      {/* ========================================== */}
+      {/* MODAL 2: REMOVE CONFIRMATION */}
       <Modal
         visible={Boolean(removalTarget)}
         animationType="fade"
@@ -1262,7 +1433,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
-  // 3 State Icons beside App Name
   stateIconBlocked: {
     width: 24,
     height: 24,
@@ -1329,7 +1499,13 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#111827',
     textAlign: 'center',
-    marginBottom: 14,
+    marginBottom: 6,
+  },
+  modalRuleHint: {
+    fontSize: 12,
+    color: '#6B7280',
+    textAlign: 'center',
+    marginBottom: 12,
   },
   modalListBox: {
     borderWidth: 1,
@@ -1356,6 +1532,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 10,
   },
+  modalAppRowDisabled: {
+    opacity: 0.55,
+  },
   radioCircle: {
     width: 22,
     height: 22,
@@ -1369,17 +1548,32 @@ const styles = StyleSheet.create({
   radioCircleSelected: {
     borderColor: '#2563EB',
   },
+  radioCircleDisabled: {
+    borderColor: '#E5E7EB',
+    backgroundColor: '#F9FAFB',
+  },
   radioInnerDot: {
     width: 12,
     height: 12,
     borderRadius: 6,
     backgroundColor: '#2563EB',
   },
-  modalAppName: {
+  modalAppTextCol: {
     flex: 1,
+  },
+  modalAppName: {
     fontSize: 15,
     fontWeight: '500',
     color: '#111827',
+  },
+  modalAppNameDisabled: {
+    color: '#6B7280',
+  },
+  modalLockedBadgeText: {
+    fontSize: 11,
+    color: '#059669',
+    fontWeight: '600',
+    marginTop: 1,
   },
   okButton: {
     backgroundColor: '#93B4F8',

@@ -102,8 +102,10 @@ type Props = NativeStackScreenProps<RootStackParamList, 'ChildPermissions'>;
 
 const ChildPermissionsScreen: React.FC<Props> = ({ route, navigation }) => {
   const child = route.params?.child;
+  const initialStepIndex = route.params?.initialStepIndex ?? 0;
   const flatListRef = useRef<FlatList<PermissionStep>>(null);
-  const [currentIndex, setCurrentIndex] = useState(0);
+
+  const [currentIndex, setCurrentIndex] = useState<number>(initialStepIndex);
   const [permissions, setPermissions] = useState<PermissionStatusMap>({
     usageStats: false,
     overlay: false,
@@ -112,7 +114,18 @@ const ChildPermissionsScreen: React.FC<Props> = ({ route, navigation }) => {
     deviceAdmin: false,
   });
 
-  // Check native permission states
+  const forceScrollToIndex = useCallback((index: number) => {
+    const safeIndex = Math.max(0, Math.min(PERMISSION_STEPS.length - 1, index));
+    setCurrentIndex(safeIndex);
+    requestAnimationFrame(() => {
+      flatListRef.current?.scrollToIndex({
+        index: safeIndex,
+        animated: true,
+      });
+    });
+  }, []);
+
+  // Check native permission states and force jump to the first missing permission tab
   const refreshPermissionStates = useCallback(async () => {
     try {
       if (!UsageTrackerModule?.checkAllPermissions) return;
@@ -120,23 +133,18 @@ const ChildPermissionsScreen: React.FC<Props> = ({ route, navigation }) => {
         await UsageTrackerModule.checkAllPermissions();
       setPermissions(status);
 
-      // Automatically advance pagination to the first ungranted permission
       const firstMissingIdx = PERMISSION_STEPS.findIndex(
         step => !status[step.key],
       );
-      if (firstMissingIdx !== -1 && firstMissingIdx !== currentIndex) {
-        setCurrentIndex(firstMissingIdx);
-        flatListRef.current?.scrollToIndex({
-          index: firstMissingIdx,
-          animated: true,
-        });
+
+      if (firstMissingIdx !== -1) {
+        forceScrollToIndex(firstMissingIdx);
       }
     } catch (err) {
       console.warn('Permission check failed:', err);
     }
-  }, [currentIndex]);
+  }, [forceScrollToIndex]);
 
-  // Re-check permissions immediately when user returns from Android Settings
   useEffect(() => {
     refreshPermissionStates();
 
@@ -168,6 +176,10 @@ const ChildPermissionsScreen: React.FC<Props> = ({ route, navigation }) => {
   const grantedCount = PERMISSION_STEPS.filter(
     step => permissions[step.key],
   ).length;
+
+  const firstMissingIndex = PERMISSION_STEPS.findIndex(
+    step => !permissions[step.key],
+  );
 
   const handleOpenSettings = (step: PermissionStep) => {
     UsageTrackerModule?.openPermissionSettings?.(step.nativeType);
@@ -226,20 +238,19 @@ const ChildPermissionsScreen: React.FC<Props> = ({ route, navigation }) => {
             <TouchableOpacity
               style={styles.nextStepBtn}
               onPress={() => {
-                if (currentIndex < PERMISSION_STEPS.length - 1) {
-                  const next = currentIndex + 1;
-                  setCurrentIndex(next);
-                  flatListRef.current?.scrollToIndex({
-                    index: next,
-                    animated: true,
-                  });
+                if (firstMissingIndex !== -1) {
+                  forceScrollToIndex(firstMissingIndex);
+                } else if (currentIndex < PERMISSION_STEPS.length - 1) {
+                  forceScrollToIndex(currentIndex + 1);
                 } else if (allGranted) {
                   handleEnterHome();
                 }
               }}
             >
               <Text style={styles.nextStepBtnText}>
-                {currentIndex < PERMISSION_STEPS.length - 1
+                {firstMissingIndex !== -1
+                  ? `Go to Missing Step ${firstMissingIndex + 1} →`
+                  : currentIndex < PERMISSION_STEPS.length - 1
                   ? 'Continue to Next Step →'
                   : 'Complete Setup →'}
               </Text>
@@ -277,11 +288,16 @@ const ChildPermissionsScreen: React.FC<Props> = ({ route, navigation }) => {
               <TouchableOpacity
                 key={step.key}
                 onPress={() => {
-                  setCurrentIndex(idx);
-                  flatListRef.current?.scrollToIndex({
-                    index: idx,
-                    animated: true,
-                  });
+                  // Force missing permission tab if any permission is ungranted
+                  if (
+                    firstMissingIndex !== -1 &&
+                    idx !== firstMissingIndex &&
+                    !done
+                  ) {
+                    forceScrollToIndex(firstMissingIndex);
+                  } else {
+                    forceScrollToIndex(idx);
+                  }
                 }}
                 style={[
                   styles.dot,
@@ -302,12 +318,31 @@ const ChildPermissionsScreen: React.FC<Props> = ({ route, navigation }) => {
         renderItem={renderStepCard}
         horizontal
         pagingEnabled
+        initialScrollIndex={initialStepIndex}
         showsHorizontalScrollIndicator={false}
+        getItemLayout={(_, index) => ({
+          length: SCREEN_WIDTH,
+          offset: SCREEN_WIDTH * index,
+          index,
+        })}
+        onScrollToIndexFailed={info => {
+          setTimeout(() => {
+            flatListRef.current?.scrollToOffset({
+              offset: info.index * SCREEN_WIDTH,
+              animated: true,
+            });
+          }, 120);
+        }}
         onMomentumScrollEnd={e => {
           const newIdx = Math.round(
             e.nativeEvent.contentOffset.x / SCREEN_WIDTH,
           );
-          setCurrentIndex(newIdx);
+          // Force snap back to the first missing permission if user swipes away
+          if (firstMissingIndex !== -1 && newIdx !== firstMissingIndex) {
+            forceScrollToIndex(firstMissingIndex);
+          } else {
+            setCurrentIndex(newIdx);
+          }
         }}
       />
 

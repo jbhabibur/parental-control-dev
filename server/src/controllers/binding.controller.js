@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { prisma } from "../config/database.js";
+import { getIO } from "../config/socket.js";
 
 // Generate unique 9-digit numeric string
 const generateNineDigitCode = () => {
@@ -9,7 +10,14 @@ const generateNineDigitCode = () => {
 // 1. Parent generates a 9-digit binding code
 export const generateBindingCode = async (req, res) => {
   try {
-    const parentId = req.parent.id; // From auth middleware
+    const parentId = req.parent?.id || req.user?.id;
+
+    if (!parentId) {
+      return res.status(401).json({
+        success: false,
+        message: "Parent authentication required.",
+      });
+    }
 
     // Mark any previous unused codes for this parent as used/expired
     await prisma.bindingCode.updateMany({
@@ -34,6 +42,7 @@ export const generateBindingCode = async (req, res) => {
       expiresAt: bindingRecord.expiresAt,
     });
   } catch (error) {
+    console.error("[generateBindingCode ERROR]:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to generate binding code.",
@@ -44,7 +53,7 @@ export const generateBindingCode = async (req, res) => {
 // 2. Child binds device using the 9-digit code
 export const bindChildDevice = async (req, res) => {
   try {
-    const { code, hardwareId, deviceName, deviceModel } = req.body;
+    const { code, hardwareId, deviceName, deviceModel, osVersion } = req.body;
     const cleanCode = String(code || "").replace(/\s+/g, "");
 
     if (cleanCode.length !== 9 || !hardwareId) {
@@ -83,12 +92,11 @@ export const bindChildDevice = async (req, res) => {
       });
     }
 
-    // Generate cryptographically secure session token for the child device
     const sessionToken = crypto.randomBytes(32).toString("hex");
     const resolvedDeviceName =
       deviceName || deviceModel || "Child Android Device";
 
-    // Atomic transaction: Register/update device role + Upsert ChildDevice + Mark code used
+    // Atomic transaction: Register device role + Upsert ChildDevice + Consume binding code
     const [, child] = await prisma.$transaction([
       prisma.deviceRegistry.upsert({
         where: { hardwareId },
@@ -108,16 +116,20 @@ export const bindChildDevice = async (req, res) => {
           parentId: bindingRecord.parentId,
           deviceName: resolvedDeviceName,
           deviceModel: deviceModel || null,
+          osVersion: osVersion || null,
           sessionToken,
           isActive: true,
+          lastSyncedAt: new Date(),
         },
         create: {
           hardwareId,
           parentId: bindingRecord.parentId,
           deviceName: resolvedDeviceName,
           deviceModel: deviceModel || null,
+          osVersion: osVersion || null,
           sessionToken,
           isActive: true,
+          lastSyncedAt: new Date(),
         },
       }),
       prisma.bindingCode.update({
@@ -126,6 +138,28 @@ export const bindChildDevice = async (req, res) => {
       }),
     ]);
 
+    try {
+      const io = req.app.get("io") || getIO();
+      const boundPayload = {
+        deviceId: child.id,
+        hardwareId: child.hardwareId,
+        device: child,
+      };
+      io.to(`parent:${child.parentId}`).emit(
+        "parent:device_bound",
+        boundPayload,
+      );
+      io.to(`parent_${child.parentId}`).emit(
+        "parent:device_bound",
+        boundPayload,
+      );
+    } catch (socketError) {
+      console.warn(
+        "[SOCKET WARN] Failed to emit parent:device_bound:",
+        socketError.message,
+      );
+    }
+
     return res.status(200).json({
       success: true,
       message: "Device paired successfully",
@@ -133,6 +167,7 @@ export const bindChildDevice = async (req, res) => {
       child,
     });
   } catch (error) {
+    console.error("[bindChildDevice ERROR]:", error);
     return res.status(500).json({
       success: false,
       message: "Device binding failed.",

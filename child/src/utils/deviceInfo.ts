@@ -13,7 +13,7 @@ export const getDevicePayload = async (): Promise<DevicePayload> => {
 
   return {
     hardwareId,
-    deviceModel,
+    deviceModel: deviceModel || 'Android Device',
     deviceName: deviceName || deviceModel || 'Child Android Device',
   };
 };

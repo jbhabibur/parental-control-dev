@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, ActivityIndicator, StyleSheet } from 'react-native';
+import {
+  View,
+  Text,
+  ActivityIndicator,
+  StyleSheet,
+  useWindowDimensions,
+  PixelRatio,
+} from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import DeviceInfo from 'react-native-device-info';
@@ -10,6 +18,8 @@ import VerifyOtpScreen from '../screens/VerifyOtpScreen';
 import HomeScreen, { ChildDevice } from '../screens/HomeScreen';
 import AddChildDeviceScreen from '../screens/AddChildDeviceScreen';
 import ChildDeviceDetailsScreen from '../screens/ChildDeviceDetailsScreen';
+import DeviceAlertsScreen from '../screens/DeviceAlertsScreen';
+import RequiredPermissionsScreen from '../screens/RequiredPermissionsScreen';
 import AppManagementScreen, {
   ChildAppItem,
   ChildDeviceItem,
@@ -29,6 +39,20 @@ export type RootStackParamList = {
   Home: { parent: any };
   AddChildDevice: undefined;
   ChildDeviceDetails: { device: ChildDevice };
+  DeviceAlerts: {
+    device: ChildDevice | ChildDeviceItem;
+    missingPermissionsCount?: number;
+  };
+  RequiredPermissions: {
+    device: ChildDevice | ChildDeviceItem;
+    missingPermissions?: Array<{
+      key: string;
+      label: string;
+      reason?: string;
+      granted?: boolean;
+    }>;
+    missingPermissionsCount?: number;
+  };
   AppManagement: { device: ChildDevice | ChildDeviceItem };
   AppLimits: {
     device: ChildDevice | ChildDeviceItem;
@@ -51,25 +75,40 @@ interface DeviceRoleResponse {
 }
 
 // ==========================================
-// 2. SERVICE (1-Device-1-App Role Check)
+// 2. RESPONSIVE HELPER (Adapts to screen width & orientation)
+// ==========================================
+const getResponsiveFont = (size: number, screenWidth: number): number => {
+  const baseWidth = 375;
+  const scale = screenWidth / baseWidth;
+  const moderated = size + (size * scale - size) * 0.45;
+  return Math.round(PixelRatio.roundToNearestPixel(moderated));
+};
+
+// ==========================================
+// 3. SERVICE (1-Device-1-App Role Check)
 // ==========================================
 const checkIsChildDeviceService = async (): Promise<boolean> => {
   const hardwareId = await DeviceInfo.getUniqueId();
+  if (!hardwareId) return false;
   const res = await apiClient.get<DeviceRoleResponse>(
-    `/device/role/${hardwareId}`,
+    `/device/role/${encodeURIComponent(hardwareId)}`,
   );
   return Boolean(res.data?.isRegistered && res.data?.role === 'CHILD');
 };
 
 // ==========================================
-// 3. NAVIGATOR COMPONENT
+// 4. NAVIGATOR COMPONENT
 // ==========================================
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
 const AppNavigator: React.FC = () => {
+  const { width } = useWindowDimensions();
   const [checkingRole, setCheckingRole] = useState<boolean>(true);
   const [isBlockedChildDevice, setIsBlockedChildDevice] =
     useState<boolean>(false);
+
+  const isTablet = width >= 768;
+  const horizontalPadding = isTablet ? 48 : width < 360 ? 16 : 24;
 
   useEffect(() => {
     const initRoleCheck = async () => {
@@ -88,69 +127,115 @@ const AppNavigator: React.FC = () => {
 
   if (checkingRole) {
     return (
-      <View style={styles.centerContainer}>
-        <ActivityIndicator size="large" color="#3B66F5" />
-      </View>
+      <SafeAreaProvider>
+        <View
+          style={[
+            styles.centerContainer,
+            { paddingHorizontal: horizontalPadding },
+          ]}
+        >
+          <ActivityIndicator size="large" color="#3B66F5" />
+        </View>
+      </SafeAreaProvider>
     );
   }
 
   if (isBlockedChildDevice) {
     return (
-      <View style={styles.centerContainer}>
-        <Text style={styles.restrictedTitle}>Access Restricted</Text>
-        <Text style={styles.restrictedMessage}>
-          This physical device is already registered as a Child device. Only one
-          role (Parent or Child) is permitted per device.
-        </Text>
-      </View>
+      <SafeAreaProvider>
+        <View
+          style={[
+            styles.centerContainer,
+            { paddingHorizontal: horizontalPadding },
+          ]}
+        >
+          <View style={styles.restrictedContentBox}>
+            <Text
+              style={[
+                styles.restrictedTitle,
+                { fontSize: getResponsiveFont(22, width) },
+              ]}
+            >
+              Access Restricted
+            </Text>
+            <Text
+              style={[
+                styles.restrictedMessage,
+                {
+                  fontSize: getResponsiveFont(15, width),
+                  lineHeight: getResponsiveFont(22, width),
+                },
+              ]}
+            >
+              This physical device is already registered as a Child device. Only
+              one role (Parent or Child) is permitted per device.
+            </Text>
+          </View>
+        </View>
+      </SafeAreaProvider>
     );
   }
 
   return (
-    <NavigationContainer>
-      <Stack.Navigator
-        initialRouteName="SignIn"
-        screenOptions={{ headerShown: false }}
-      >
-        <Stack.Screen name="SignIn" component={SignInScreen} />
-        <Stack.Screen name="SignUp" component={SignUpScreen} />
-        <Stack.Screen name="VerifyOtp" component={VerifyOtpScreen} />
-        <Stack.Screen name="Home" component={HomeScreen} />
-        <Stack.Screen name="AddChildDevice" component={AddChildDeviceScreen} />
-        <Stack.Screen
-          name="ChildDeviceDetails"
-          component={ChildDeviceDetailsScreen}
-        />
-        <Stack.Screen name="AppManagement" component={AppManagementScreen} />
-        <Stack.Screen name="AppLimits" component={AppLimitsScreen} />
-        <Stack.Screen name="AppDetailUsage" component={AppDetailUsageScreen} />
-      </Stack.Navigator>
-    </NavigationContainer>
+    <SafeAreaProvider>
+      <NavigationContainer>
+        <Stack.Navigator
+          initialRouteName="SignIn"
+          screenOptions={{ headerShown: false }}
+        >
+          <Stack.Screen name="SignIn" component={SignInScreen} />
+          <Stack.Screen name="SignUp" component={SignUpScreen} />
+          <Stack.Screen name="VerifyOtp" component={VerifyOtpScreen} />
+          <Stack.Screen name="Home" component={HomeScreen} />
+          <Stack.Screen
+            name="AddChildDevice"
+            component={AddChildDeviceScreen}
+          />
+          <Stack.Screen
+            name="ChildDeviceDetails"
+            component={ChildDeviceDetailsScreen}
+          />
+          <Stack.Screen name="DeviceAlerts" component={DeviceAlertsScreen} />
+          <Stack.Screen
+            name="RequiredPermissions"
+            component={RequiredPermissionsScreen}
+          />
+          <Stack.Screen name="AppManagement" component={AppManagementScreen} />
+          <Stack.Screen name="AppLimits" component={AppLimitsScreen} />
+          <Stack.Screen
+            name="AppDetailUsage"
+            component={AppDetailUsageScreen}
+          />
+        </Stack.Navigator>
+      </NavigationContainer>
+    </SafeAreaProvider>
   );
 };
 
 // ==========================================
-// 4. STYLES
+// 5. STYLES
 // ==========================================
 const styles = StyleSheet.create({
   centerContainer: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 24,
     backgroundColor: '#FFFFFF',
   },
+  restrictedContentBox: {
+    width: '100%',
+    maxWidth: 460,
+    alignItems: 'center',
+  },
   restrictedTitle: {
-    fontSize: 22,
     fontWeight: '700',
     color: '#DC2626',
     marginBottom: 10,
+    textAlign: 'center',
   },
   restrictedMessage: {
-    fontSize: 15,
     color: '#4B5563',
     textAlign: 'center',
-    lineHeight: 22,
   },
 });
 

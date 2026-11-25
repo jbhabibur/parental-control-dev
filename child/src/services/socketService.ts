@@ -1,15 +1,37 @@
 import { io, Socket } from 'socket.io-client';
+import apiClient from '../api/client';
 
-const SOCKET_URL = 'http://localhost:5000';
+const resolveSocketUrl = (): string => {
+  const apiBase = apiClient?.defaults?.baseURL;
+  if (typeof apiBase === 'string' && apiBase.trim().length > 0) {
+    return apiBase.replace(/\/api\/?$/, '');
+  }
+  return 'http://localhost:5000';
+};
+
+const SOCKET_URL = resolveSocketUrl();
 
 export const socket: Socket = io(SOCKET_URL, {
   transports: ['websocket', 'polling'],
   autoConnect: false,
+  reconnection: true,
+  reconnectionAttempts: Infinity,
+  reconnectionDelay: 1000,
+  reconnectionDelayMax: 5000,
+});
+
+socket.on('connect_error', err => {
+  console.warn('[CHILD SOCKET] Connection error:', err.message);
 });
 
 export const connectChildSocket = (hardwareId: string): void => {
+  if (!hardwareId) return;
+
   socket.auth = { role: 'CHILD', hardwareId };
-  if (!socket.connected) {
-    socket.connect();
+
+  if (socket.connected) {
+    socket.disconnect();
   }
+
+  socket.connect();
 };

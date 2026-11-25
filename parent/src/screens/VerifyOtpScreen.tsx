@@ -11,6 +11,8 @@ import {
   ScrollView,
   StyleSheet,
   TextInputKeyPressEvent,
+  useWindowDimensions,
+  PixelRatio,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -30,6 +32,20 @@ interface VerifyOtpResponse {
 
 type Props = NativeStackScreenProps<RootStackParamList, 'VerifyOtp'>;
 type TextInputInstance = React.ComponentRef<typeof TextInput>;
+
+// Responsive helpers adapted to screen width
+const BASE_WIDTH = 375;
+
+const rScale = (size: number, screenWidth: number, factor = 0.5): number => {
+  const scaled = (screenWidth / BASE_WIDTH) * size;
+  return size + (scaled - size) * factor;
+};
+
+const rFont = (size: number, screenWidth: number): number => {
+  return Math.round(
+    PixelRatio.roundToNearestPixel(rScale(size, screenWidth, 0.45)),
+  );
+};
 
 // ==========================================
 // 2. SERVICE
@@ -53,6 +69,13 @@ const resendOtpService = async (email: string): Promise<void> => {
 // 3. UI COMPONENT
 // ==========================================
 const VerifyOtpScreen: React.FC<Props> = ({ route, navigation }) => {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+
+  const isSmallScreen = screenWidth < 360 || screenHeight < 680;
+  const isTablet = screenWidth >= 768;
+  const contentMaxWidth = isTablet ? 480 : undefined;
+  const hPad = rScale(isSmallScreen ? 18 : 24, screenWidth);
+
   const { email } = route.params;
   const [digits, setDigits] = useState<string[]>(Array(6).fill(''));
   const [loading, setLoading] = useState<boolean>(false);
@@ -149,6 +172,16 @@ const VerifyOtpScreen: React.FC<Props> = ({ route, navigation }) => {
 
   const isComplete = digits.join('').length === 6;
 
+  // Keep 6 OTP boxes nicely proportioned across narrow and wide screens
+  const availableOtpWidth =
+    Math.min(screenWidth, contentMaxWidth ?? screenWidth) - hPad * 2;
+  const otpGap = rScale(isSmallScreen ? 6 : 8, screenWidth);
+  const otpBoxWidth = Math.max(
+    36,
+    Math.min(54, Math.floor((availableOtpWidth - otpGap * 5) / 6)),
+  );
+  const otpBoxHeight = Math.round(otpBoxWidth * 1.18);
+
   return (
     <SafeAreaView style={styles.container}>
       <KeyboardAvoidingView
@@ -156,27 +189,72 @@ const VerifyOtpScreen: React.FC<Props> = ({ route, navigation }) => {
         style={styles.flexOne}
       >
         <ScrollView
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              paddingHorizontal: hPad,
+              paddingTop: rScale(12, screenWidth),
+              paddingBottom: rScale(isSmallScreen ? 24 : 32, screenWidth),
+              maxWidth: contentMaxWidth,
+              width: '100%',
+              alignSelf: 'center',
+            },
+          ]}
           keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
           {/* Back Button */}
-          <View style={styles.topBar}>
+          <View
+            style={[
+              styles.topBar,
+              { marginBottom: rScale(isSmallScreen ? 16 : 24, screenWidth) },
+            ]}
+          >
             <TouchableOpacity
               onPress={() => navigation.goBack()}
               style={styles.iconButton}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <Text style={styles.backIcon}>←</Text>
+              <Text
+                style={[styles.backIcon, { fontSize: rFont(24, screenWidth) }]}
+              >
+                ←
+              </Text>
             </TouchableOpacity>
           </View>
 
-          <Text style={styles.title}>Verify Your Email</Text>
-          <Text style={styles.subtitle}>
+          <Text
+            style={[
+              styles.title,
+              { fontSize: rFont(isSmallScreen ? 25 : 28, screenWidth) },
+            ]}
+          >
+            Verify Your Email
+          </Text>
+          <Text
+            style={[
+              styles.subtitle,
+              {
+                fontSize: rFont(15, screenWidth),
+                lineHeight: rFont(22, screenWidth),
+                marginBottom: rScale(isSmallScreen ? 24 : 32, screenWidth),
+              },
+            ]}
+          >
             We sent a 6-digit verification code to{'\n'}
             <Text style={styles.emailHighlight}>{email}</Text>
           </Text>
 
           {/* 6-Digit OTP Boxes */}
-          <View style={styles.otpRow}>
+          <View
+            style={[
+              styles.otpRow,
+              {
+                gap: otpGap,
+                marginBottom: rScale(24, screenWidth),
+              },
+            ]}
+          >
             {[0, 1, 2, 3, 4, 5].map(idx => (
               <TextInput
                 key={idx}
@@ -185,6 +263,11 @@ const VerifyOtpScreen: React.FC<Props> = ({ route, navigation }) => {
                 }}
                 style={[
                   styles.otpBox,
+                  {
+                    width: otpBoxWidth,
+                    height: otpBoxHeight,
+                    fontSize: rFont(isSmallScreen ? 19 : 22, screenWidth),
+                  },
                   digits[idx] ? styles.otpBoxFilled : null,
                 ]}
                 value={digits[idx]}
@@ -199,12 +282,22 @@ const VerifyOtpScreen: React.FC<Props> = ({ route, navigation }) => {
           </View>
 
           {/* Resend Timer */}
-          <View style={styles.resendRow}>
-            <Text style={styles.resendText}>Didn't receive the code? </Text>
+          <View
+            style={[
+              styles.resendRow,
+              { marginBottom: rScale(isSmallScreen ? 24 : 32, screenWidth) },
+            ]}
+          >
+            <Text
+              style={[styles.resendText, { fontSize: rFont(14, screenWidth) }]}
+            >
+              Didn't receive the code?{' '}
+            </Text>
             <TouchableOpacity onPress={handleResend} disabled={resendTimer > 0}>
               <Text
                 style={[
                   styles.resendLink,
+                  { fontSize: rFont(14, screenWidth) },
                   resendTimer > 0 && styles.resendDisabled,
                 ]}
               >
@@ -217,6 +310,7 @@ const VerifyOtpScreen: React.FC<Props> = ({ route, navigation }) => {
           <TouchableOpacity
             style={[
               styles.verifyButton,
+              { paddingVertical: rScale(15, screenWidth) },
               (!isComplete || loading) && styles.disabledButton,
             ]}
             onPress={handleVerify}
@@ -225,7 +319,12 @@ const VerifyOtpScreen: React.FC<Props> = ({ route, navigation }) => {
             {loading ? (
               <ActivityIndicator color="#FFFFFF" />
             ) : (
-              <Text style={styles.verifyButtonText}>
+              <Text
+                style={[
+                  styles.verifyButtonText,
+                  { fontSize: rFont(16, screenWidth) },
+                ]}
+              >
                 Verify & Create Account
               </Text>
             )}
@@ -249,33 +348,24 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: 24,
-    paddingTop: 12,
-    paddingBottom: 32,
   },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 24,
   },
   iconButton: {
     padding: 4,
   },
   backIcon: {
-    fontSize: 24,
     color: '#1F2937',
   },
   title: {
-    fontSize: 28,
     fontWeight: '700',
     color: '#1F2937',
     marginBottom: 10,
   },
   subtitle: {
-    fontSize: 15,
     color: '#6B7280',
-    lineHeight: 22,
-    marginBottom: 32,
   },
   emailHighlight: {
     color: '#111827',
@@ -283,19 +373,17 @@ const styles = StyleSheet.create({
   },
   otpRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 24,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   otpBox: {
-    width: 46,
-    height: 54,
     backgroundColor: '#F3F4F6',
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: '#E5E7EB',
-    fontSize: 22,
     fontWeight: '700',
     color: '#111827',
+    padding: 0,
   },
   otpBoxFilled: {
     borderColor: '#3B66F5',
@@ -305,14 +393,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 32,
+    flexWrap: 'wrap',
   },
   resendText: {
-    fontSize: 14,
     color: '#6B7280',
   },
   resendLink: {
-    fontSize: 14,
     color: '#3B66F5',
     fontWeight: '600',
   },
@@ -322,7 +408,6 @@ const styles = StyleSheet.create({
   verifyButton: {
     backgroundColor: '#3B66F5',
     borderRadius: 28,
-    paddingVertical: 15,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -331,7 +416,6 @@ const styles = StyleSheet.create({
   },
   verifyButtonText: {
     color: '#FFFFFF',
-    fontSize: 16,
     fontWeight: '600',
   },
 });

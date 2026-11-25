@@ -1,7 +1,7 @@
 import jwt from "jsonwebtoken";
 import { prisma } from "../config/database.js";
 
-// Middleware to verify Parent JWT and attach parent record to req.parent
+// Middleware to verify Parent JWT and attach parent record to req.parent and req.user
 export const protectParent = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
@@ -16,7 +16,6 @@ export const protectParent = async (req, res, next) => {
     const token = authHeader.split(" ")[1];
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-    // Support common payload keys (id or parentId)
     const parentId = decoded.id || decoded.parentId;
 
     if (!parentId) {
@@ -42,8 +41,8 @@ export const protectParent = async (req, res, next) => {
       });
     }
 
-    // Attach verified parent to request object for downstream controllers
     req.parent = parent;
+    req.user = parent;
     next();
   } catch (error) {
     if (error.name === "TokenExpiredError") {

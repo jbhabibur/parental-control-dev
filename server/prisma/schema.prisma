@@ -28,6 +28,18 @@ enum DayPreset {
   CUSTOMIZE
 }
 
+enum RequestType {
+  APP_INSTALL
+  APP_UNINSTALL
+  APP_ACCESS
+}
+
+enum RequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
 // ==================== MODELS ====================
 
 // Central registry to enforce: 1 Physical Device = Only 1 App Role (Parent OR Child)
@@ -43,11 +55,11 @@ model DeviceRegistry {
 model Parent {
   id           String        @id @default(uuid())
   email        String        @unique
-  name         String?       // Added: Parent's display name
+  name         String?       // Parent's display name
   password     String?
   googleId     String?       @unique
   authProvider String        @default("LOCAL")
-  fcmToken     String?       @unique // Added: To send alerts/notifications to Parent's phone
+  fcmToken     String?       @unique // To send alerts/notifications to Parent's phone
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
 
@@ -56,28 +68,32 @@ model Parent {
 }
 
 model ChildDevice {
-  id            String            @id @default(uuid())
-  hardwareId    String            @unique
-  sessionToken  String?           @unique // Merged from your second ChildDevice model
-  deviceName    String
-  deviceModel   String?
-  osVersion     String?           // Added: Helpful for handling Android/iOS permission differences
-  fcmToken      String?           @unique
-  isActive      Boolean           @default(true)
-  isLocked      Boolean           @default(false) // Added: Instant remote lock/unlock feature
-  batteryLevel  Int?              // Added: Track child's battery percentage
-  lastLatitude  Float?            // Added: Last known GPS latitude
-  lastLongitude Float?            // Added: Last known GPS longitude
-  lastSyncedAt  DateTime?         // Added: Check if child device is online or offline
-  parentId      String
-  parent        Parent            @relation(fields: [parentId], references: [id], onDelete: Cascade)
-  
-  apps          ChildApp[]
-  appLimitRules AppLimitRule[]
-  usageSessions AppUsageSession[]
-  
-  createdAt     DateTime          @default(now())
-  updatedAt     DateTime          @updatedAt
+  id                 String              @id @default(uuid())
+  hardwareId         String              @unique
+  sessionToken       String?             @unique
+  deviceName         String
+  deviceModel        String?
+  osVersion          String?             // Helpful for handling Android/iOS permission differences
+  fcmToken           String?             @unique
+  isActive           Boolean             @default(true)
+  isLocked           Boolean             @default(false) // Instant remote lock/unlock feature
+  allowAppInstall    Boolean             @default(false) // Controls whether child can install new apps
+  allowUninstall     Boolean             @default(false) // Controls whether child can uninstall apps
+  installUnlockUntil DateTime?           // Temporary window until app installation is allowed
+  batteryLevel       Int?                // Track child's battery percentage
+  lastLatitude       Float?              // Last known GPS latitude
+  lastLongitude      Float?              // Last known GPS longitude
+  lastSyncedAt       DateTime?           // Check if child device is online or offline
+  parentId           String
+  parent             Parent              @relation(fields: [parentId], references: [id], onDelete: Cascade)
+
+  apps               ChildApp[]
+  appLimitRules      AppLimitRule[]
+  usageSessions      AppUsageSession[]
+  permissionRequests PermissionRequest[]
+
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
 
   @@index([parentId])
 }
@@ -88,11 +104,12 @@ model ChildApp {
   childDevice     ChildDevice @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
   packageName     String
   appName         String
-  appIconUrl      String?     // Added: Store icon URL or base64 reference for Parent UI
+  appIconUrl      String?     // Store icon URL or base64 reference for Parent UI
   isSystemApp     Boolean     @default(false)
+  isEmergencyApp  Boolean     @default(false) // Emergency/dialer/essential system app flag
   isInstalled     Boolean     @default(true)
-  isBlocked       Boolean     @default(false)
-  isAlwaysAllowed Boolean     @default(false)
+  isBlocked       Boolean     @default(true)  // Default blocked for non-exempt apps
+  isAlwaysAllowed Boolean     @default(false) // Always allowed even during lock/downtime
   installedAt     DateTime    @default(now())
   uninstalledAt   DateTime?
   updatedAt       DateTime    @updatedAt
@@ -130,8 +147,8 @@ model AppLimitRule {
   downtimeEnd          String?
   geofenceEnabled      Boolean     @default(false)
   geofenceName         String?
-  geofenceLatitude     Float?      // Added: Required to calculate geofence center
-  geofenceLongitude    Float?      // Added: Required to calculate geofence center
+  geofenceLatitude     Float?      // Required to calculate geofence center
+  geofenceLongitude    Float?      // Required to calculate geofence center
   geofenceRadiusMeters Int         @default(200)
   targetPackages       String[]    @default([])
   isActive             Boolean     @default(true)
@@ -151,4 +168,19 @@ model BindingCode {
   createdAt DateTime @default(now())
 
   @@index([parentId])
+}
+
+model PermissionRequest {
+  id            String        @id @default(uuid())
+  childDeviceId String
+  childDevice   ChildDevice   @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  type          RequestType
+  packageName   String?
+  appName       String?
+  reason        String?
+  status        RequestStatus @default(PENDING)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@index([childDeviceId, status])
 }

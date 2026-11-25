@@ -9,6 +9,8 @@ import {
   Modal,
   FlatList,
   StyleSheet,
+  useWindowDimensions,
+  PixelRatio,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -44,6 +46,20 @@ export interface AppLimitRulePayload {
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AppLimits'>;
 
+// Responsive helpers adapted to screen width
+const BASE_WIDTH = 375;
+
+const rScale = (size: number, screenWidth: number, factor = 0.5): number => {
+  const scaled = (screenWidth / BASE_WIDTH) * size;
+  return size + (scaled - size) * factor;
+};
+
+const rFont = (size: number, screenWidth: number): number => {
+  return Math.round(
+    PixelRatio.roundToNearestPixel(rScale(size, screenWidth, 0.45)),
+  );
+};
+
 const WEEK_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DURATION_OPTIONS = [15, 30, 45, 60, 90, 120, 180, 240];
 const TIME_SLOTS = [
@@ -70,6 +86,13 @@ const formatMinutes = (mins: number) => {
 };
 
 const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+
+  const isSmallScreen = screenWidth < 360;
+  const isTablet = screenWidth >= 768;
+  const contentMaxWidth = isTablet ? 640 : undefined;
+  const hPad = rScale(isSmallScreen ? 12 : 16, screenWidth);
+
   const device = route.params?.device as ChildDeviceItem;
   const existingRule = route.params?.existingRule as
     | AppLimitRulePayload
@@ -227,34 +250,86 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
     navigation.goBack();
   };
 
+  const dayPillSize = rScale(isSmallScreen ? 32 : 38, screenWidth);
+  const radioSize = rScale(22, screenWidth);
+  const appIconSize = rScale(34, screenWidth);
+
   return (
     <SafeAreaView style={styles.container}>
       {/* Top Header */}
-      <View style={styles.header}>
+      <View
+        style={[
+          styles.header,
+          {
+            paddingHorizontal: hPad,
+            paddingVertical: rScale(12, screenWidth),
+            maxWidth: contentMaxWidth,
+            width: '100%',
+            alignSelf: 'center',
+          },
+        ]}
+      >
         <TouchableOpacity
           onPress={() => navigation.goBack()}
           style={styles.headerBtn}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
-          <Text style={styles.backArrow}>←</Text>
+          <Text
+            style={[styles.backArrow, { fontSize: rFont(22, screenWidth) }]}
+          >
+            ←
+          </Text>
         </TouchableOpacity>
 
-        <Text style={styles.headerTitle}>App Limits</Text>
+        <Text
+          style={[styles.headerTitle, { fontSize: rFont(18, screenWidth) }]}
+          numberOfLines={1}
+        >
+          App Limits
+        </Text>
 
-        <TouchableOpacity onPress={handleDone} style={styles.headerBtn}>
-          <Text style={styles.doneText}>Done</Text>
+        <TouchableOpacity
+          onPress={handleDone}
+          style={styles.headerBtn}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        >
+          <Text style={[styles.doneText, { fontSize: rFont(16, screenWidth) }]}>
+            Done
+          </Text>
         </TouchableOpacity>
       </View>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          {
+            paddingHorizontal: hPad,
+            paddingBottom: rScale(36, screenWidth),
+            maxWidth: contentMaxWidth,
+            width: '100%',
+            alignSelf: 'center',
+          },
+        ]}
       >
         {/* 1. Remark Card */}
-        <View style={styles.card}>
+        <View
+          style={[
+            styles.card,
+            { paddingHorizontal: rScale(isSmallScreen ? 12 : 16, screenWidth) },
+          ]}
+        >
           <View style={styles.remarkRow}>
-            <Text style={styles.remarkLabel}>Remark</Text>
+            <Text
+              style={[
+                styles.remarkLabel,
+                { fontSize: rFont(15.5, screenWidth) },
+              ]}
+            >
+              Remark
+            </Text>
             <TextInput
-              style={styles.remarkInput}
+              style={[styles.remarkInput, { fontSize: rFont(15, screenWidth) }]}
               placeholder="Optional"
               placeholderTextColor="#9CA3AF"
               value={remark}
@@ -264,8 +339,17 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         </View>
 
         {/* 2. Limit Type */}
-        <Text style={styles.sectionLabel}>Limit Type</Text>
-        <View style={styles.card}>
+        <Text
+          style={[styles.sectionLabel, { fontSize: rFont(13.5, screenWidth) }]}
+        >
+          Limit Type
+        </Text>
+        <View
+          style={[
+            styles.card,
+            { paddingHorizontal: rScale(isSmallScreen ? 12 : 16, screenWidth) },
+          ]}
+        >
           {/* Option 1: Total Time Limit */}
           <TouchableOpacity
             style={styles.radioOptionRow}
@@ -273,8 +357,23 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             onPress={() => setLimitType('TOTAL_TIME')}
           >
             <View style={styles.optionTextCol}>
-              <Text style={styles.optionTitle}>Total Time Limit</Text>
-              <Text style={styles.optionDesc}>
+              <Text
+                style={[
+                  styles.optionTitle,
+                  { fontSize: rFont(15.5, screenWidth) },
+                ]}
+              >
+                Total Time Limit
+              </Text>
+              <Text
+                style={[
+                  styles.optionDesc,
+                  {
+                    fontSize: rFont(12.5, screenWidth),
+                    lineHeight: rFont(17, screenWidth),
+                  },
+                ]}
+              >
                 Limit the total daily usage for the selected apps. Once the time
                 is up, your approval is needed for more time.
               </Text>
@@ -282,11 +381,23 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             <View
               style={[
                 styles.radioCircle,
+                {
+                  width: radioSize,
+                  height: radioSize,
+                  borderRadius: radioSize / 2,
+                },
                 limitType === 'TOTAL_TIME' && styles.radioCircleSelected,
               ]}
             >
               {limitType === 'TOTAL_TIME' && (
-                <Text style={styles.checkMark}>✓</Text>
+                <Text
+                  style={[
+                    styles.checkMark,
+                    { fontSize: rFont(12, screenWidth) },
+                  ]}
+                >
+                  ✓
+                </Text>
               )}
             </View>
           </TouchableOpacity>
@@ -300,8 +411,23 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             onPress={() => setLimitType('INDIVIDUAL_TIME')}
           >
             <View style={styles.optionTextCol}>
-              <Text style={styles.optionTitle}>Individual App Limits</Text>
-              <Text style={styles.optionDesc}>
+              <Text
+                style={[
+                  styles.optionTitle,
+                  { fontSize: rFont(15.5, screenWidth) },
+                ]}
+              >
+                Individual App Limits
+              </Text>
+              <Text
+                style={[
+                  styles.optionDesc,
+                  {
+                    fontSize: rFont(12.5, screenWidth),
+                    lineHeight: rFont(17, screenWidth),
+                  },
+                ]}
+              >
                 Set a custom time limit for each selected app. Approval is
                 required when an app's time is up.
               </Text>
@@ -309,11 +435,23 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             <View
               style={[
                 styles.radioCircle,
+                {
+                  width: radioSize,
+                  height: radioSize,
+                  borderRadius: radioSize / 2,
+                },
                 limitType === 'INDIVIDUAL_TIME' && styles.radioCircleSelected,
               ]}
             >
               {limitType === 'INDIVIDUAL_TIME' && (
-                <Text style={styles.checkMark}>✓</Text>
+                <Text
+                  style={[
+                    styles.checkMark,
+                    { fontSize: rFont(12, screenWidth) },
+                  ]}
+                >
+                  ✓
+                </Text>
               )}
             </View>
           </TouchableOpacity>
@@ -327,8 +465,23 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             onPress={() => setLimitType('DOWNTIME')}
           >
             <View style={styles.optionTextCol}>
-              <Text style={styles.optionTitle}>Downtime</Text>
-              <Text style={styles.optionDesc}>
+              <Text
+                style={[
+                  styles.optionTitle,
+                  { fontSize: rFont(15.5, screenWidth) },
+                ]}
+              >
+                Downtime
+              </Text>
+              <Text
+                style={[
+                  styles.optionDesc,
+                  {
+                    fontSize: rFont(12.5, screenWidth),
+                    lineHeight: rFont(17, screenWidth),
+                  },
+                ]}
+              >
                 Schedule a downtime, during which access to the app requires
                 your permission.
               </Text>
@@ -336,19 +489,40 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             <View
               style={[
                 styles.radioCircle,
+                {
+                  width: radioSize,
+                  height: radioSize,
+                  borderRadius: radioSize / 2,
+                },
                 limitType === 'DOWNTIME' && styles.radioCircleSelected,
               ]}
             >
               {limitType === 'DOWNTIME' && (
-                <Text style={styles.checkMark}>✓</Text>
+                <Text
+                  style={[
+                    styles.checkMark,
+                    { fontSize: rFont(12, screenWidth) },
+                  ]}
+                >
+                  ✓
+                </Text>
               )}
             </View>
           </TouchableOpacity>
         </View>
 
         {/* 3. Customize Days (Calendar Schedule) */}
-        <Text style={styles.sectionLabel}>Customize Days</Text>
-        <View style={styles.card}>
+        <Text
+          style={[styles.sectionLabel, { fontSize: rFont(13.5, screenWidth) }]}
+        >
+          Customize Days
+        </Text>
+        <View
+          style={[
+            styles.card,
+            { paddingHorizontal: rScale(isSmallScreen ? 12 : 16, screenWidth) },
+          ]}
+        >
           {(
             [
               { key: 'EVERY_DAY', label: 'Every day' },
@@ -364,15 +538,34 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 activeOpacity={0.7}
                 onPress={() => setDayPreset(item.key)}
               >
-                <Text style={styles.dayLabel}>{item.label}</Text>
+                <Text
+                  style={[
+                    styles.dayLabel,
+                    { fontSize: rFont(15.5, screenWidth) },
+                  ]}
+                >
+                  {item.label}
+                </Text>
                 <View
                   style={[
                     styles.radioCircle,
+                    {
+                      width: radioSize,
+                      height: radioSize,
+                      borderRadius: radioSize / 2,
+                    },
                     dayPreset === item.key && styles.radioCircleSelected,
                   ]}
                 >
                   {dayPreset === item.key && (
-                    <Text style={styles.checkMark}>✓</Text>
+                    <Text
+                      style={[
+                        styles.checkMark,
+                        { fontSize: rFont(12, screenWidth) },
+                      ]}
+                    >
+                      ✓
+                    </Text>
                   )}
                 </View>
               </TouchableOpacity>
@@ -387,14 +580,29 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 return (
                   <TouchableOpacity
                     key={day}
-                    style={[styles.dayPill, active && styles.dayPillActive]}
+                    style={[
+                      styles.dayPill,
+                      {
+                        width: dayPillSize,
+                        height: dayPillSize,
+                        borderRadius: dayPillSize / 2,
+                      },
+                      active && styles.dayPillActive,
+                    ]}
                     onPress={() => toggleCustomDay(day)}
                   >
                     <Text
                       style={[
                         styles.dayPillText,
+                        {
+                          fontSize: rFont(
+                            isSmallScreen ? 10.5 : 12,
+                            screenWidth,
+                          ),
+                        },
                         active && styles.dayPillTextActive,
                       ]}
+                      numberOfLines={1}
                     >
                       {day}
                     </Text>
@@ -407,18 +615,42 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
 
         {/* 4. Dynamic Time Configuration Card (Changes based on Limit Type) */}
         {limitType === 'TOTAL_TIME' && (
-          <View style={[styles.card, { marginTop: 14 }]}>
+          <View
+            style={[
+              styles.card,
+              {
+                marginTop: rScale(14, screenWidth),
+                paddingHorizontal: rScale(isSmallScreen ? 12 : 16, screenWidth),
+              },
+            ]}
+          >
             <TouchableOpacity
               style={styles.timeRow}
               activeOpacity={0.7}
               onPress={() => setDurationTargetPkg('TOTAL')}
             >
-              <Text style={styles.timeLabel}>Time</Text>
+              <Text
+                style={[
+                  styles.timeLabel,
+                  { fontSize: rFont(15.5, screenWidth) },
+                ]}
+              >
+                Time
+              </Text>
               <View style={styles.timeValueRight}>
-                <Text style={styles.timeValueText}>
+                <Text
+                  style={[
+                    styles.timeValueText,
+                    { fontSize: rFont(15, screenWidth) },
+                  ]}
+                >
                   {formatMinutes(totalMinutes)}
                 </Text>
-                <Text style={styles.chevron}>›</Text>
+                <Text
+                  style={[styles.chevron, { fontSize: rFont(19, screenWidth) }]}
+                >
+                  ›
+                </Text>
               </View>
             </TouchableOpacity>
           </View>
@@ -426,16 +658,54 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
 
         {limitType === 'DOWNTIME' && (
           <>
-            <Text style={styles.sectionLabel}>Downtime Schedule</Text>
-            <View style={styles.card}>
+            <Text
+              style={[
+                styles.sectionLabel,
+                { fontSize: rFont(13.5, screenWidth) },
+              ]}
+            >
+              Downtime Schedule
+            </Text>
+            <View
+              style={[
+                styles.card,
+                {
+                  paddingHorizontal: rScale(
+                    isSmallScreen ? 12 : 16,
+                    screenWidth,
+                  ),
+                },
+              ]}
+            >
               <TouchableOpacity
                 style={styles.timeRow}
                 onPress={() => setDowntimePickerTarget('START')}
               >
-                <Text style={styles.timeLabel}>From (Start Time)</Text>
+                <Text
+                  style={[
+                    styles.timeLabel,
+                    { fontSize: rFont(15.5, screenWidth) },
+                  ]}
+                >
+                  From (Start Time)
+                </Text>
                 <View style={styles.timeValueRight}>
-                  <Text style={styles.timeValueText}>{downtimeStart}</Text>
-                  <Text style={styles.chevron}>›</Text>
+                  <Text
+                    style={[
+                      styles.timeValueText,
+                      { fontSize: rFont(15, screenWidth) },
+                    ]}
+                  >
+                    {downtimeStart}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.chevron,
+                      { fontSize: rFont(19, screenWidth) },
+                    ]}
+                  >
+                    ›
+                  </Text>
                 </View>
               </TouchableOpacity>
 
@@ -445,10 +715,31 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 style={styles.timeRow}
                 onPress={() => setDowntimePickerTarget('END')}
               >
-                <Text style={styles.timeLabel}>To (End Time)</Text>
+                <Text
+                  style={[
+                    styles.timeLabel,
+                    { fontSize: rFont(15.5, screenWidth) },
+                  ]}
+                >
+                  To (End Time)
+                </Text>
                 <View style={styles.timeValueRight}>
-                  <Text style={styles.timeValueText}>{downtimeEnd}</Text>
-                  <Text style={styles.chevron}>›</Text>
+                  <Text
+                    style={[
+                      styles.timeValueText,
+                      { fontSize: rFont(15, screenWidth) },
+                    ]}
+                  >
+                    {downtimeEnd}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.chevron,
+                      { fontSize: rFont(19, screenWidth) },
+                    ]}
+                  >
+                    ›
+                  </Text>
                 </View>
               </TouchableOpacity>
             </View>
@@ -456,10 +747,23 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         )}
 
         {/* 5. Geofence */}
-        <Text style={styles.sectionLabel}>Geofence</Text>
-        <View style={styles.card}>
+        <Text
+          style={[styles.sectionLabel, { fontSize: rFont(13.5, screenWidth) }]}
+        >
+          Geofence
+        </Text>
+        <View
+          style={[
+            styles.card,
+            { paddingHorizontal: rScale(isSmallScreen ? 12 : 16, screenWidth) },
+          ]}
+        >
           <View style={styles.geofenceHeaderRow}>
-            <Text style={styles.timeLabel}>Geofence Area</Text>
+            <Text
+              style={[styles.timeLabel, { fontSize: rFont(15.5, screenWidth) }]}
+            >
+              Geofence Area
+            </Text>
             <Switch
               value={geofenceEnabled}
               onValueChange={setGeofenceEnabled}
@@ -472,9 +776,19 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             <View style={styles.geofenceDetails}>
               <View style={styles.divider} />
               <View style={styles.geoInputRow}>
-                <Text style={styles.geoFieldLabel}>Zone Name</Text>
+                <Text
+                  style={[
+                    styles.geoFieldLabel,
+                    { fontSize: rFont(13.5, screenWidth) },
+                  ]}
+                >
+                  Zone Name
+                </Text>
                 <TextInput
-                  style={styles.geoTextInput}
+                  style={[
+                    styles.geoTextInput,
+                    { fontSize: rFont(14, screenWidth) },
+                  ]}
                   value={geofenceName}
                   onChangeText={setGeofenceName}
                   placeholder="e.g. Home / School"
@@ -482,14 +796,35 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 />
               </View>
 
-              <View style={styles.geoRadiusRow}>
-                <Text style={styles.geoFieldLabel}>Radius</Text>
+              <View
+                style={[
+                  styles.geoRadiusRow,
+                  {
+                    flexDirection: isSmallScreen ? 'column' : 'row',
+                    alignItems: isSmallScreen ? 'flex-start' : 'center',
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.geoFieldLabel,
+                    { fontSize: rFont(13.5, screenWidth) },
+                  ]}
+                >
+                  Radius
+                </Text>
                 <View style={styles.radiusChips}>
                   {[100, 200, 500, 1000].map(r => (
                     <TouchableOpacity
                       key={r}
                       style={[
                         styles.radiusChip,
+                        {
+                          paddingHorizontal: rScale(
+                            isSmallScreen ? 8 : 10,
+                            screenWidth,
+                          ),
+                        },
                         geofenceRadiusMeters === r && styles.radiusChipActive,
                       ]}
                       onPress={() => setGeofenceRadiusMeters(r)}
@@ -497,6 +832,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                       <Text
                         style={[
                           styles.radiusChipText,
+                          { fontSize: rFont(12, screenWidth) },
                           geofenceRadiusMeters === r &&
                             styles.radiusChipTextActive,
                         ]}
@@ -510,13 +846,30 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             </View>
           )}
         </View>
-        <Text style={styles.helperCaption}>
+        <Text
+          style={[
+            styles.helperCaption,
+            {
+              fontSize: rFont(12, screenWidth),
+              lineHeight: rFont(17, screenWidth),
+            },
+          ]}
+        >
           Turn on "Geofence Area" to apply the limit in the specific area.
         </Text>
 
         {/* 6. Category and App */}
-        <Text style={styles.sectionLabel}>Category and App</Text>
-        <View style={styles.card}>
+        <Text
+          style={[styles.sectionLabel, { fontSize: rFont(13.5, screenWidth) }]}
+        >
+          Category and App
+        </Text>
+        <View
+          style={[
+            styles.card,
+            { paddingHorizontal: rScale(isSmallScreen ? 12 : 16, screenWidth) },
+          ]}
+        >
           {selectedApps.map((app, index) => (
             <View key={app.packageName}>
               {index > 0 && <View style={styles.divider} />}
@@ -525,19 +878,47 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 <TouchableOpacity
                   style={styles.redMinusBtn}
                   onPress={() => removeApp(app.packageName)}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                 >
-                  <Text style={styles.redMinusText}>−</Text>
+                  <Text
+                    style={[
+                      styles.redMinusText,
+                      { fontSize: rFont(15, screenWidth) },
+                    ]}
+                  >
+                    −
+                  </Text>
                 </TouchableOpacity>
 
                 {/* App Icon */}
-                <View style={styles.appIconBox}>
-                  <Text style={styles.appIconLetter}>
+                <View
+                  style={[
+                    styles.appIconBox,
+                    {
+                      width: appIconSize,
+                      height: appIconSize,
+                      borderRadius: rScale(9, screenWidth),
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.appIconLetter,
+                      { fontSize: rFont(15, screenWidth) },
+                    ]}
+                  >
                     {app.appName ? app.appName.charAt(0).toUpperCase() : '?'}
                   </Text>
                 </View>
 
                 {/* App Name */}
-                <Text style={styles.selectedAppName} numberOfLines={1}>
+                <Text
+                  style={[
+                    styles.selectedAppName,
+                    { fontSize: rFont(15.5, screenWidth) },
+                  ]}
+                  numberOfLines={1}
+                >
                   {app.appName}
                 </Text>
 
@@ -547,7 +928,12 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                     style={styles.individualTimeBadge}
                     onPress={() => setDurationTargetPkg(app.packageName)}
                   >
-                    <Text style={styles.individualTimeText}>
+                    <Text
+                      style={[
+                        styles.individualTimeText,
+                        { fontSize: rFont(13, screenWidth) },
+                      ]}
+                    >
                       {formatMinutes(individualLimits[app.packageName] || 60)} ›
                     </Text>
                   </TouchableOpacity>
@@ -563,7 +949,14 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             activeOpacity={0.7}
             onPress={openAddAppsModal}
           >
-            <Text style={styles.addAppsBtnText}>Add Apps</Text>
+            <Text
+              style={[
+                styles.addAppsBtnText,
+                { fontSize: rFont(16, screenWidth) },
+              ]}
+            >
+              Add Apps
+            </Text>
           </TouchableOpacity>
         </View>
       </ScrollView>
@@ -578,10 +971,29 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         onRequestClose={() => setIsAddAppsVisible(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.bottomSheet}>
-            <Text style={styles.sheetTitle}>Add Apps</Text>
+          <View
+            style={[
+              styles.bottomSheet,
+              {
+                padding: rScale(20, screenWidth),
+                maxWidth: contentMaxWidth,
+                width: '100%',
+                alignSelf: 'center',
+              },
+            ]}
+          >
+            <Text
+              style={[styles.sheetTitle, { fontSize: rFont(18, screenWidth) }]}
+            >
+              Add Apps
+            </Text>
 
-            <View style={styles.sheetListBox}>
+            <View
+              style={[
+                styles.sheetListBox,
+                { maxHeight: Math.round(screenHeight * 0.48) },
+              ]}
+            >
               <FlatList
                 data={userApps}
                 keyExtractor={item => item.packageName}
@@ -596,17 +1008,51 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                       <View
                         style={[
                           styles.radioCircle,
+                          {
+                            width: radioSize,
+                            height: radioSize,
+                            borderRadius: radioSize / 2,
+                          },
                           checked && styles.radioCircleSelected,
                         ]}
                       >
-                        {checked && <Text style={styles.checkMark}>✓</Text>}
+                        {checked && (
+                          <Text
+                            style={[
+                              styles.checkMark,
+                              { fontSize: rFont(12, screenWidth) },
+                            ]}
+                          >
+                            ✓
+                          </Text>
+                        )}
                       </View>
-                      <View style={styles.appIconBox}>
-                        <Text style={styles.appIconLetter}>
+                      <View
+                        style={[
+                          styles.appIconBox,
+                          {
+                            width: appIconSize,
+                            height: appIconSize,
+                            borderRadius: rScale(9, screenWidth),
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.appIconLetter,
+                            { fontSize: rFont(15, screenWidth) },
+                          ]}
+                        >
                           {item.appName.charAt(0).toUpperCase()}
                         </Text>
                       </View>
-                      <Text style={styles.modalAppName} numberOfLines={1}>
+                      <Text
+                        style={[
+                          styles.modalAppName,
+                          { fontSize: rFont(15, screenWidth) },
+                        ]}
+                        numberOfLines={1}
+                      >
                         {item.appName}
                       </Text>
                     </TouchableOpacity>
@@ -618,11 +1064,14 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             <TouchableOpacity
               style={[
                 styles.okBtn,
+                { paddingVertical: rScale(13, screenWidth) },
                 draftPackages.length > 0 && styles.okBtnActive,
               ]}
               onPress={confirmAddApps}
             >
-              <Text style={styles.okBtnText}>
+              <Text
+                style={[styles.okBtnText, { fontSize: rFont(16, screenWidth) }]}
+              >
                 OK{draftPackages.length > 0 ? ` (${draftPackages.length})` : ''}
               </Text>
             </TouchableOpacity>
@@ -631,7 +1080,14 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
               style={styles.cancelBtn}
               onPress={() => setIsAddAppsVisible(false)}
             >
-              <Text style={styles.cancelBtnText}>Cancel</Text>
+              <Text
+                style={[
+                  styles.cancelBtnText,
+                  { fontSize: rFont(15, screenWidth) },
+                ]}
+              >
+                Cancel
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -646,9 +1102,26 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         transparent
         onRequestClose={() => setDurationTargetPkg(null)}
       >
-        <View style={styles.centerBackdrop}>
-          <View style={styles.pickerCard}>
-            <Text style={styles.pickerTitle}>Select Daily Limit</Text>
+        <View
+          style={[
+            styles.centerBackdrop,
+            { paddingHorizontal: rScale(20, screenWidth) },
+          ]}
+        >
+          <View
+            style={[
+              styles.pickerCard,
+              {
+                padding: rScale(20, screenWidth),
+                maxWidth: isTablet ? 460 : undefined,
+              },
+            ]}
+          >
+            <Text
+              style={[styles.pickerTitle, { fontSize: rFont(17, screenWidth) }]}
+            >
+              Select Daily Limit
+            </Text>
             <View style={styles.durationGrid}>
               {DURATION_OPTIONS.map(mins => (
                 <TouchableOpacity
@@ -666,7 +1139,12 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                     setDurationTargetPkg(null);
                   }}
                 >
-                  <Text style={styles.durationChipText}>
+                  <Text
+                    style={[
+                      styles.durationChipText,
+                      { fontSize: rFont(14, screenWidth) },
+                    ]}
+                  >
                     {formatMinutes(mins)}
                   </Text>
                 </TouchableOpacity>
@@ -676,7 +1154,14 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
               style={styles.cancelBtn}
               onPress={() => setDurationTargetPkg(null)}
             >
-              <Text style={styles.cancelBtnText}>Cancel</Text>
+              <Text
+                style={[
+                  styles.cancelBtnText,
+                  { fontSize: rFont(15, screenWidth) },
+                ]}
+              >
+                Cancel
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -691,9 +1176,24 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         transparent
         onRequestClose={() => setDowntimePickerTarget(null)}
       >
-        <View style={styles.centerBackdrop}>
-          <View style={styles.pickerCard}>
-            <Text style={styles.pickerTitle}>
+        <View
+          style={[
+            styles.centerBackdrop,
+            { paddingHorizontal: rScale(20, screenWidth) },
+          ]}
+        >
+          <View
+            style={[
+              styles.pickerCard,
+              {
+                padding: rScale(20, screenWidth),
+                maxWidth: isTablet ? 460 : undefined,
+              },
+            ]}
+          >
+            <Text
+              style={[styles.pickerTitle, { fontSize: rFont(17, screenWidth) }]}
+            >
               {downtimePickerTarget === 'START'
                 ? 'Select Start Time'
                 : 'Select End Time'}
@@ -712,7 +1212,14 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                     setDowntimePickerTarget(null);
                   }}
                 >
-                  <Text style={styles.durationChipText}>{slot}</Text>
+                  <Text
+                    style={[
+                      styles.durationChipText,
+                      { fontSize: rFont(14, screenWidth) },
+                    ]}
+                  >
+                    {slot}
+                  </Text>
                 </TouchableOpacity>
               ))}
             </View>
@@ -720,7 +1227,14 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
               style={styles.cancelBtn}
               onPress={() => setDowntimePickerTarget(null)}
             >
-              <Text style={styles.cancelBtnText}>Cancel</Text>
+              <Text
+                style={[
+                  styles.cancelBtnText,
+                  { fontSize: rFont(15, screenWidth) },
+                ]}
+              >
+                Cancel
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -738,35 +1252,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
   },
   headerBtn: {
     padding: 4,
   },
   backArrow: {
-    fontSize: 22,
     color: '#111827',
     fontWeight: '600',
   },
   headerTitle: {
-    fontSize: 18,
     fontWeight: '700',
     color: '#111827',
     flex: 1,
     marginLeft: 12,
   },
   doneText: {
-    fontSize: 16,
     fontWeight: '700',
     color: '#2563EB',
   },
   scrollContent: {
-    paddingHorizontal: 16,
-    paddingBottom: 36,
+    flexGrow: 1,
   },
   sectionLabel: {
-    fontSize: 13.5,
     fontWeight: '500',
     color: '#6B7280',
     marginTop: 18,
@@ -776,7 +1283,6 @@ const styles = StyleSheet.create({
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 18,
-    paddingHorizontal: 16,
     paddingVertical: 4,
   },
   remarkRow: {
@@ -784,18 +1290,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingVertical: 10,
+    gap: 12,
   },
   remarkLabel: {
-    fontSize: 15.5,
     fontWeight: '500',
     color: '#111827',
   },
   remarkInput: {
     flex: 1,
     textAlign: 'right',
-    fontSize: 15,
     color: '#111827',
-    marginLeft: 16,
     paddingVertical: 4,
   },
   radioOptionRow: {
@@ -809,20 +1313,14 @@ const styles = StyleSheet.create({
     marginRight: 14,
   },
   optionTitle: {
-    fontSize: 15.5,
     fontWeight: '600',
     color: '#111827',
     marginBottom: 4,
   },
   optionDesc: {
-    fontSize: 12.5,
     color: '#6B7280',
-    lineHeight: 17,
   },
   radioCircle: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
     borderWidth: 1.5,
     borderColor: '#D1D5DB',
     alignItems: 'center',
@@ -834,7 +1332,6 @@ const styles = StyleSheet.create({
   },
   checkMark: {
     color: '#FFFFFF',
-    fontSize: 12,
     fontWeight: '800',
   },
   divider: {
@@ -848,7 +1345,6 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
   },
   dayLabel: {
-    fontSize: 15.5,
     fontWeight: '500',
     color: '#111827',
   },
@@ -858,11 +1354,9 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderTopWidth: 1,
     borderTopColor: '#F3F4F6',
+    gap: 4,
   },
   dayPill: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
     backgroundColor: '#F3F4F6',
     alignItems: 'center',
     justifyContent: 'center',
@@ -871,7 +1365,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#3B66F5',
   },
   dayPillText: {
-    fontSize: 12,
     fontWeight: '600',
     color: '#4B5563',
   },
@@ -883,23 +1376,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingVertical: 15,
+    gap: 8,
   },
   timeLabel: {
-    fontSize: 15.5,
     fontWeight: '500',
     color: '#111827',
+    flexShrink: 1,
   },
   timeValueRight: {
     flexDirection: 'row',
     alignItems: 'center',
   },
   timeValueText: {
-    fontSize: 15,
     color: '#6B7280',
     marginRight: 6,
   },
   chevron: {
-    fontSize: 19,
     color: '#9CA3AF',
   },
   geofenceHeaderRow: {
@@ -918,29 +1410,26 @@ const styles = StyleSheet.create({
     paddingTop: 12,
   },
   geoFieldLabel: {
-    fontSize: 13.5,
     fontWeight: '500',
     color: '#4B5563',
   },
   geoTextInput: {
     flex: 1,
     textAlign: 'right',
-    fontSize: 14,
     color: '#111827',
     marginLeft: 12,
   },
   geoRadiusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 12,
+    gap: 8,
   },
   radiusChips: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 6,
   },
   radiusChip: {
-    paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 12,
     backgroundColor: '#F3F4F6',
@@ -949,7 +1438,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#2563EB',
   },
   radiusChipText: {
-    fontSize: 12,
     fontWeight: '600',
     color: '#4B5563',
   },
@@ -957,11 +1445,9 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   helperCaption: {
-    fontSize: 12,
     color: '#6B7280',
     marginTop: 8,
     marginHorizontal: 4,
-    lineHeight: 17,
   },
   selectedAppRow: {
     flexDirection: 'row',
@@ -979,27 +1465,21 @@ const styles = StyleSheet.create({
   },
   redMinusText: {
     color: '#FFFFFF',
-    fontSize: 15,
     fontWeight: '800',
     lineHeight: 17,
   },
   appIconBox: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
     backgroundColor: '#EFF6FF',
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 12,
   },
   appIconLetter: {
-    fontSize: 15,
     fontWeight: '700',
     color: '#2563EB',
   },
   selectedAppName: {
     flex: 1,
-    fontSize: 15.5,
     fontWeight: '500',
     color: '#111827',
     marginRight: 8,
@@ -1011,7 +1491,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   individualTimeText: {
-    fontSize: 13,
     fontWeight: '600',
     color: '#2563EB',
   },
@@ -1020,11 +1499,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   addAppsBtnText: {
-    fontSize: 16,
     fontWeight: '600',
     color: '#2563EB',
   },
-  // Modals
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.45)',
@@ -1034,11 +1511,9 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
-    padding: 20,
     maxHeight: '85%',
   },
   sheetTitle: {
-    fontSize: 18,
     fontWeight: '700',
     color: '#111827',
     textAlign: 'center',
@@ -1049,7 +1524,6 @@ const styles = StyleSheet.create({
     borderColor: '#E5E7EB',
     borderRadius: 16,
     paddingHorizontal: 14,
-    maxHeight: 400,
     marginBottom: 16,
   },
   modalAppRow: {
@@ -1060,14 +1534,12 @@ const styles = StyleSheet.create({
   },
   modalAppName: {
     flex: 1,
-    fontSize: 15,
     fontWeight: '500',
     color: '#111827',
   },
   okBtn: {
     backgroundColor: '#93B4F8',
     borderRadius: 24,
-    paddingVertical: 13,
     alignItems: 'center',
     marginBottom: 10,
   },
@@ -1076,7 +1548,6 @@ const styles = StyleSheet.create({
   },
   okBtnText: {
     color: '#FFFFFF',
-    fontSize: 16,
     fontWeight: '700',
   },
   cancelBtn: {
@@ -1085,7 +1556,6 @@ const styles = StyleSheet.create({
   },
   cancelBtnText: {
     color: '#6B7280',
-    fontSize: 15,
     fontWeight: '600',
   },
   centerBackdrop: {
@@ -1093,16 +1563,13 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.45)',
     justifyContent: 'center',
     alignItems: 'center',
-    paddingHorizontal: 24,
   },
   pickerCard: {
     width: '100%',
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
-    padding: 20,
   },
   pickerTitle: {
-    fontSize: 17,
     fontWeight: '700',
     color: '#111827',
     textAlign: 'center',
@@ -1122,7 +1589,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#EFF6FF',
   },
   durationChipText: {
-    fontSize: 14,
     fontWeight: '600',
     color: '#2563EB',
   },
