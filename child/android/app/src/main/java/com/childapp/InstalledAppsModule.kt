@@ -2,6 +2,7 @@ package com.childapp
 
 import android.Manifest
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
@@ -15,9 +16,12 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import android.util.Base64
+import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -596,64 +600,53 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     fun getTodayUsageSessions(promise: Promise) {
         ioExecutor.execute {
             try {
-                if (!hasUsageStatsPermission()) {
-                    promise.resolve(Arguments.createArray())
-                    return@execute
-                }
-
-                val usm = reactContext.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-                val cal = Calendar.getInstance()
-                val endTime = cal.timeInMillis
-                cal.set(Calendar.HOUR_OF_DAY, 0)
-                cal.set(Calendar.MINUTE, 0)
-                cal.set(Calendar.SECOND, 0)
-                cal.set(Calendar.MILLISECOND, 0)
-                val startTime = cal.timeInMillis
-
-                val events = usm.queryEvents(startTime, endTime)
-                val event = UsageEvents.Event()
-                val activeStartMap = mutableMapOf<String, Long>()
+                val jsonArr = UsageSessionCollector.collectTodayUsageSessionsJson(reactContext)
                 val sessionsArray = Arguments.createArray()
-                val usageMinutesByPkg = mutableMapOf<String, Int>()
-
-                while (events.hasNextEvent()) {
-                    events.getNextEvent(event)
-                    val pkg = event.packageName ?: continue
-                    if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                        activeStartMap[pkg] = event.timeStamp
-                    } else if (
-                        event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
-                        event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
-                    ) {
-                        val started = activeStartMap.remove(pkg)
-                        if (started != null && event.timeStamp > started) {
-                            val durMs = event.timeStamp - started
-                            if (durMs >= 15_000L) {
-                                val mins = Math.max(1, Math.round(durMs / 60_000f))
-                                usageMinutesByPkg[pkg] = (usageMinutesByPkg[pkg] ?: 0) + mins
-
-                                val sMap = Arguments.createMap().apply {
-                                    putString("packageName", pkg)
-                                    putDouble("startTime", started.toDouble())
-                                    putDouble("endTime", event.timeStamp.toDouble())
-                                    putInt("durationMinutes", mins)
-                                }
-                                sessionsArray.pushMap(sMap)
-                            }
-                        }
+                for (i in 0 until jsonArr.length()) {
+                    val obj = jsonArr.optJSONObject(i) ?: continue
+                    val sMap = Arguments.createMap().apply {
+                        putString("packageName", obj.optString("packageName"))
+                        putDouble("startTime", obj.optDouble("startTime"))
+                        putDouble("endTime", obj.optDouble("endTime"))
+                        putInt("durationMinutes", obj.optInt("durationMinutes"))
                     }
+                    sessionsArray.pushMap(sMap)
                 }
-
-                val usageJson = JSONObject()
-                for ((pkg, mins) in usageMinutesByPkg) {
-                    usageJson.put(pkg, mins)
-                }
-                PolicyStore.updateTodayUsageJson(reactContext, usageJson.toString())
-
                 promise.resolve(sessionsArray)
             } catch (_: Exception) {
                 promise.resolve(Arguments.createArray())
             }
+        }
+    }
+
+    private fun isBatteryOptimizationIgnored(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val pm = reactContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(reactContext.packageName) == true
+            } else {
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun canPostNotifications(): Boolean {
+        return try {
+            val nm = reactContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val enabled = nm?.areNotificationsEnabled() ?: true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    reactContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                enabled && granted
+            } else {
+                enabled
+            }
+        } catch (_: Exception) {
+            true
         }
     }
 
@@ -665,6 +658,8 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
             val liveBound = isAccessibilityLiveAndBound()
             val deviceOwner = PolicyStore.isDeviceOwner(reactContext)
             val deviceAdmin = PolicyStore.isDeviceAdminActive(reactContext)
+            val batteryIgnored = isBatteryOptimizationIgnored()
+            val notificationsAllowed = canPostNotifications()
 
             val map = Arguments.createMap().apply {
                 putBoolean("canDrawOverlays", Settings.canDrawOverlays(reactContext))
@@ -673,6 +668,8 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 putBoolean("canUsageStats", hasUsageStatsPermission())
                 putBoolean("isDeviceOwner", deviceOwner)
                 putBoolean("isDeviceAdmin", deviceAdmin)
+                putBoolean("isBatteryOptimizationIgnored", batteryIgnored)
+                putBoolean("canPostNotifications", notificationsAllowed)
             }
             promise.resolve(map)
         } catch (e: Exception) {
@@ -714,6 +711,75 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
         try {
             val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(intent)
+        } catch (_: Exception) {
+            val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(fallback)
+        }
+    }
+
+    @ReactMethod
+    fun openBatteryOptimizationSettings() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val intent = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${reactContext.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                reactContext.startActivity(intent)
+                return
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(fallback)
+        } catch (_: Exception) {
+            val settings = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(settings)
+        }
+    }
+
+    @ReactMethod
+    fun openDeviceAdminSettings() {
+        try {
+            val adminComponent = ChildDeviceAdminReceiver.getComponentName(reactContext)
+            val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+                putExtra(
+                    DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                    "Required for enterprise parental control protection, remote lock, and uninstall blocking."
+                )
+            }
+            val activity = reactContext.currentActivity
+            if (activity != null) {
+                activity.startActivityForResult(intent, 9401)
+            } else {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                reactContext.startActivity(intent)
+            }
+        } catch (_: Exception) {
+            val fallback = Intent(Settings.ACTION_SECURITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(fallback)
+        }
+    }
+
+    @ReactMethod
+    fun openNotificationSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, reactContext.packageName)
+                }
+            } else {
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${reactContext.packageName}")
+                )
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             reactContext.startActivity(intent)
         } catch (_: Exception) {
             val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

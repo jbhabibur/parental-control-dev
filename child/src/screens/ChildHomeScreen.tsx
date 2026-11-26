@@ -1,1446 +1,1665 @@
 import React, {
-  useState,
   useEffect,
+  useState,
   useCallback,
-  useRef,
   useMemo,
+  useRef,
 } from 'react';
 import {
   View,
   Text,
   FlatList,
-  ActivityIndicator,
-  RefreshControl,
+  Image,
   NativeModules,
   StyleSheet,
-  AppState,
-  AppStateStatus,
+  ActivityIndicator,
   TouchableOpacity,
-  Modal,
+  RefreshControl,
+  StatusBar,
+  AppState,
   TextInput,
+  Modal,
   Alert,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { RootStackParamList } from '../navigation/AppNavigator';
-import { socket } from '../services/socketService';
 import apiClient from '../api/client';
+import { socket, connectChildSocket } from '../services/socketService';
+import { getDevicePayload } from '../utils/deviceInfo';
+import { getChildSession, saveChildSession } from '../utils/childSession';
+import {
+  RootStackParamList,
+  ChildDeviceData,
+} from '../navigation/AppNavigator';
 
-// ==========================================
-// 1. TYPES & NATIVE MODULES
-// ==========================================
+export type AppManagementMode =
+  | 'ALLOW_ALL'
+  | 'APPROVAL_REQUIRED'
+  | 'BLOCK_ALL';
 
-const { InstalledAppsModule, UsageTrackerModule } = NativeModules;
+export type UninstallRequestStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'EXPIRED'
+  | 'COMPLETED';
 
 export interface InstalledAppItem {
+  appName: string;
   packageName: string;
-  appName: string;
   isSystemApp: boolean;
+  isCrashSafe?: boolean;
+  isAlwaysAllowed?: boolean;
+  isBlocked: boolean;
+  isUninstallProtected?: boolean;
+  isUninstallUnlocked?: boolean;
+  uninstallUnlockUntilMs?: number;
+  uninstallRequestStatus?: UninstallRequestStatus | null;
+  iconBase64: string | null;
 }
 
-type PermissionRequestType = 'APP_ACCESS' | 'APP_INSTALL' | 'APP_UNINSTALL';
-type AppFilterTab = 'ALL' | 'BLOCKED' | 'ALWAYS_ALLOWED';
-
-interface ActiveRequestTarget {
-  type: PermissionRequestType;
-  packageName?: string;
-  appName: string;
+interface PermissionStatus {
+  canDrawOverlays: boolean;
+  canAccessibility: boolean;
+  isAccessibilityCrashed?: boolean;
+  canUsageStats?: boolean;
+  isDeviceOwner?: boolean;
+  isDeviceAdmin?: boolean;
 }
 
-interface ChildPolicyPayload {
-  type?: string;
+interface CachedPolicyData {
   isLocked?: boolean;
   allowAppInstall?: boolean;
   allowUninstall?: boolean;
+  installMode?: AppManagementMode;
+  uninstallMode?: AppManagementMode;
+  isDeviceOwner?: boolean;
+  alwaysAllowedPackages?: string[];
   blockedPackages?: string[];
   allowedPackages?: string[];
-  alwaysAllowedPackages?: string[];
   appLimitRules?: any[];
+  appLimitRulesJson?: string;
+  temporaryUnlocksJson?: string;
+  uninstallUnlocksJson?: string;
+  uninstallRequestStatusJson?: string;
 }
 
+interface InstalledAppsNativeModule {
+  getInstalledApps(includeSystemApps: boolean): Promise<InstalledAppItem[]>;
+  checkPermissions(): Promise<PermissionStatus>;
+  openOverlaySettings(): void;
+  openAccessibilitySettings(): void;
+  openUsageAccessSettings?(): void;
+  requestSystemUninstall?(packageName: string): Promise<boolean>;
+  verifyPackageInstalled?(packageName: string): Promise<boolean>;
+  isDeviceOwner?(): Promise<boolean>;
+  syncPolicyCache(policy: {
+    isLocked: boolean;
+    allowAppInstall: boolean;
+    allowUninstall: boolean;
+    installMode?: AppManagementMode;
+    uninstallMode?: AppManagementMode;
+    alwaysAllowedPackages: string[];
+    blockedPackages: string[];
+    allowedPackages: string[];
+    appLimitRulesJson: string;
+    temporaryUnlocksJson?: string;
+    uninstallUnlocksJson?: string;
+    uninstallRequestStatusJson?: string;
+    pendingRequestPackages?: string[];
+    rejectedRequestPackages?: string[];
+    serverBaseUrl?: string;
+    childDeviceId?: string;
+    hardwareId?: string;
+    sessionToken?: string;
+  }): Promise<boolean>;
+  getCachedPolicy(): Promise<CachedPolicyData | null>;
+  getTodayUsageSessions(): Promise<any[]>;
+}
+
+type FilterTab = 'ALL' | 'BLOCKED' | 'ALWAYS_ALLOWED' | 'LIMITED' | 'SAFE_CORE';
 type Props = NativeStackScreenProps<RootStackParamList, 'ChildHome'>;
 
-// Emergency, dialer, and core system packages that remain accessible
-const ESSENTIAL_DIALER_AND_EMERGENCY_PACKAGES = [
-  'com.childapp',
-  'com.android.phone',
-  'com.android.dialer',
-  'com.google.android.dialer',
-  'com.samsung.android.dialer',
-  'com.miui.incallui',
-  'com.android.incallui',
-  'com.android.server.telecom',
-  'com.android.emergency',
-  'com.google.android.apps.safetyhub',
-  'com.android.contacts',
-  'com.google.android.contacts',
-];
-
-// ==========================================
-// 2. FETCH INSTALLED APPS FROM ANDROID
-// ==========================================
-
-const fetchInstalledApps = async (): Promise<InstalledAppItem[]> => {
-  if (!InstalledAppsModule) {
-    throw new Error(
-      'InstalledAppsModule not found. Check MainApplication.kt registration.',
-    );
-  }
-
-  const rawApps: InstalledAppItem[] =
-    await InstalledAppsModule.getInstalledApps();
-
-  return [...rawApps].sort((a, b) => a.appName.localeCompare(b.appName));
+const { InstalledAppsModule } = NativeModules as {
+  InstalledAppsModule?: InstalledAppsNativeModule;
 };
 
-// ==========================================
-// 3. CHILD HOME SCREEN
-// ==========================================
-
-const ChildHomeScreen: React.FC<Props> = ({ route }) => {
-  const { child } = route.params;
+export default function ChildHomeScreen({
+  navigation,
+  route,
+}: Props): React.JSX.Element {
+  const initialChild = route.params?.child || null;
 
   const [apps, setApps] = useState<InstalledAppItem[]>([]);
-  const [activeFilter, setActiveFilter] = useState<AppFilterTab>('ALL');
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<FilterTab>('ALL');
+  const [perms, setPerms] = useState<PermissionStatus>({
+    canDrawOverlays: false,
+    canAccessibility: false,
+    canUsageStats: false,
+  });
 
-  // Live policies synced from Parent via DB + Socket
-  const [blockedPackages, setBlockedPackages] = useState<string[]>(
-    Array.isArray((child as any)?.blockedPackages)
-      ? (child as any).blockedPackages
-      : [],
-  );
-  const [alwaysAllowedPackages, setAlwaysAllowedPackages] = useState<string[]>(
-    Array.isArray((child as any)?.alwaysAllowedPackages)
-      ? (child as any).alwaysAllowedPackages
-      : Array.isArray((child as any)?.allowedPackages)
-      ? (child as any).allowedPackages
-      : [],
-  );
-  const [isDeviceLocked, setIsDeviceLocked] = useState<boolean>(
-    Boolean(child?.isLocked),
-  );
-  const [allowAppInstall, setAllowAppInstall] = useState<boolean>(
-    Boolean(child?.allowAppInstall),
-  );
-  const [allowUninstall, setAllowUninstall] = useState<boolean>(
-    Boolean(child?.allowUninstall),
+  // Bound Parent / Child Device state
+  const [boundChild, setBoundChild] = useState<ChildDeviceData | null>(
+    initialChild,
   );
   const [isSocketConnected, setIsSocketConnected] = useState<boolean>(
     socket.connected,
   );
+  const [isPairModalVisible, setIsPairModalVisible] = useState<boolean>(false);
+  const [bindingCode, setBindingCode] = useState<string>('');
+  const [isBinding, setIsBinding] = useState<boolean>(false);
 
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-
-  const [requestTarget, setRequestTarget] =
-    useState<ActiveRequestTarget | null>(null);
-  const [requestReason, setRequestReason] = useState('');
-  const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
-
-  const isFetching = useRef(false);
-  const isMounted = useRef(true);
+  // Live cached policy state
+  const [hasServerPolicy, setHasServerPolicy] = useState<boolean>(false);
+  const [isDeviceLocked, setIsDeviceLocked] = useState<boolean>(false);
+  const [alwaysAllowedPackages, setAlwaysAllowedPackages] = useState<string[]>(
+    [],
+  );
+  const [blockedPackages, setBlockedPackages] = useState<string[]>([]);
+  const [allowedPackages, setAllowedPackages] = useState<string[]>([]);
+  const [appLimitRules, setAppLimitRules] = useState<any[]>([]);
+  const [temporaryUnlocks, setTemporaryUnlocks] = useState<
+    Record<string, number>
+  >({});
+  const [installMode, setInstallMode] = useState<AppManagementMode>(
+    (initialChild?.installMode as AppManagementMode) || 'BLOCK_ALL',
+  );
+  const [uninstallMode, setUninstallMode] = useState<AppManagementMode>(
+    (initialChild?.uninstallMode as AppManagementMode) || 'BLOCK_ALL',
+  );
+  const [uninstallUnlocks, setUninstallUnlocks] = useState<
+    Record<string, number>
+  >({});
+  const [uninstallStatusByPkg, setUninstallStatusByPkg] = useState<
+    Record<string, UninstallRequestStatus>
+  >({});
+  const [uninstallConfirmTarget, setUninstallConfirmTarget] =
+    useState<InstalledAppItem | null>(null);
+  const [submittingUninstallPkg, setSubmittingUninstallPkg] = useState<
+    string | null
+  >(null);
+  const [activeUninstallingPkg, setActiveUninstallingPkg] = useState<
+    string | null
+  >(null);
+  const [nowEpochMs, setNowEpochMs] = useState<number>(Date.now());
 
   useEffect(() => {
-    if (
-      UsageTrackerModule?.setBackendConfig &&
-      apiClient.defaults.baseURL &&
-      child?.hardwareId
-    ) {
-      UsageTrackerModule.setBackendConfig(
-        apiClient.defaults.baseURL,
-        child.hardwareId,
-        child.id || '',
-      );
+    const timer = setInterval(() => {
+      setNowEpochMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const appsRef = useRef<InstalledAppItem[]>([]);
+  appsRef.current = apps;
+
+  const appLimitRulesRef = useRef<any[]>([]);
+  appLimitRulesRef.current = appLimitRules;
+
+  const boundChildRef = useRef<ChildDeviceData | null>(null);
+  boundChildRef.current = boundChild;
+
+  const refreshPermissions = useCallback(async () => {
+    if (!InstalledAppsModule) return;
+    try {
+      const status = await InstalledAppsModule.checkPermissions();
+      setPerms(status);
+    } catch (e) {
+      console.error('Permission check failed:', e);
     }
-  }, [child?.hardwareId, child?.id]);
+  }, []);
 
-  // AlwaysAllowed + emergency/dialer packages remain permitted
-  const effectiveAlwaysAllowedPackages = useMemo(() => {
-    return Array.from(
-      new Set([
-        ...ESSENTIAL_DIALER_AND_EMERGENCY_PACKAGES,
-        ...alwaysAllowedPackages,
-      ]),
-    );
-  }, [alwaysAllowedPackages]);
+  const fetchApps = useCallback(async () => {
+    if (!InstalledAppsModule) {
+      setLoading(false);
+      setRefreshing(false);
+      return [];
+    }
+    try {
+      const list = await InstalledAppsModule.getInstalledApps(true);
+      const sorted = [...list].sort((a, b) => {
+        if (a.isBlocked !== b.isBlocked) {
+          return a.isBlocked ? -1 : 1;
+        }
+        return a.appName.localeCompare(b.appName);
+      });
+      setApps(sorted);
+      return sorted;
+    } catch (e) {
+      console.error('Failed to fetch installed apps:', e);
+      return [];
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
-  // Push live Parent rules to native layer
-  useEffect(() => {
-    if (!UsageTrackerModule) return;
+  // Push incoming server policy into React state AND Native SharedPreferences cache
+  const applyAndCacheServerPolicy = useCallback(async (policy: any) => {
+    if (!policy) return;
 
-    UsageTrackerModule.updateAlwaysAllowedPackages?.(
-      effectiveAlwaysAllowedPackages,
-    );
-    UsageTrackerModule.updateBlockedPackages?.(blockedPackages);
-    UsageTrackerModule.setDeviceLocked?.(isDeviceLocked);
-    UsageTrackerModule.setAllowAppInstall?.(allowAppInstall);
-    UsageTrackerModule.setAllowUninstall?.(allowUninstall);
-  }, [
-    effectiveAlwaysAllowedPackages,
-    blockedPackages,
-    isDeviceLocked,
-    allowAppInstall,
-    allowUninstall,
-  ]);
+    const nextAlwaysAllowed: string[] = Array.isArray(
+      policy.alwaysAllowedPackages,
+    )
+      ? policy.alwaysAllowedPackages
+      : [];
 
-  const applyServerPolicies = useCallback(
-    (policy: ChildPolicyPayload) => {
-      if (!policy || !isMounted.current) return;
+    const alwaysSet = new Set(nextAlwaysAllowed);
 
-      const incomingAlwaysAllowed = Array.isArray(policy.alwaysAllowedPackages)
-        ? policy.alwaysAllowedPackages
-        : Array.isArray(policy.allowedPackages)
-        ? policy.allowedPackages
-        : null;
+    // AlwaysAllowed apps can never be in blockedPackages
+    const nextBlocked: string[] = Array.isArray(policy.blockedPackages)
+      ? policy.blockedPackages.filter((pkg: string) => !alwaysSet.has(pkg))
+      : [];
 
-      if (incomingAlwaysAllowed) {
-        setAlwaysAllowedPackages(incomingAlwaysAllowed);
+    const blockedSet = new Set(nextBlocked);
+
+    const nextAllowed: string[] = Array.isArray(policy.allowedPackages)
+      ? policy.allowedPackages.filter((pkg: string) => !blockedSet.has(pkg))
+      : [...nextAlwaysAllowed];
+
+    const nextLocked = Boolean(policy.isLocked);
+    const nextAllowInstall = Boolean(policy.allowAppInstall);
+    const nextAllowUninstall = Boolean(policy.allowUninstall);
+
+    // Limits only apply to apps neither in AlwaysAllowed nor in Blocked
+    const rawRules = Array.isArray(policy.appLimitRules)
+      ? policy.appLimitRules
+      : policy.rule
+      ? [policy.rule]
+      : appLimitRulesRef.current;
+
+    const sanitizedRules = rawRules
+      .map((r: any) => {
+        const targets = Array.isArray(r.targetPackages)
+          ? r.targetPackages.filter(
+              (pkg: string) => !alwaysSet.has(pkg) && !blockedSet.has(pkg),
+            )
+          : [];
+        return { ...r, targetPackages: targets };
+      })
+      .filter((r: any) => r.targetPackages.length > 0 && r.isActive !== false);
+
+    const rawTempUnlocks: Record<string, number> =
+      policy.temporaryUnlocks && typeof policy.temporaryUnlocks === 'object'
+        ? policy.temporaryUnlocks
+        : {};
+    const nowMs = Date.now();
+    const activeTempUnlocks: Record<string, number> = {};
+    Object.entries(rawTempUnlocks).forEach(([pkg, untilMs]) => {
+      const num = Number(untilMs);
+      if (pkg && !alwaysSet.has(pkg) && Number.isFinite(num) && num > nowMs) {
+        activeTempUnlocks[pkg] = num;
       }
+    });
 
-      if (Array.isArray(policy.blockedPackages)) {
-        const alwaysSet = new Set(
-          incomingAlwaysAllowed || alwaysAllowedPackages,
+    const nextInstallMode: AppManagementMode =
+      policy.installMode === 'ALLOW_ALL' ||
+      policy.installMode === 'BLOCK_ALL' ||
+      policy.installMode === 'APPROVAL_REQUIRED'
+        ? policy.installMode
+        : nextAllowInstall
+        ? 'ALLOW_ALL'
+        : 'BLOCK_ALL';
+
+    const nextUninstallMode: AppManagementMode =
+      policy.uninstallMode === 'ALLOW_ALL' ||
+      policy.uninstallMode === 'BLOCK_ALL' ||
+      policy.uninstallMode === 'APPROVAL_REQUIRED'
+        ? policy.uninstallMode
+        : nextAllowUninstall
+        ? 'ALLOW_ALL'
+        : 'BLOCK_ALL';
+
+    const rawUninstallUnlocks: Record<string, number> =
+      policy.uninstallUnlocks && typeof policy.uninstallUnlocks === 'object'
+        ? policy.uninstallUnlocks
+        : {};
+    const activeUninstallUnlocks: Record<string, number> = {};
+    Object.entries(rawUninstallUnlocks).forEach(([pkg, untilMs]) => {
+      const num = Number(untilMs);
+      if (pkg && Number.isFinite(num) && num > nowMs) {
+        activeUninstallUnlocks[pkg] = num;
+      }
+    });
+
+    const nextUninstallStatuses: Record<string, UninstallRequestStatus> =
+      policy.uninstallRequestStatusByPkg &&
+      typeof policy.uninstallRequestStatusByPkg === 'object'
+        ? { ...policy.uninstallRequestStatusByPkg }
+        : {};
+
+    setHasServerPolicy(true);
+    setIsDeviceLocked(nextLocked);
+    setInstallMode(nextInstallMode);
+    setUninstallMode(nextUninstallMode);
+    setAlwaysAllowedPackages(nextAlwaysAllowed);
+    setBlockedPackages(nextBlocked);
+    setAllowedPackages(nextAllowed);
+    setAppLimitRules(sanitizedRules);
+    setTemporaryUnlocks(activeTempUnlocks);
+    setUninstallUnlocks(activeUninstallUnlocks);
+    if (Object.keys(nextUninstallStatuses).length > 0) {
+      setUninstallStatusByPkg(prev => ({
+        ...prev,
+        ...nextUninstallStatuses,
+      }));
+    }
+
+    if (InstalledAppsModule?.syncPolicyCache) {
+      try {
+        const syncPayload: any = {
+          isLocked: nextLocked,
+          allowAppInstall: nextAllowInstall,
+          allowUninstall: nextAllowUninstall,
+          installMode: nextInstallMode,
+          uninstallMode: nextUninstallMode,
+          alwaysAllowedPackages: nextAlwaysAllowed,
+          blockedPackages: nextBlocked,
+          allowedPackages: nextAllowed,
+          appLimitRulesJson: JSON.stringify(sanitizedRules),
+          temporaryUnlocksJson: JSON.stringify(activeTempUnlocks),
+          uninstallUnlocksJson: JSON.stringify(activeUninstallUnlocks),
+          uninstallRequestStatusJson: JSON.stringify(nextUninstallStatuses),
+          serverBaseUrl: 'http://localhost:5000/api',
+          childDeviceId: policy.deviceId || boundChildRef.current?.id || '',
+          hardwareId:
+            policy.hardwareId || boundChildRef.current?.hardwareId || '',
+        };
+        if (Array.isArray(policy.pendingRequestPackages)) {
+          syncPayload.pendingRequestPackages = policy.pendingRequestPackages;
+        }
+        if (Array.isArray(policy.rejectedRequestPackages)) {
+          syncPayload.rejectedRequestPackages = policy.rejectedRequestPackages;
+        }
+        if (
+          policy.type === 'PERMISSION_RESPONSE' &&
+          policy.packageName &&
+          policy.status
+        ) {
+          syncPayload.decisionPackageName = policy.packageName;
+          syncPayload.decisionStatus = policy.status;
+          syncPayload.decisionApprovalType = policy.approvalType || null;
+          syncPayload.decisionDurationMinutes =
+            Number(policy.approvedDurationMinutes) || 15;
+        }
+        await InstalledAppsModule.syncPolicyCache(syncPayload);
+
+        const allowedSet = new Set(nextAllowed);
+        setApps(prev =>
+          prev.map(a => {
+            if (a.isCrashSafe) {
+              return { ...a, isBlocked: false, isAlwaysAllowed: false };
+            }
+            const isAlways = alwaysSet.has(a.packageName);
+            const isTempUnlocked =
+              Boolean(activeTempUnlocks[a.packageName]) &&
+              activeTempUnlocks[a.packageName] > Date.now();
+            const isBlk =
+              !isAlways &&
+              !isTempUnlocked &&
+              (nextLocked ||
+                blockedSet.has(a.packageName) ||
+                !allowedSet.has(a.packageName));
+            return {
+              ...a,
+              isAlwaysAllowed: isAlways,
+              isBlocked: isBlk,
+            };
+          }),
         );
-        setBlockedPackages(
-          policy.blockedPackages.filter(pkg => !alwaysSet.has(pkg)),
-        );
+      } catch (err) {
+        console.warn('Native cache sync error:', err);
+      }
+    }
+  }, []);
+
+  // Sync installed apps & usage sessions to Server so Parent Dashboard gets them in real time
+  const syncAppsToBackend = useCallback(
+    async (
+      deviceData: ChildDeviceData,
+      installedList?: InstalledAppItem[],
+    ) => {
+      const listToSync =
+        installedList && installedList.length > 0
+          ? installedList
+          : appsRef.current;
+      if (!deviceData?.hardwareId || listToSync.length === 0) return;
+
+      const cleanAppsPayload = listToSync.map(item => ({
+        packageName: item.packageName,
+        appName: item.appName,
+        isSystemApp: Boolean(item.isSystemApp || item.isCrashSafe),
+      }));
+
+      if (socket.connected) {
+        socket.emit('child:sync_apps', { installedApps: cleanAppsPayload });
+      } else {
+        try {
+          const syncRes = await apiClient.post('/child-apps/sync', {
+            hardwareId: deviceData.hardwareId,
+            installedApps: cleanAppsPayload,
+          });
+          if (syncRes.data?.policy) {
+            await applyAndCacheServerPolicy(syncRes.data.policy);
+          }
+        } catch {
+          // Will sync via socket when connected
+        }
       }
 
-      if (typeof policy.isLocked === 'boolean') {
-        setIsDeviceLocked(policy.isLocked);
-      }
-      if (typeof policy.allowAppInstall === 'boolean') {
-        setAllowAppInstall(policy.allowAppInstall);
-      }
-      if (typeof policy.allowUninstall === 'boolean') {
-        setAllowUninstall(policy.allowUninstall);
+      if (InstalledAppsModule?.getTodayUsageSessions) {
+        try {
+          const sessions = await InstalledAppsModule.getTodayUsageSessions();
+          if (Array.isArray(sessions) && sessions.length > 0) {
+            if (socket.connected) {
+              socket.emit('child:sync_usage', { sessions });
+            } else if (deviceData.id) {
+              await apiClient
+                .post(`/app-management/${deviceData.id}/usage/sync`, {
+                  hardwareId: deviceData.hardwareId,
+                  sessions,
+                })
+                .catch(() => null);
+            }
+          }
+        } catch {}
       }
     },
-    [alwaysAllowedPackages],
+    [applyAndCacheServerPolicy],
   );
 
-  const fetchRealPoliciesFromDB = useCallback(async () => {
-    const hardwareId = child?.hardwareId;
-    if (!hardwareId) return;
-
-    try {
-      const res = await apiClient.get(
-        `/app-management/child-policy/${encodeURIComponent(hardwareId)}`,
-      );
-      if (res.data?.success && res.data?.data) {
-        applyServerPolicies(res.data.data);
-      }
-    } catch (err) {
-      console.log('[CHILD REST] Policy fetch skipped:', err);
-    }
-  }, [child?.hardwareId, applyServerPolicies]);
-
+  // Load initial cached policy from Native SharedPreferences, then verify pairing & connect Socket
   useEffect(() => {
-    const hardwareId = child?.hardwareId;
-    if (!hardwareId) return;
+    let mounted = true;
 
-    fetchRealPoliciesFromDB();
+    const bootstrap = async () => {
+      await refreshPermissions();
+      const scannedApps = await fetchApps();
 
-    if (!socket.connected) {
-      socket.auth = { role: 'CHILD', hardwareId };
-      socket.connect();
-    } else {
-      socket.emit('child:request_policies');
-    }
+      if (InstalledAppsModule?.getCachedPolicy) {
+        try {
+          const cached = await InstalledAppsModule.getCachedPolicy();
+          if (cached && mounted) {
+            setHasServerPolicy(true);
+            setIsDeviceLocked(Boolean(cached.isLocked));
+            setAlwaysAllowedPackages(cached.alwaysAllowedPackages || []);
+            setBlockedPackages(cached.blockedPackages || []);
+            setAllowedPackages(cached.allowedPackages || []);
+            if (cached.installMode) setInstallMode(cached.installMode);
+            if (cached.uninstallMode) setUninstallMode(cached.uninstallMode);
+            if (cached.appLimitRulesJson) {
+              try {
+                setAppLimitRules(JSON.parse(cached.appLimitRulesJson));
+              } catch {}
+            }
+          }
+        } catch {}
+      }
 
+      try {
+        const { hardwareId } = await getDevicePayload();
+        const localSession = await getChildSession();
+        const activeChild = initialChild || localSession?.child || null;
+
+        if (activeChild && mounted) {
+          setBoundChild(activeChild);
+        }
+
+        const verifyRes = await apiClient.post('/device/verify-child', {
+          hardwareId,
+          sessionToken: localSession?.sessionToken || null,
+        });
+
+        if (
+          verifyRes.data?.isPaired &&
+          verifyRes.data?.child &&
+          mounted
+        ) {
+          const childObj: ChildDeviceData = verifyRes.data.child;
+          const token =
+            verifyRes.data.sessionToken || localSession?.sessionToken || '';
+          if (token) {
+            await saveChildSession(token, childObj);
+          }
+          setBoundChild(childObj);
+
+          // Fetch cached/latest policies from Server REST endpoint
+          try {
+            const policyRes = await apiClient.get(
+              `/app-management/child-policy/${encodeURIComponent(hardwareId)}`,
+            );
+            if (policyRes.data?.success && policyRes.data?.data) {
+              await applyAndCacheServerPolicy(policyRes.data.data);
+            }
+          } catch {}
+
+          connectChildSocket(hardwareId);
+          await syncAppsToBackend(childObj, scannedApps);
+        } else if (activeChild?.hardwareId === hardwareId && mounted) {
+          connectChildSocket(hardwareId);
+          await syncAppsToBackend(activeChild, scannedApps);
+        } else if (!verifyRes.data?.isPaired && mounted) {
+          navigation.replace('JoinFamily');
+        }
+      } catch {
+        // Offline mode: use initialChild or localSession + native SharedPreferences cache
+        const localSession = await getChildSession();
+        const offlineChild = initialChild || localSession?.child;
+        if (offlineChild && mounted) {
+          setBoundChild(offlineChild);
+          connectChildSocket(offlineChild.hardwareId);
+        }
+      }
+    };
+
+    bootstrap();
+
+    const sub = AppState.addEventListener('change', async state => {
+      if (state === 'active') {
+        await refreshPermissions();
+        if (
+          activeUninstallingPkg &&
+          InstalledAppsModule?.verifyPackageInstalled
+        ) {
+          try {
+            const stillInstalled =
+              await InstalledAppsModule.verifyPackageInstalled(
+                activeUninstallingPkg,
+              );
+            if (!stillInstalled && boundChildRef.current) {
+              setUninstallStatusByPkg(prev => ({
+                ...prev,
+                [activeUninstallingPkg]: 'COMPLETED',
+              }));
+              await apiClient
+                .post('/device/uninstall-complete', {
+                  childDeviceId: boundChildRef.current.id,
+                  hardwareId: boundChildRef.current.hardwareId,
+                  packageName: activeUninstallingPkg,
+                  verifiedRemoved: true,
+                })
+                .catch(() => null);
+              setActiveUninstallingPkg(null);
+            }
+          } catch {}
+        }
+        const latestApps = await fetchApps();
+        if (boundChildRef.current) {
+          await syncAppsToBackend(boundChildRef.current, latestApps);
+        }
+      }
+    });
+
+    return () => {
+      mounted = false;
+      sub.remove();
+    };
+  }, [
+    initialChild,
+    navigation,
+    refreshPermissions,
+    fetchApps,
+    applyAndCacheServerPolicy,
+    syncAppsToBackend,
+    activeUninstallingPkg,
+  ]);
+
+  // Real-time Socket.IO listeners for instant lock/unlock & policy cache updates
+  useEffect(() => {
     const handleConnect = () => {
-      if (!isMounted.current) return;
       setIsSocketConnected(true);
-      socket.emit('child:request_policies');
+      if (boundChild) {
+        syncAppsToBackend(boundChild, appsRef.current);
+        socket.emit('child:request_policies');
+      }
     };
 
     const handleDisconnect = () => {
-      if (!isMounted.current) return;
       setIsSocketConnected(false);
     };
 
-    const handleRulesUpdated = (payload: ChildPolicyPayload) => {
-      applyServerPolicies(payload);
+    const handleRulesUpdated = async (payload: any) => {
+      if (
+        payload?.requestType === 'APP_UNINSTALL' &&
+        payload?.packageName &&
+        payload?.status
+      ) {
+        setUninstallStatusByPkg(prev => ({
+          ...prev,
+          [payload.packageName]: payload.status,
+        }));
+      }
+      await applyAndCacheServerPolicy(payload);
+    };
+
+    const handleUninstallExpired = (payload: {
+      packageName?: string;
+      status?: UninstallRequestStatus;
+    }) => {
+      if (payload?.packageName) {
+        setUninstallStatusByPkg(prev => ({
+          ...prev,
+          [payload.packageName!]: 'EXPIRED',
+        }));
+        setUninstallUnlocks(prev => {
+          const next = { ...prev };
+          delete next[payload.packageName!];
+          return next;
+        });
+      }
+    };
+
+    const handleUninstallCompleted = async (payload: {
+      packageName?: string;
+    }) => {
+      if (payload?.packageName) {
+        setUninstallStatusByPkg(prev => ({
+          ...prev,
+          [payload.packageName!]: 'COMPLETED',
+        }));
+      }
+      await fetchApps();
     };
 
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
     socket.on('child:rules_updated', handleRulesUpdated);
     socket.on('child:permission_response', handleRulesUpdated);
+    socket.on('APP_MANAGEMENT_POLICY_UPDATED', handleRulesUpdated);
+    socket.on('APP_UNINSTALL_REQUEST_APPROVED', handleRulesUpdated);
+    socket.on('APP_UNINSTALL_REQUEST_REJECTED', handleRulesUpdated);
+    socket.on('APP_UNINSTALL_APPROVAL_EXPIRED', handleUninstallExpired);
+    socket.on('APP_UNINSTALL_COMPLETED', handleUninstallCompleted);
 
     return () => {
       socket.off('connect', handleConnect);
       socket.off('disconnect', handleDisconnect);
       socket.off('child:rules_updated', handleRulesUpdated);
       socket.off('child:permission_response', handleRulesUpdated);
+      socket.off('APP_MANAGEMENT_POLICY_UPDATED', handleRulesUpdated);
+      socket.off('APP_UNINSTALL_REQUEST_APPROVED', handleRulesUpdated);
+      socket.off('APP_UNINSTALL_REQUEST_REJECTED', handleRulesUpdated);
+      socket.off('APP_UNINSTALL_APPROVAL_EXPIRED', handleUninstallExpired);
+      socket.off('APP_UNINSTALL_COMPLETED', handleUninstallCompleted);
     };
-  }, [child?.hardwareId, fetchRealPoliciesFromDB, applyServerPolicies]);
+  }, [boundChild, applyAndCacheServerPolicy, syncAppsToBackend, fetchApps]);
 
-  const loadAndSyncApps = useCallback(
-    async (pullRefresh = false) => {
-      if (isFetching.current) return;
-      isFetching.current = true;
-
-      if (pullRefresh) {
-        setRefreshing(true);
-      } else if (apps.length === 0 && !lastUpdated) {
-        setLoading(true);
-      }
-
-      try {
-        const sortedApps = await fetchInstalledApps();
-        if (!isMounted.current) return;
-
-        setApps(sortedApps);
-        setError(null);
-        setLastUpdated(new Date());
-
-        await fetchRealPoliciesFromDB();
-
-        if (socket.connected) {
-          socket.emit('child:sync_apps', { installedApps: sortedApps });
-          socket.emit('child:request_policies');
-        }
-      } catch (err) {
-        console.error('[CHILD HOME] Installed apps error:', err);
-        if (isMounted.current) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : 'Unable to load installed apps.',
-          );
-        }
-      } finally {
-        isFetching.current = false;
-        if (isMounted.current) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-      }
-    },
-    [apps.length, lastUpdated, fetchRealPoliciesFromDB],
-  );
-
+  // Report native Device Owner status to backend whenever permissions or boundChild updates
   useEffect(() => {
-    isMounted.current = true;
-    loadAndSyncApps();
+    if (!boundChild?.hardwareId) return;
+    apiClient
+      .post('/app-management/device-owner-status', {
+        childDeviceId: boundChild.id,
+        hardwareId: boundChild.hardwareId,
+        isDeviceOwner: Boolean(perms.isDeviceOwner),
+      })
+      .catch(() => null);
+  }, [boundChild?.id, boundChild?.hardwareId, perms.isDeviceOwner]);
 
-    const appStateSubscription = AppState.addEventListener(
-      'change',
-      (nextState: AppStateStatus) => {
-        if (nextState === 'active') {
-          loadAndSyncApps();
-        }
-      },
-    );
-
-    return () => {
-      isMounted.current = false;
-      appStateSubscription.remove();
-    };
-  }, [loadAndSyncApps]);
-
-  const userVisibleApps = useMemo(
-    () => apps.filter(app => !app.isSystemApp),
-    [apps],
-  );
-
-  const isExemptApp = useCallback((packageName: string): boolean => {
-    return ESSENTIAL_DIALER_AND_EMERGENCY_PACKAGES.includes(packageName);
-  }, []);
-
-  const isAppAlwaysAllowed = useCallback(
-    (packageName: string): boolean => {
-      return (
-        isExemptApp(packageName) || alwaysAllowedPackages.includes(packageName)
+  const handleRequestUninstallSubmit = async (targetApp: InstalledAppItem) => {
+    if (!targetApp) return;
+    if (uninstallMode === 'BLOCK_ALL') {
+      Alert.alert(
+        'Uninstallation Blocked',
+        'Your Parent has set App Uninstallation to BLOCK_ALL.',
       );
-    },
-    [isExemptApp, alwaysAllowedPackages],
-  );
+      return;
+    }
 
-  // Default policy: non-exempt apps are blocked unless explicitly allowed by Parent
-  const isAppAllowed = useCallback(
-    (packageName: string): boolean => {
-      if (isAppAlwaysAllowed(packageName)) {
-        return true;
-      }
-      if (isDeviceLocked) {
-        return false;
-      }
-      if (blockedPackages.length > 0) {
-        return !blockedPackages.includes(packageName);
-      }
-      return false;
-    },
-    [isAppAlwaysAllowed, isDeviceLocked, blockedPackages],
-  );
-
-  const blockedAppsObjects = useMemo(() => {
-    return userVisibleApps.filter(app => !isAppAllowed(app.packageName));
-  }, [userVisibleApps, isAppAllowed]);
-
-  const alwaysAllowedAppsObjects = useMemo(() => {
-    return alwaysAllowedPackages.map(pkg => {
-      const found = apps.find(a => a.packageName === pkg);
-      return (
-        found || {
-          packageName: pkg,
-          appName: pkg.split('.').pop() || pkg,
-          isSystemApp: false,
-        }
-      );
-    });
-  }, [apps, alwaysAllowedPackages]);
-
-  const filteredListApps = useMemo(() => {
-    if (activeFilter === 'BLOCKED') return blockedAppsObjects;
-    if (activeFilter === 'ALWAYS_ALLOWED') return alwaysAllowedAppsObjects;
-    return userVisibleApps;
-  }, [
-    activeFilter,
-    userVisibleApps,
-    blockedAppsObjects,
-    alwaysAllowedAppsObjects,
-  ]);
-
-  const handleSendRequest = async () => {
-    if (!requestTarget) return;
-
-    setIsSubmittingRequest(true);
+    setSubmittingUninstallPkg(targetApp.packageName);
+    setUninstallConfirmTarget(null);
     try {
-      await apiClient.post('/device/permission-request', {
-        hardwareId: child?.hardwareId,
-        childDeviceId: child?.id,
-        sessionToken: child?.sessionToken || null,
-        type: requestTarget.type,
-        packageName: requestTarget.packageName || null,
-        appName: requestTarget.appName,
-        reason: requestReason.trim() || null,
+      const { hardwareId } = await getDevicePayload();
+      const localSession = await getChildSession();
+      const res = await apiClient.post('/device/permission-request', {
+        childDeviceId: boundChild?.id || localSession?.child?.id || undefined,
+        hardwareId: boundChild?.hardwareId || hardwareId,
+        sessionToken: localSession?.sessionToken || undefined,
+        type: 'APP_UNINSTALL',
+        packageName: targetApp.packageName,
+        appName: targetApp.appName,
+        reason: `Child requested permission to uninstall ${targetApp.appName}.`,
       });
 
-      const targetName = requestTarget.appName;
-      setRequestTarget(null);
-      setRequestReason('');
-      Alert.alert(
-        'Request Sent ✅',
-        `Your request for "${targetName}" has been sent to your Parent.`,
-      );
-    } catch (err) {
-      console.error('Failed to send permission request:', err);
+      if (res.data?.success) {
+        setUninstallStatusByPkg(prev => ({
+          ...prev,
+          [targetApp.packageName]: 'PENDING',
+        }));
+        Alert.alert(
+          res.data?.alreadyPending
+            ? 'Request Already Pending'
+            : 'Uninstall Request Sent ✅',
+          `Your request to uninstall "${targetApp.appName}" has been sent to your Parent. Status: PENDING.`,
+        );
+      }
+    } catch (err: any) {
       Alert.alert(
         'Request Failed',
-        'Could not send request right now. Please try again.',
+        err?.response?.data?.message ||
+          'Could not submit uninstall request. Make sure device is paired with Parent.',
       );
     } finally {
-      setIsSubmittingRequest(false);
+      setSubmittingUninstallPkg(null);
     }
   };
 
-  const handleAppItemPress = (item: InstalledAppItem, allowed: boolean) => {
-    if (allowed) return;
-    setRequestReason('');
-    setRequestTarget({
-      type: 'APP_ACCESS',
-      packageName: item.packageName,
-      appName: item.appName,
-    });
+  const handleExecuteApprovedUninstall = async (item: InstalledAppItem) => {
+    if (!InstalledAppsModule?.requestSystemUninstall) return;
+    try {
+      setActiveUninstallingPkg(item.packageName);
+      await InstalledAppsModule.requestSystemUninstall(item.packageName);
+    } catch (err: any) {
+      setActiveUninstallingPkg(null);
+      Alert.alert(
+        'Cannot Uninstall',
+        err?.message ||
+          'Parent approval is required before uninstalling this application.',
+      );
+    }
   };
 
-  const handleRequestInstallPress = () => {
-    setRequestReason('');
-    setRequestTarget({
-      type: 'APP_INSTALL',
-      appName: 'App Install (Play Store & APK)',
-    });
+  const handleBindWithCode = async () => {
+    const clean = bindingCode.replace(/[^0-9]/g, '');
+    if (clean.length !== 9) {
+      Alert.alert(
+        'Invalid Code',
+        'Please enter the 9-digit binding code from the Parent App.',
+      );
+      return;
+    }
+
+    setIsBinding(true);
+    try {
+      const { hardwareId, deviceModel, deviceName } = await getDevicePayload();
+      const res = await apiClient.post('/binding/bind', {
+        code: clean,
+        hardwareId,
+        deviceName,
+        deviceModel,
+      });
+
+      if (res.data?.success && res.data?.child) {
+        const childObj: ChildDeviceData = res.data.child;
+        const token = res.data.sessionToken || childObj.sessionToken || '';
+        if (token) {
+          await saveChildSession(token, childObj);
+        }
+        setBoundChild(childObj);
+        setIsPairModalVisible(false);
+        setBindingCode('');
+
+        connectChildSocket(hardwareId);
+        await syncAppsToBackend(childObj, appsRef.current);
+
+        const policyRes = await apiClient
+          .get(`/app-management/child-policy/${encodeURIComponent(hardwareId)}`)
+          .catch(() => null);
+        if (policyRes?.data?.data) {
+          await applyAndCacheServerPolicy(policyRes.data.data);
+        }
+        Alert.alert(
+          'Connected to Parent ✅',
+          'All installed apps have been synced to the Parent Dashboard.',
+        );
+      }
+    } catch (err: any) {
+      Alert.alert(
+        'Pairing Failed',
+        err?.response?.data?.message ||
+          'Could not pair with Parent. Check the 9-digit code and server connection.',
+      );
+    } finally {
+      setIsBinding(false);
+    }
   };
 
-  const handleRequestUninstallPress = () => {
-    setRequestReason('');
-    setRequestTarget({
-      type: 'APP_UNINSTALL',
-      appName: 'Uninstall Access',
+  // Compute effective status for each app based on the 5-level policy hierarchy
+  const limitedPackagesSet = useMemo(() => {
+    const set = new Set<string>();
+    const alwaysSet = new Set(alwaysAllowedPackages);
+    const blockedSet = new Set(blockedPackages);
+    appLimitRules.forEach(rule => {
+      if (rule.isActive === false) return;
+      (rule.targetPackages || []).forEach((pkg: string) => {
+        if (!alwaysSet.has(pkg) && !blockedSet.has(pkg)) {
+          set.add(pkg);
+        }
+      });
     });
-  };
+    return set;
+  }, [appLimitRules, alwaysAllowedPackages, blockedPackages]);
 
-  const allowedCount = userVisibleApps.filter(item =>
-    isAppAllowed(item.packageName),
-  ).length;
-
-  const renderListHeader = () => (
-    <View>
-      <View style={styles.card}>
-        <Text style={styles.cardIcon}>🛡️</Text>
-
-        <Text style={styles.cardTitle}>
-          {isDeviceLocked
-            ? 'Device Locked by Parent'
-            : 'Parental Protection Active'}
-        </Text>
-
-        <Text style={styles.cardSubtitle}>
-          {isDeviceLocked
-            ? 'Only Always-Allowed apps and Phone Dialer are accessible right now.'
-            : `${blockedAppsObjects.length} Blocked • ${alwaysAllowedAppsObjects.length} Always Allowed`}
-        </Text>
-
-        <View style={styles.infoBox}>
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Device Name</Text>
-            <Text style={styles.infoValue}>
-              {child?.deviceName || 'Child Device'}
-            </Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Model</Text>
-            <Text style={styles.infoValue}>
-              {child?.deviceModel || 'Android Device'}
-            </Text>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Sync Status</Text>
-            <Text style={styles.infoValue}>
-              {isSocketConnected ? 'Real-Time Live' : 'Offline Cached'}
-            </Text>
-          </View>
-        </View>
-      </View>
-
-      <View style={styles.rulesOverviewCard}>
-        <Text style={styles.rulesOverviewHeading}>Parent App Controls</Text>
-
-        <View style={styles.ruleSubBoxBlocked}>
-          <View style={styles.ruleSubHeader}>
-            <Text style={styles.ruleSubTitleBlocked}>
-              🚫 Blocked Apps ({blockedAppsObjects.length})
-            </Text>
-            <Text style={styles.ruleSubHint}>Tap app to ask access</Text>
-          </View>
-
-          {blockedAppsObjects.length === 0 ? (
-            <Text style={styles.ruleEmptyText}>
-              No blocked apps in this view.
-            </Text>
-          ) : (
-            <View style={styles.chipWrap}>
-              {blockedAppsObjects.map(app => (
-                <TouchableOpacity
-                  key={app.packageName}
-                  style={styles.blockedChip}
-                  activeOpacity={0.75}
-                  onPress={() => handleAppItemPress(app, false)}
-                >
-                  <Text style={styles.blockedChipText} numberOfLines={1}>
-                    🔒 {app.appName}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          )}
-        </View>
-
-        <View style={styles.ruleSubBoxAllowed}>
-          <View style={styles.ruleSubHeader}>
-            <Text style={styles.ruleSubTitleAllowed}>
-              ∞ Always Allowed Apps ({alwaysAllowedAppsObjects.length})
-            </Text>
-            <Text style={styles.ruleSubHintAllowed}>Always accessible</Text>
-          </View>
-
-          {alwaysAllowedAppsObjects.length === 0 ? (
-            <Text style={styles.ruleEmptyText}>
-              No always-allowed apps set by Parent.
-            </Text>
-          ) : (
-            <View style={styles.chipWrap}>
-              {alwaysAllowedAppsObjects.map(app => (
-                <View key={app.packageName} style={styles.allowedChip}>
-                  <Text style={styles.allowedChipText} numberOfLines={1}>
-                    ✓ {app.appName}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          )}
-        </View>
-      </View>
-
-      <View style={styles.actionButtonsRow}>
-        <TouchableOpacity
-          style={styles.actionBtn}
-          activeOpacity={0.8}
-          onPress={handleRequestInstallPress}
-        >
-          <Text style={styles.actionBtnIcon}>📥</Text>
-          <Text style={styles.actionBtnText}>Request App Install</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.actionBtn, styles.actionBtnSecondary]}
-          activeOpacity={0.8}
-          onPress={handleRequestUninstallPress}
-        >
-          <Text style={styles.actionBtnIcon}>🗑️</Text>
-          <Text style={styles.actionBtnText}>Request Uninstall Access</Text>
-        </TouchableOpacity>
-      </View>
-
-      <View style={styles.summaryCard}>
-        <View>
-          <Text style={styles.summaryLabel}>User Installed Apps</Text>
-          <Text style={styles.summaryNumber}>{userVisibleApps.length}</Text>
-          <Text style={styles.summaryBreakdown}>
-            {allowedCount} allowed •{' '}
-            {Math.max(0, userVisibleApps.length - allowedCount)} blocked
-          </Text>
-        </View>
-
-        <View style={styles.summaryIcon}>
-          <Text style={{ fontSize: 26 }}>📱</Text>
-        </View>
-      </View>
-
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Applications</Text>
-
-        <View
-          style={[
-            styles.syncBadge,
-            isSocketConnected ? styles.liveBadge : styles.localBadge,
-          ]}
-        >
-          <View
-            style={[
-              styles.syncDot,
-              isSocketConnected ? styles.liveDot : styles.localDot,
-            ]}
-          />
-          <Text
-            style={[
-              styles.syncText,
-              isSocketConnected ? styles.liveText : styles.localText,
-            ]}
-          >
-            {isSocketConnected ? 'Live Sync' : 'Reconnecting'}
-          </Text>
-        </View>
-      </View>
-
-      <Text style={styles.updateText}>
-        {lastUpdated
-          ? `Last synced: ${lastUpdated.toLocaleTimeString()}`
-          : 'Checking device apps...'}
-      </Text>
-
-      <View style={styles.filterTabsRow}>
-        <TouchableOpacity
-          style={[
-            styles.filterPill,
-            activeFilter === 'ALL' && styles.filterPillActive,
-          ]}
-          onPress={() => setActiveFilter('ALL')}
-        >
-          <Text
-            style={[
-              styles.filterPillText,
-              activeFilter === 'ALL' && styles.filterPillTextActive,
-            ]}
-          >
-            All ({userVisibleApps.length})
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[
-            styles.filterPill,
-            activeFilter === 'BLOCKED' && styles.filterPillBlockedActive,
-          ]}
-          onPress={() => setActiveFilter('BLOCKED')}
-        >
-          <Text
-            style={[
-              styles.filterPillText,
-              activeFilter === 'BLOCKED' && styles.filterPillTextBlockedActive,
-            ]}
-          >
-            Blocked ({blockedAppsObjects.length})
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[
-            styles.filterPill,
-            activeFilter === 'ALWAYS_ALLOWED' && styles.filterPillAllowedActive,
-          ]}
-          onPress={() => setActiveFilter('ALWAYS_ALLOWED')}
-        >
-          <Text
-            style={[
-              styles.filterPillText,
-              activeFilter === 'ALWAYS_ALLOWED' &&
-                styles.filterPillTextAllowedActive,
-            ]}
-          >
-            Always ({alwaysAllowedAppsObjects.length})
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      {error && (
-        <View style={styles.errorBox}>
-          <Text style={styles.errorText}>{error}</Text>
-        </View>
-      )}
-    </View>
+  const getAppEffectiveState = useCallback(
+    (
+      item: InstalledAppItem,
+    ): 'SAFE_CORE' | 'ALWAYS_ALLOWED' | 'BLOCKED' | 'LIMITED' | 'ALLOWED' => {
+      if (item.isCrashSafe) {
+        return 'SAFE_CORE';
+      }
+      if (alwaysAllowedPackages.includes(item.packageName)) {
+        return 'ALWAYS_ALLOWED';
+      }
+      if (!hasServerPolicy) {
+        return item.isBlocked ? 'BLOCKED' : 'SAFE_CORE';
+      }
+      if (
+        !isDeviceLocked &&
+        temporaryUnlocks[item.packageName] &&
+        temporaryUnlocks[item.packageName] > Date.now()
+      ) {
+        return 'ALLOWED';
+      }
+      if (isDeviceLocked || blockedPackages.includes(item.packageName)) {
+        return 'BLOCKED';
+      }
+      if (limitedPackagesSet.has(item.packageName)) {
+        return 'LIMITED';
+      }
+      if (allowedPackages.includes(item.packageName)) {
+        return 'ALLOWED';
+      }
+      return item.isBlocked ? 'BLOCKED' : 'ALLOWED';
+    },
+    [
+      alwaysAllowedPackages,
+      hasServerPolicy,
+      isDeviceLocked,
+      temporaryUnlocks,
+      blockedPackages,
+      limitedPackagesSet,
+      allowedPackages,
+    ],
   );
 
-  const renderAppItem = ({ item }: { item: InstalledAppItem }) => {
-    const allowed = isAppAllowed(item.packageName);
-    const isAlwaysAllowed = alwaysAllowedPackages.includes(item.packageName);
+  const counts = useMemo(() => {
+    let blocked = 0;
+    let always = 0;
+    let limited = 0;
+    let safe = 0;
+    apps.forEach(a => {
+      const st = getAppEffectiveState(a);
+      if (st === 'BLOCKED') blocked++;
+      else if (st === 'ALWAYS_ALLOWED') always++;
+      else if (st === 'LIMITED') limited++;
+      else if (st === 'SAFE_CORE') safe++;
+    });
+    return { blocked, always, limited, safe };
+  }, [apps, getAppEffectiveState]);
 
+  const filteredApps = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return apps.filter(item => {
+      const st = getAppEffectiveState(item);
+      if (activeTab === 'BLOCKED' && st !== 'BLOCKED') return false;
+      if (activeTab === 'ALWAYS_ALLOWED' && st !== 'ALWAYS_ALLOWED')
+        return false;
+      if (activeTab === 'LIMITED' && st !== 'LIMITED') return false;
+      if (activeTab === 'SAFE_CORE' && st !== 'SAFE_CORE') return false;
+      if (!q) return true;
+      return (
+        item.appName.toLowerCase().includes(q) ||
+        item.packageName.toLowerCase().includes(q)
+      );
+    });
+  }, [apps, activeTab, searchQuery, getAppEffectiveState]);
+
+  if (loading && !refreshing) {
     return (
-      <TouchableOpacity
-        style={[
-          styles.appCard,
-          !allowed && styles.appCardLocked,
-          allowed && isAlwaysAllowed && styles.appCardAlwaysAllowed,
-        ]}
-        activeOpacity={allowed ? 1 : 0.7}
-        onPress={() => handleAppItemPress(item, allowed)}
-      >
-        <View
-          style={[
-            styles.appAvatar,
-            !allowed && styles.appAvatarLocked,
-            allowed && isAlwaysAllowed && styles.appAvatarAlwaysAllowed,
-          ]}
-        >
-          <Text
-            style={[
-              styles.appAvatarText,
-              !allowed && styles.appAvatarTextLocked,
-            ]}
-          >
-            {item.appName ? item.appName.charAt(0).toUpperCase() : '?'}
-          </Text>
-        </View>
-
-        <View style={styles.appInfo}>
-          <Text style={styles.appName} numberOfLines={1}>
-            {item.appName}
-          </Text>
-
-          <Text style={styles.packageName} numberOfLines={1}>
-            {item.packageName}
-          </Text>
-        </View>
-
-        <View
-          style={[
-            styles.typeBadge,
-            !allowed
-              ? styles.lockedBadge
-              : isAlwaysAllowed
-              ? styles.alwaysAllowedBadge
-              : styles.allowedBadge,
-          ]}
-        >
-          <Text
-            style={[
-              styles.typeText,
-              !allowed
-                ? styles.lockedText
-                : isAlwaysAllowed
-                ? styles.alwaysAllowedText
-                : styles.allowedText,
-            ]}
-          >
-            {!allowed ? '🔒 Blocked' : isAlwaysAllowed ? '∞ Always' : 'Allowed'}
-          </Text>
-        </View>
-      </TouchableOpacity>
+      <SafeAreaView style={styles.center}>
+        <ActivityIndicator size="large" color="#2563eb" />
+        <Text style={styles.loadingLabel}>Scanning all device apps...</Text>
+      </SafeAreaView>
     );
-  };
+  }
+
+  const allReady = perms.canDrawOverlays && perms.canAccessibility;
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Child Protection</Text>
+      <StatusBar barStyle="dark-content" />
 
-        <View style={styles.statusBadge}>
-          <View style={styles.statusDot} />
-          <Text style={styles.statusText}>Active</Text>
+      <View style={styles.topBox}>
+        <View style={styles.headerRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.header}>Child Protection Home</Text>
+            <Text style={styles.subHeader}>
+              Total: {apps.length} • Blocked: {counts.blocked} • Always:{' '}
+              {counts.always} • Limits: {counts.limited}
+            </Text>
+          </View>
+
+          <TouchableOpacity
+            style={[
+              styles.pairBadge,
+              boundChild
+                ? isSocketConnected
+                  ? styles.pairBadgeLive
+                  : styles.pairBadgeCached
+                : styles.pairBadgeUnbound,
+            ]}
+            onPress={() => setIsPairModalVisible(true)}
+          >
+            <Text
+              style={[
+                styles.pairBadgeText,
+                boundChild
+                  ? isSocketConnected
+                    ? styles.readyText
+                    : styles.cachedText
+                  : styles.warnText,
+              ]}
+            >
+              {boundChild
+                ? isSocketConnected
+                  ? '● Live Parent Sync'
+                  : '● Cached Policy'
+                : '+ Pair Parent'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        <Text
+          style={[
+            styles.statusLine,
+            allReady ? styles.readyText : styles.warnText,
+          ]}
+        >
+          {allReady
+            ? isDeviceLocked
+              ? 'Device Locked by Parent — Only Always Allowed & Core apps can open.'
+              : `Install: ${installMode} • Uninstall: ${uninstallMode}`
+            : perms.isAccessibilityCrashed
+            ? '⚠️ Accessibility Service Stopped by OS — Tap "2. Re-bind Accessibility" below'
+            : 'Enable Overlay & Accessibility permissions below to activate blocking.'}
+        </Text>
+
+        <View style={styles.permRow}>
+          <TouchableOpacity
+            style={[
+              styles.permBtn,
+              perms.canDrawOverlays ? styles.permBtnOk : styles.permBtnNeed,
+            ]}
+            onPress={() => InstalledAppsModule?.openOverlaySettings()}
+          >
+            <Text
+              style={[
+                styles.permText,
+                perms.canDrawOverlays
+                  ? styles.permTextOk
+                  : styles.permTextNeed,
+              ]}
+            >
+              {perms.canDrawOverlays ? '✓ Overlay' : '1. Overlay'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.permBtn,
+              perms.canAccessibility ? styles.permBtnOk : styles.permBtnNeed,
+            ]}
+            onPress={async () => {
+              InstalledAppsModule?.openAccessibilitySettings();
+              setTimeout(() => {
+                refreshPermissions();
+              }, 800);
+            }}
+          >
+            <Text
+              style={[
+                styles.permText,
+                perms.canAccessibility
+                  ? styles.permTextOk
+                  : styles.permTextNeed,
+              ]}
+            >
+              {perms.canAccessibility
+                ? '✓ Accessibility'
+                : perms.isAccessibilityCrashed
+                ? '⚠️ Re-bind Access.'
+                : '2. Accessibility'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.permBtn,
+              perms.canUsageStats ? styles.permBtnOk : styles.permBtnOptional,
+            ]}
+            onPress={() => InstalledAppsModule?.openUsageAccessSettings?.()}
+          >
+            <Text
+              style={[
+                styles.permText,
+                perms.canUsageStats
+                  ? styles.permTextOk
+                  : styles.permTextOptional,
+              ]}
+            >
+              {perms.canUsageStats ? '✓ Usage' : '3. Usage'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        <TextInput
+          style={styles.searchInput}
+          placeholder="Search app name or package..."
+          placeholderTextColor="#9ca3af"
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+        />
+
+        <View style={styles.tabRow}>
+          {(
+            [
+              { key: 'ALL', label: `All (${apps.length})` },
+              { key: 'BLOCKED', label: `Blocked (${counts.blocked})` },
+              { key: 'ALWAYS_ALLOWED', label: `Always (${counts.always})` },
+              { key: 'LIMITED', label: `Limits (${counts.limited})` },
+              { key: 'SAFE_CORE', label: `Core (${counts.safe})` },
+            ] as { key: FilterTab; label: string }[]
+          ).map(tab => (
+            <TouchableOpacity
+              key={tab.key}
+              style={[
+                styles.tabBtn,
+                activeTab === tab.key && styles.tabBtnActive,
+              ]}
+              onPress={() => setActiveTab(tab.key)}
+            >
+              <Text
+                style={[
+                  styles.tabBtnText,
+                  activeTab === tab.key && styles.tabBtnTextActive,
+                ]}
+                numberOfLines={1}
+              >
+                {tab.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
         </View>
       </View>
 
-      {loading ? (
-        <View style={styles.loaderContainer}>
-          {renderListHeader()}
+      <FlatList
+        data={filteredApps}
+        keyExtractor={item => item.packageName}
+        initialNumToRender={20}
+        maxToRenderPerBatch={20}
+        windowSize={9}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={async () => {
+              setRefreshing(true);
+              await refreshPermissions();
+              const latest = await fetchApps();
+              if (boundChild) {
+                await syncAppsToBackend(boundChild, latest);
+                if (socket.connected) {
+                  socket.emit('child:request_policies');
+                }
+              }
+            }}
+          />
+        }
+        renderItem={({ item }) => {
+          const st = getAppEffectiveState(item);
+          const isCore = Boolean(item.isCrashSafe || item.isSystemApp);
+          const unlockUntilMs =
+            uninstallUnlocks[item.packageName] ||
+            item.uninstallUnlockUntilMs ||
+            0;
+          const isUninstallApprovedNow =
+            !isCore &&
+            (uninstallMode === 'ALLOW_ALL' ||
+              (uninstallMode === 'APPROVAL_REQUIRED' &&
+                unlockUntilMs > nowEpochMs));
+          const remainingUninstallSecs =
+            unlockUntilMs > nowEpochMs
+              ? Math.max(0, Math.floor((unlockUntilMs - nowEpochMs) / 1000))
+              : 0;
+          const remM = Math.floor(remainingUninstallSecs / 60);
+          const remS = remainingUninstallSecs % 60;
+          const countdownLabel = `${String(remM).padStart(2, '0')}:${String(
+            remS,
+          ).padStart(2, '0')}`;
 
-          <View style={styles.spinnerBox}>
-            <ActivityIndicator size="large" color="#477A5B" />
-            <Text style={styles.loadingText}>Loading installed apps...</Text>
-          </View>
-        </View>
-      ) : (
-        <FlatList
-          data={filteredListApps}
-          keyExtractor={item => item.packageName}
-          renderItem={renderAppItem}
-          ListHeaderComponent={renderListHeader}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => loadAndSyncApps(true)}
-              colors={['#477A5B']}
-              tintColor="#477A5B"
-            />
-          }
-          ListEmptyComponent={
-            <View style={styles.emptyBox}>
-              <Text style={styles.emptyIcon}>📱</Text>
-              <Text style={styles.emptyTitle}>No Apps in This Category</Text>
-              <Text style={styles.emptyText}>
-                {activeFilter === 'BLOCKED'
-                  ? 'No blocked apps found.'
-                  : activeFilter === 'ALWAYS_ALLOWED'
-                  ? 'Parent has not marked any apps as Always Allowed yet.'
-                  : 'No user-installed apps found on this device.'}
-              </Text>
+          const rawReqStatus: UninstallRequestStatus | undefined =
+            uninstallStatusByPkg[item.packageName] ||
+            (item.uninstallRequestStatus as
+              | UninstallRequestStatus
+              | undefined) ||
+            undefined;
+
+          const effectiveUninstallStatus:
+            | UninstallRequestStatus
+            | 'PROTECTED'
+            | 'ALLOWED'
+            | 'BLOCKED_ALL' = isUninstallApprovedNow
+            ? uninstallMode === 'ALLOW_ALL'
+              ? 'ALLOWED'
+              : 'APPROVED'
+            : uninstallMode === 'BLOCK_ALL'
+            ? 'BLOCKED_ALL'
+            : rawReqStatus === 'APPROVED' && unlockUntilMs <= nowEpochMs
+            ? 'EXPIRED'
+            : rawReqStatus || 'PROTECTED';
+
+          const isSubmittingThis = submittingUninstallPkg === item.packageName;
+
+          return (
+            <View style={styles.row}>
+              {item.iconBase64 ? (
+                <Image
+                  source={{ uri: `data:image/png;base64,${item.iconBase64}` }}
+                  style={styles.icon}
+                />
+              ) : (
+                <View style={[styles.icon, styles.placeholder]}>
+                  <Text style={styles.placeholderLetter}>
+                    {item.appName.charAt(0).toUpperCase()}
+                  </Text>
+                </View>
+              )}
+              <View style={styles.meta}>
+                <Text style={styles.name} numberOfLines={1}>
+                  {item.appName}
+                </Text>
+                <Text style={styles.pkg} numberOfLines={1}>
+                  {item.packageName}
+                </Text>
+                {!isCore && (
+                  <Text
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: '700',
+                      marginTop: 3,
+                      color:
+                        effectiveUninstallStatus === 'APPROVED' ||
+                        effectiveUninstallStatus === 'ALLOWED'
+                          ? '#059669'
+                          : effectiveUninstallStatus === 'PENDING'
+                          ? '#D97706'
+                          : effectiveUninstallStatus === 'REJECTED' ||
+                            effectiveUninstallStatus === 'EXPIRED' ||
+                            effectiveUninstallStatus === 'BLOCKED_ALL'
+                          ? '#DC2626'
+                          : '#475569',
+                    }}
+                  >
+                    {effectiveUninstallStatus === 'APPROVED'
+                      ? `🔓 Uninstall Approved (${countdownLabel} left)`
+                      : effectiveUninstallStatus === 'ALLOWED'
+                      ? '🔓 Uninstall Allowed'
+                      : effectiveUninstallStatus === 'PENDING'
+                      ? '⏳ Uninstall Request: PENDING'
+                      : effectiveUninstallStatus === 'REJECTED'
+                      ? '❌ Uninstall Request: REJECTED'
+                      : effectiveUninstallStatus === 'EXPIRED'
+                      ? '⌛ Uninstall Approval: EXPIRED'
+                      : effectiveUninstallStatus === 'COMPLETED'
+                      ? '✅ Uninstall: COMPLETED'
+                      : effectiveUninstallStatus === 'BLOCKED_ALL'
+                      ? '🚫 Uninstall Blocked (BLOCK_ALL)'
+                      : '🔒 Uninstall Protected'}
+                  </Text>
+                )}
+              </View>
+
+              <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                <View
+                  style={[
+                    styles.statusBadge,
+                    st === 'BLOCKED'
+                      ? styles.blockedBadge
+                      : st === 'ALWAYS_ALLOWED'
+                      ? styles.alwaysBadge
+                      : st === 'LIMITED'
+                      ? styles.limitedBadge
+                      : styles.safeBadge,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.statusBadgeText,
+                      st === 'BLOCKED'
+                        ? styles.blockedBadgeText
+                        : st === 'ALWAYS_ALLOWED'
+                        ? styles.alwaysBadgeText
+                        : st === 'LIMITED'
+                        ? styles.limitedBadgeText
+                        : styles.safeBadgeText,
+                    ]}
+                  >
+                    {st === 'BLOCKED'
+                      ? '🚫 P3 • Blocked'
+                      : st === 'ALWAYS_ALLOWED'
+                      ? '∞ P2 • Always'
+                      : st === 'LIMITED'
+                      ? '⏱ P4 • Limit'
+                      : st === 'ALLOWED'
+                      ? '✓ Free'
+                      : '🛡 P1 • Core'}
+                  </Text>
+                </View>
+
+                {!isCore && (
+                  <>
+                    {effectiveUninstallStatus === 'APPROVED' ||
+                    effectiveUninstallStatus === 'ALLOWED' ? (
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => handleExecuteApprovedUninstall(item)}
+                        style={{
+                          backgroundColor: '#059669',
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 7,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: '#FFFFFF',
+                            fontSize: 10.5,
+                            fontWeight: '800',
+                          }}
+                        >
+                          🗑 Uninstall Now
+                        </Text>
+                      </TouchableOpacity>
+                    ) : effectiveUninstallStatus === 'PENDING' ? (
+                      <View
+                        style={{
+                          backgroundColor: '#FEF3C7',
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 7,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: '#B45309',
+                            fontSize: 10.5,
+                            fontWeight: '800',
+                          }}
+                        >
+                          ⏳ Pending
+                        </Text>
+                      </View>
+                    ) : effectiveUninstallStatus === 'BLOCKED_ALL' ? (
+                      <View
+                        style={{
+                          backgroundColor: '#F3F4F6',
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 7,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: '#9CA3AF',
+                            fontSize: 10.5,
+                            fontWeight: '700',
+                          }}
+                        >
+                          🔒 Locked
+                        </Text>
+                      </View>
+                    ) : (
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        disabled={isSubmittingThis}
+                        onPress={() => setUninstallConfirmTarget(item)}
+                        style={{
+                          backgroundColor: '#EFF6FF',
+                          borderWidth: 1,
+                          borderColor: '#BFDBFE',
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 7,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: '#1D4ED8',
+                            fontSize: 10.5,
+                            fontWeight: '800',
+                          }}
+                        >
+                          {isSubmittingThis
+                            ? 'Sending...'
+                            : effectiveUninstallStatus === 'REJECTED' ||
+                              effectiveUninstallStatus === 'EXPIRED'
+                            ? '🗑 Request Again'
+                            : '🗑 Request Uninstall'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </>
+                )}
+              </View>
             </View>
-          }
-        />
-      )}
+          );
+        }}
+      />
 
+      {/* Uninstall Request Confirmation Modal */}
       <Modal
-        visible={requestTarget !== null}
+        visible={Boolean(uninstallConfirmTarget)}
         transparent
         animationType="fade"
-        onRequestClose={() => {
-          if (!isSubmittingRequest) {
-            setRequestTarget(null);
-          }
-        }}
+        onRequestClose={() => setUninstallConfirmTarget(null)}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalBackdrop}
-        >
-          <View style={styles.modalContainer}>
-            <Text style={styles.modalEmoji}>🔒</Text>
-
-            <Text style={styles.modalHeading}>
-              {requestTarget?.appName} is Locked — Ask Parent for Permission?
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Request Uninstall Approval?</Text>
+            <Text style={styles.modalSubtitle}>
+              "{uninstallConfirmTarget?.appName}" (
+              {uninstallConfirmTarget?.packageName}) is protected against
+              uninstallation. Send a request to your Parent for a temporary
+              10-minute uninstall window?
             </Text>
-
-            {requestTarget?.packageName && (
-              <Text style={styles.modalPackageName}>
-                {requestTarget.packageName}
-              </Text>
-            )}
-
-            <Text style={styles.modalLabel}>Optional Note for Parent</Text>
-
-            <TextInput
-              style={styles.modalInput}
-              placeholder="Write a short reason (e.g. For school study)..."
-              placeholderTextColor="#9CA3AF"
-              value={requestReason}
-              onChangeText={setRequestReason}
-              multiline
-              maxLength={200}
-              editable={!isSubmittingRequest}
-            />
-
-            <View style={styles.modalButtonRow}>
+            <View style={styles.modalActions}>
               <TouchableOpacity
                 style={styles.modalCancelBtn}
-                onPress={() => setRequestTarget(null)}
-                disabled={isSubmittingRequest}
+                onPress={() => setUninstallConfirmTarget(null)}
               >
                 <Text style={styles.modalCancelText}>Cancel</Text>
               </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.modalBindBtn}
+                onPress={() => {
+                  if (uninstallConfirmTarget) {
+                    handleRequestUninstallSubmit(uninstallConfirmTarget);
+                  }
+                }}
+              >
+                <Text style={styles.modalBindText}>Send Request</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Pairing Modal to link or switch Parent account via 9-digit Binding Code */}
+      <Modal
+        visible={isPairModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setIsPairModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>
+              {boundChild ? 'Parent Connection Status' : 'Pair with Parent App'}
+            </Text>
+            <Text style={styles.modalSubtitle}>
+              {boundChild
+                ? `Connected as "${boundChild.deviceName}". Enter a new 9-digit code below only if you want to re-bind.`
+                : 'Open the Parent App, tap "+ Add Child Device", and enter the 9-digit binding code below:'}
+            </Text>
+
+            <TextInput
+              style={styles.codeInput}
+              placeholder="Enter 9-digit code"
+              placeholderTextColor="#9ca3af"
+              keyboardType="number-pad"
+              maxLength={9}
+              value={bindingCode}
+              onChangeText={setBindingCode}
+            />
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => setIsPairModalVisible(false)}
+              >
+                <Text style={styles.modalCancelText}>Close</Text>
+              </TouchableOpacity>
 
               <TouchableOpacity
-                style={[
-                  styles.modalSubmitBtn,
-                  isSubmittingRequest && styles.modalSubmitBtnDisabled,
-                ]}
-                onPress={handleSendRequest}
-                disabled={isSubmittingRequest}
+                style={styles.modalBindBtn}
+                onPress={handleBindWithCode}
+                disabled={isBinding}
               >
-                {isSubmittingRequest ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
+                {isBinding ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
                 ) : (
-                  <Text style={styles.modalSubmitText}>Send Request</Text>
+                  <Text style={styles.modalBindText}>Bind & Sync Apps</Text>
                 )}
               </TouchableOpacity>
             </View>
           </View>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
     </SafeAreaView>
   );
-};
+}
 
 const styles = StyleSheet.create({
-  container: {
+  container: { flex: 1, backgroundColor: '#ffffff' },
+  center: {
     flex: 1,
-    backgroundColor: '#F8F8F1',
-    paddingHorizontal: 20,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#ffffff',
+  },
+  loadingLabel: {
+    marginTop: 12,
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#4b5563',
+  },
+  topBox: {
+    paddingHorizontal: 14,
     paddingTop: 12,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e5e7eb',
+    backgroundColor: '#f9fafb',
+  },
+  headerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+    gap: 8,
   },
   header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  headerTitle: {
-    fontSize: 22,
-    fontWeight: '700',
-    color: '#172B20',
-  },
-  statusBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#DCFCE7',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-    gap: 6,
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#16A34A',
-  },
-  statusText: {
-    color: '#15803D',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  card: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 20,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    marginBottom: 14,
-  },
-  cardIcon: {
-    fontSize: 42,
-    marginBottom: 10,
-  },
-  cardTitle: {
     fontSize: 18,
-    fontWeight: '700',
-    color: '#172B20',
-    marginBottom: 6,
-    textAlign: 'center',
-  },
-  cardSubtitle: {
-    fontSize: 13,
-    color: '#6B7280',
-    textAlign: 'center',
-    lineHeight: 19,
-    marginBottom: 18,
-  },
-  infoBox: {
-    width: '100%',
-    backgroundColor: '#F9FAFB',
-    borderRadius: 12,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-  },
-  infoRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 5,
-  },
-  infoLabel: {
-    fontSize: 13,
-    color: '#6B7280',
-  },
-  infoValue: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#111827',
-    maxWidth: '60%',
-  },
-  divider: {
-    height: 1,
-    backgroundColor: '#E5E7EB',
-    marginVertical: 5,
-  },
-  rulesOverviewCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    marginBottom: 14,
-  },
-  rulesOverviewHeading: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#172B20',
-    marginBottom: 12,
-  },
-  ruleSubBoxBlocked: {
-    backgroundColor: '#FEF2F2',
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#FECACA',
-    marginBottom: 10,
-  },
-  ruleSubBoxAllowed: {
-    backgroundColor: '#ECFDF5',
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
-  },
-  ruleSubHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  ruleSubTitleBlocked: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#B91C1C',
-  },
-  ruleSubTitleAllowed: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#047857',
-  },
-  ruleSubHint: {
-    fontSize: 11,
-    color: '#DC2626',
-    fontWeight: '500',
-  },
-  ruleSubHintAllowed: {
-    fontSize: 11,
-    color: '#059669',
-    fontWeight: '500',
-  },
-  ruleEmptyText: {
-    fontSize: 12,
-    color: '#6B7280',
-    fontStyle: 'italic',
-  },
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  blockedChip: {
-    backgroundColor: '#FEE2E2',
-    borderWidth: 1,
-    borderColor: '#FCA5A5',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-  },
-  blockedChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#991B1B',
-  },
-  allowedChip: {
-    backgroundColor: '#D1FAE5',
-    borderWidth: 1,
-    borderColor: '#6EE7B7',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-  },
-  allowedChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#065F46',
-  },
-  actionButtonsRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 14,
-  },
-  actionBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#172B20',
-    paddingVertical: 12,
-    paddingHorizontal: 10,
-    borderRadius: 12,
-    gap: 6,
-  },
-  actionBtnSecondary: {
-    backgroundColor: '#374151',
-  },
-  actionBtnIcon: {
-    fontSize: 15,
-  },
-  actionBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
-    flexShrink: 1,
-  },
-  summaryCard: {
-    backgroundColor: '#E8F1E8',
-    borderRadius: 14,
-    padding: 18,
-    marginBottom: 20,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  summaryLabel: {
-    fontSize: 13,
-    color: '#477A5B',
-    fontWeight: '600',
-  },
-  summaryNumber: {
-    fontSize: 32,
     fontWeight: '800',
-    color: '#244B32',
-    marginTop: 4,
+    color: '#111827',
   },
-  summaryBreakdown: {
-    fontSize: 12,
-    color: '#477A5B',
+  subHeader: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#4b5563',
     marginTop: 2,
-    fontWeight: '500',
   },
-  summaryIcon: {
-    width: 50,
-    height: 50,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 5,
-  },
-  sectionTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#1F2937',
-  },
-  syncBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  pairBadge: {
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 20,
-    gap: 5,
+    borderRadius: 999,
   },
-  liveBadge: {
-    backgroundColor: '#DCFCE7',
-  },
-  localBadge: {
-    backgroundColor: '#FEF3C7',
-  },
-  syncDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
-  liveDot: {
-    backgroundColor: '#16A34A',
-  },
-  localDot: {
-    backgroundColor: '#D97706',
-  },
-  syncText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  liveText: {
-    color: '#15803D',
-  },
-  localText: {
-    color: '#B45309',
-  },
-  updateText: {
-    fontSize: 11,
-    color: '#6B7280',
+  pairBadgeLive: { backgroundColor: '#dcfce7' },
+  pairBadgeCached: { backgroundColor: '#fef3c7' },
+  pairBadgeUnbound: { backgroundColor: '#fee2e2' },
+  pairBadgeText: { fontSize: 11, fontWeight: '800' },
+  statusLine: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 4,
     marginBottom: 10,
   },
-  filterTabsRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 12,
-  },
-  filterPill: {
+  readyText: { color: '#15803d' },
+  cachedText: { color: '#b45309' },
+  warnText: { color: '#b91c1c' },
+  permRow: { flexDirection: 'row', gap: 6, marginBottom: 10 },
+  permBtn: {
     flex: 1,
     paddingVertical: 8,
     borderRadius: 10,
-    backgroundColor: '#E5E7EB',
-    alignItems: 'center',
-  },
-  filterPillActive: {
-    backgroundColor: '#172B20',
-  },
-  filterPillBlockedActive: {
-    backgroundColor: '#DC2626',
-  },
-  filterPillAllowedActive: {
-    backgroundColor: '#059669',
-  },
-  filterPillText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#4B5563',
-  },
-  filterPillTextActive: {
-    color: '#FFFFFF',
-  },
-  filterPillTextBlockedActive: {
-    color: '#FFFFFF',
-  },
-  filterPillTextAllowedActive: {
-    color: '#FFFFFF',
-  },
-  loaderContainer: {
-    flex: 1,
-  },
-  spinnerBox: {
-    alignItems: 'center',
-    marginTop: 30,
-  },
-  loadingText: {
-    marginTop: 10,
-    fontSize: 13,
-    color: '#6B7280',
-  },
-  listContent: {
-    paddingBottom: 30,
-  },
-  emptyBox: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 24,
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: '#E5E7EB',
   },
-  emptyIcon: {
-    fontSize: 35,
-    marginBottom: 10,
+  permBtnOk: {
+    backgroundColor: '#dcfce7',
+    borderColor: '#86efac',
   },
-  emptyTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#172B20',
+  permBtnNeed: {
+    backgroundColor: '#2563eb',
+    borderColor: '#1d4ed8',
   },
-  emptyText: {
-    fontSize: 12,
-    color: '#6B7280',
-    textAlign: 'center',
-    marginTop: 6,
-    lineHeight: 18,
+  permBtnOptional: {
+    backgroundColor: '#f3f4f6',
+    borderColor: '#d1d5db',
   },
-  errorBox: {
-    backgroundColor: '#FEF2F2',
-    padding: 12,
+  permText: { fontSize: 11.5, fontWeight: '700' },
+  permTextOk: { color: '#166534' },
+  permTextNeed: { color: '#ffffff' },
+  permTextOptional: { color: '#374151' },
+  searchInput: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#d1d5db',
     borderRadius: 10,
-    marginBottom: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 13.5,
+    color: '#111827',
+    marginBottom: 8,
   },
-  errorText: {
-    color: '#B91C1C',
-    fontSize: 12,
+  tabRow: {
+    flexDirection: 'row',
+    gap: 5,
   },
-  appCard: {
+  tabBtn: {
+    flex: 1,
+    paddingVertical: 7,
+    paddingHorizontal: 4,
+    borderRadius: 8,
+    backgroundColor: '#e5e7eb',
+    alignItems: 'center',
+  },
+  tabBtnActive: {
+    backgroundColor: '#111827',
+  },
+  tabBtnText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#374151',
+  },
+  tabBtnTextActive: {
+    color: '#ffffff',
+  },
+  row: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    padding: 14,
-    borderRadius: 12,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f3f4f6',
   },
-  appCardLocked: {
-    borderColor: '#FECACA',
-    backgroundColor: '#FFFDFD',
-  },
-  appCardAlwaysAllowed: {
-    borderColor: '#A7F3D0',
-    backgroundColor: '#F9FEFB',
-  },
-  appAvatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
-    backgroundColor: '#E8F1E8',
-    alignItems: 'center',
+  icon: { width: 42, height: 42, borderRadius: 10, marginRight: 12 },
+  placeholder: {
+    backgroundColor: '#e5e7eb',
     justifyContent: 'center',
-    marginRight: 12,
+    alignItems: 'center',
   },
-  appAvatarLocked: {
-    backgroundColor: '#FEE2E2',
-  },
-  appAvatarAlwaysAllowed: {
-    backgroundColor: '#D1FAE5',
-  },
-  appAvatarText: {
+  placeholderLetter: {
     fontSize: 16,
     fontWeight: '700',
-    color: '#477A5B',
+    color: '#4b5563',
   },
-  appAvatarTextLocked: {
-    color: '#B91C1C',
-  },
-  appInfo: {
-    flex: 1,
-    marginRight: 8,
-  },
-  appName: {
-    fontSize: 14.5,
-    fontWeight: '600',
-    color: '#111827',
-  },
-  packageName: {
-    fontSize: 11,
-    color: '#6B7280',
-    marginTop: 3,
-  },
-  typeBadge: {
-    paddingHorizontal: 9,
+  meta: { flex: 1, paddingRight: 8 },
+  name: { fontSize: 15, fontWeight: '600', color: '#111827' },
+  pkg: { fontSize: 12, color: '#6b7280', marginTop: 2 },
+  statusBadge: {
+    paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 8,
   },
-  allowedBadge: {
-    backgroundColor: '#DCFCE7',
-  },
-  alwaysAllowedBadge: {
-    backgroundColor: '#D1FAE5',
-  },
-  lockedBadge: {
-    backgroundColor: '#FEE2E2',
-  },
-  typeText: {
+  blockedBadge: { backgroundColor: '#fee2e2' },
+  alwaysBadge: { backgroundColor: '#d1fae5' },
+  limitedBadge: { backgroundColor: '#fef3c7' },
+  safeBadge: { backgroundColor: '#e0f2fe' },
+  statusBadgeText: {
     fontSize: 11,
     fontWeight: '700',
   },
-  allowedText: {
-    color: '#15803D',
-  },
-  alwaysAllowedText: {
-    color: '#065F46',
-  },
-  lockedText: {
-    color: '#B91C1C',
-  },
+  blockedBadgeText: { color: '#b91c1c' },
+  alwaysBadgeText: { color: '#047857' },
+  limitedBadgeText: { color: '#b45309' },
+  safeBadgeText: { color: '#0369a1' },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(17, 24, 39, 0.55)',
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
     justifyContent: 'center',
     alignItems: 'center',
-    paddingHorizontal: 20,
+    padding: 20,
   },
-  modalContainer: {
+  modalCard: {
     width: '100%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 22,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
+    backgroundColor: '#ffffff',
+    borderRadius: 20,
+    padding: 20,
   },
-  modalEmoji: {
-    fontSize: 36,
-    textAlign: 'center',
-    marginBottom: 10,
-  },
-  modalHeading: {
-    fontSize: 17,
-    fontWeight: '700',
-    color: '#172B20',
-    textAlign: 'center',
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#111827',
     marginBottom: 6,
   },
-  modalPackageName: {
-    fontSize: 11,
-    color: '#6B7280',
-    textAlign: 'center',
+  modalSubtitle: {
+    fontSize: 13,
+    color: '#4b5563',
+    lineHeight: 19,
     marginBottom: 14,
   },
-  modalLabel: {
-    fontSize: 13,
-    color: '#374151',
-    marginBottom: 8,
-    fontWeight: '500',
-  },
-  modalInput: {
-    backgroundColor: '#F9FAFB',
+  codeInput: {
     borderWidth: 1,
-    borderColor: '#D1D5DB',
+    borderColor: '#d1d5db',
     borderRadius: 12,
-    padding: 12,
-    fontSize: 13,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 18,
+    fontWeight: '700',
     color: '#111827',
-    minHeight: 76,
-    textAlignVertical: 'top',
-    marginBottom: 18,
+    letterSpacing: 3,
+    textAlign: 'center',
+    marginBottom: 16,
   },
-  modalButtonRow: {
+  modalActions: {
     flexDirection: 'row',
     gap: 10,
   },
   modalCancelBtn: {
     flex: 1,
-    backgroundColor: '#F3F4F6',
     paddingVertical: 12,
     borderRadius: 12,
+    backgroundColor: '#f3f4f6',
     alignItems: 'center',
   },
   modalCancelText: {
-    color: '#374151',
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  modalSubmitBtn: {
-    flex: 1.4,
-    backgroundColor: '#477A5B',
-    paddingVertical: 12,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modalSubmitBtnDisabled: {
-    opacity: 0.7,
-  },
-  modalSubmitText: {
-    color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '700',
+    color: '#374151',
+  },
+  modalBindBtn: {
+    flex: 1.5,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: '#2563eb',
+    alignItems: 'center',
+  },
+  modalBindText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#ffffff',
   },
 });
-
-export default ChildHomeScreen;

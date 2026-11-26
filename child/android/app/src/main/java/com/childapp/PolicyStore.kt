@@ -189,9 +189,13 @@ object PolicyStore {
 
             val admin = ChildDeviceAdminReceiver.getComponentName(appCtx)
 
-            // Always protect Parental Control Child app itself
+            // Always protect Parental Control Child app itself from uninstall, Clear Storage, and Force Stop
             try {
                 dpm.setUninstallBlocked(admin, appCtx.packageName, true)
+                dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_APPS_CONTROL)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    dpm.setUserControlDisabledPackages(admin, listOf(appCtx.packageName))
+                }
             } catch (_: Exception) {
             }
 

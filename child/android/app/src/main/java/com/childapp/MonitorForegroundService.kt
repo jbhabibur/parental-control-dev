@@ -10,11 +10,21 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 
 /**
- * Lightweight persistent foreground service that keeps the com.childapp process at
- * foreground priority so Xiaomi MIUI / HyperOS ProcessSceneCleaner (SwipeUpClean)
- * does not kill the process or unbind AppBlockerAccessibilityService.
+ * Persistent foreground service that:
+ * 1. Keeps the ongoing "Child Device Protected — This device is monitored by parent" notification visible.
+ * 2. Prevents Xiaomi MIUI / HyperOS / Android from killing background monitoring.
+ * 3. Headlessly syncs policy, today's UsageStats sessions, and installed apps to Parent backend
+ *    even when the Child UI / app drawer is completely closed.
  */
 class MonitorForegroundService : Service() {
 
@@ -35,15 +45,119 @@ class MonitorForegroundService : Service() {
         }
     }
 
+    private var syncScheduler: ScheduledExecutorService? = null
+    private var syncTickCount: Int = 0
+
     override fun onCreate() {
         super.onCreate()
         PolicyStore.ensureInitialized(this)
         promoteToForeground()
+        startHeadlessBackgroundSync()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         promoteToForeground()
+        startHeadlessBackgroundSync()
         return START_STICKY
+    }
+
+    private fun startHeadlessBackgroundSync() {
+        if (syncScheduler != null && !syncScheduler!!.isShutdown) return
+        val scheduler = Executors.newSingleThreadScheduledExecutor()
+        syncScheduler = scheduler
+        scheduler.scheduleAtFixedRate({
+            try {
+                runBackgroundSyncCycle()
+            } catch (_: Exception) {
+            }
+        }, 5L, 45L, TimeUnit.SECONDS)
+    }
+
+    private fun runBackgroundSyncCycle() {
+        PolicyStore.ensureInitialized(this)
+        val baseUrl = PolicyStore.serverBaseUrl.ifBlank { "http://localhost:5000/api" }
+        val rawAndroidId = try {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
+        if (hwId.isBlank()) return
+
+        // 1. Fetch latest policy & discover childDeviceId if not cached yet
+        var deviceId = PolicyStore.childDeviceId
+        try {
+            val policyConn = (URL("$baseUrl/app-management/child-policy/$hwId").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("Accept", "application/json")
+            }
+            if (policyConn.responseCode in 200..299) {
+                val body = policyConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val dataObj = JSONObject(body).optJSONObject("data")
+                if (dataObj != null) {
+                    PolicyStore.applyServerPolicyJson(this, dataObj)
+                    val resolvedId = dataObj.optString("deviceId", "")
+                    if (resolvedId.isNotBlank()) {
+                        deviceId = resolvedId
+                    }
+                }
+            }
+            policyConn.disconnect()
+        } catch (_: Exception) {
+        }
+
+        // 2. Sync today's UsageStats sessions to Parent backend
+        if (deviceId.isNotBlank() && UsageSessionCollector.hasUsageStatsPermission(this)) {
+            try {
+                val sessions = UsageSessionCollector.collectTodayUsageSessionsJson(this)
+                if (sessions.length() > 0) {
+                    val payload = JSONObject().apply {
+                        put("hardwareId", hwId)
+                        put("sessions", sessions)
+                    }
+                    postJson("$baseUrl/app-management/$deviceId/usage/sync", payload)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 3. Periodically sync installed apps (every 3rd cycle ~2.25 mins, and on first cycle)
+        if (syncTickCount % 3 == 0) {
+            try {
+                val installedApps = UsageSessionCollector.collectInstalledAppsPayload(this)
+                if (installedApps.length() > 0) {
+                    val payload = JSONObject().apply {
+                        put("hardwareId", hwId)
+                        put("installedApps", installedApps)
+                    }
+                    postJson("$baseUrl/child-apps/sync", payload)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        syncTickCount++
+    }
+
+    private fun postJson(endpointUrl: String, payload: JSONObject) {
+        val conn = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 5000
+            readTimeout = 5000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
+            conn.responseCode
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun promoteToForeground() {
@@ -105,6 +219,15 @@ class MonitorForegroundService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         startIfNeeded(applicationContext)
+    }
+
+    override fun onDestroy() {
+        try {
+            syncScheduler?.shutdownNow()
+        } catch (_: Exception) {
+        }
+        syncScheduler = null
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

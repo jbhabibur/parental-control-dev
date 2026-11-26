@@ -77,7 +77,6 @@ model Parent {
   updatedAt    DateTime      @updatedAt
 
   devices      ChildDevice[]
-  bindingCodes BindingCode[]
 }
 
 model ChildDevice {
@@ -174,18 +173,6 @@ model AppLimitRule {
   updatedAt            DateTime    @updatedAt
 
   @@index([childDeviceId, isActive])
-}
-
-model BindingCode {
-  id        String   @id @default(uuid())
-  code      String   @unique // 9-digit binding code
-  parentId  String
-  parent    Parent   @relation(fields: [parentId], references: [id], onDelete: Cascade)
-  expiresAt DateTime
-  isUsed    Boolean  @default(false)
-  createdAt DateTime @default(now())
-
-  @@index([parentId])
 }
 
 model PermissionRequest {

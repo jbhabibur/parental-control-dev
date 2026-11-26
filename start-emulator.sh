@@ -9,7 +9,7 @@ CHILD_DIR="$PROJECT_ROOT/child"
 SERVER_DIR="$PROJECT_ROOT/server"
 
 # Device assignment
-PARENT_DEVICE="9a8a11cb"       # Physical Android
+PARENT_DEVICE="9a8a11cb"       # Physical Android Phone
 CHILD_DEVICE="emulator-5554"   # Android Emulator
 
 PARENT_PORT=8082
@@ -35,20 +35,20 @@ echo "$CONNECTED_DEVICES"
 
 echo "2. Setting up ADB reverse port forwarding..."
 
-# Parent - Physical Android
+# Parent - Emulator
 if echo "$CONNECTED_DEVICES" | grep -qx "$PARENT_DEVICE"; then
   adb -s "$PARENT_DEVICE" reverse tcp:$PARENT_PORT tcp:$PARENT_PORT
   adb -s "$PARENT_DEVICE" reverse tcp:$BACKEND_PORT tcp:$BACKEND_PORT
 else
-  echo "WARNING: Parent Android ($PARENT_DEVICE) not connected."
+  echo "WARNING: Parent Emulator ($PARENT_DEVICE) not connected."
 fi
 
-# Child - Emulator
+# Child - Physical Android
 if echo "$CONNECTED_DEVICES" | grep -qx "$CHILD_DEVICE"; then
   adb -s "$CHILD_DEVICE" reverse tcp:$CHILD_PORT tcp:$CHILD_PORT
   adb -s "$CHILD_DEVICE" reverse tcp:$BACKEND_PORT tcp:$BACKEND_PORT
 else
-  echo "WARNING: Child Emulator ($CHILD_DEVICE) not running."
+  echo "WARNING: Child Android Phone ($CHILD_DEVICE) not connected."
 fi
 
 echo "3. Starting Backend Server..."
@@ -70,7 +70,7 @@ sleep 8
 
 # Install Parent on Physical Android
 if echo "$CONNECTED_DEVICES" | grep -qx "$PARENT_DEVICE"; then
-  echo "6. Building & installing Parent App on Physical Android..."
+  echo "6. Building & installing Parent App on Physical Android ($PARENT_DEVICE)..."
   cd "$PARENT_DIR"
   npx react-native run-android --device="$PARENT_DEVICE" --port=$PARENT_PORT
 else
@@ -79,9 +79,11 @@ fi
 
 # Install Child on Emulator
 if echo "$CONNECTED_DEVICES" | grep -qx "$CHILD_DEVICE"; then
-  echo "7. Building & installing Child App on Android Emulator..."
+  echo "7. Building & installing Child App on Android Emulator ($CHILD_DEVICE)..."
   cd "$CHILD_DIR"
   npx react-native run-android --device="$CHILD_DEVICE" --port=$CHILD_PORT
+  echo "7b. Ensuring Child App is provisioned as Device Owner on Emulator..."
+  adb -s "$CHILD_DEVICE" shell dpm set-device-owner com.childapp/.ChildDeviceAdminReceiver 2>/dev/null || true
 else
   echo "7. Cannot install Child: Emulator not connected!"
 fi
@@ -89,7 +91,7 @@ fi
 echo "=========================================================="
 echo "All services and apps are running!"
 echo "Parent App : Physical Android ($PARENT_DEVICE)"
-echo "Child App  : Emulator ($CHILD_DEVICE)"
+echo "Child App  : Android Emulator ($CHILD_DEVICE)"
 echo "Backend    : Port $BACKEND_PORT"
 echo "Parent Metro: Port $PARENT_PORT"
 echo "Child Metro : Port $CHILD_PORT"

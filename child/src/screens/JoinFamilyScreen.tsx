@@ -11,6 +11,8 @@ import {
   ScrollView,
   StyleSheet,
   TextInputKeyPressEvent,
+  Modal,
+  NativeModules,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -21,6 +23,8 @@ import {
   RootStackParamList,
   ChildDeviceData,
 } from '../navigation/AppNavigator';
+
+const { InstalledAppsModule } = NativeModules;
 
 // ==========================================
 // 1. TYPES (Screen-Specific)
@@ -37,6 +41,10 @@ interface BindChildResponse {
   message: string;
   sessionToken?: string;
   child?: ChildDeviceData;
+  parent?: {
+    id: string;
+    name?: string;
+  };
 }
 
 type Props = NativeStackScreenProps<RootStackParamList, 'JoinFamily'>;
@@ -70,6 +78,10 @@ const bindChildDeviceService = async (
 const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
   const [digits, setDigits] = useState<string[]>(Array(9).fill(''));
   const [loading, setLoading] = useState<boolean>(false);
+  const [pairedInfo, setPairedInfo] = useState<{
+    child: ChildDeviceData;
+    parentName: string;
+  } | null>(null);
   const inputRefs = useRef<Array<TextInputInstance | null>>([]);
 
   const handleChangeText = (text: string, index: number): void => {
@@ -129,7 +141,31 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
           await saveChildSession(tokenToSave, data.child);
         }
 
-        navigation.replace('ChildPermissions', { child: data.child });
+        // Persist device IDs into native PolicyStore immediately so headless background sync starts right away
+        if (InstalledAppsModule?.syncPolicyCache) {
+          try {
+            await InstalledAppsModule.syncPolicyCache({
+              isLocked: Boolean(data.child.isLocked),
+              allowAppInstall: Boolean(data.child.allowAppInstall),
+              allowUninstall: Boolean(data.child.allowUninstall),
+              installMode: data.child.installMode || 'BLOCK_ALL',
+              uninstallMode: data.child.uninstallMode || 'BLOCK_ALL',
+              alwaysAllowedPackages: [],
+              blockedPackages: [],
+              allowedPackages: [],
+              appLimitRulesJson: '[]',
+              serverBaseUrl: 'http://localhost:5000/api',
+              childDeviceId: data.child.id,
+              hardwareId: data.child.hardwareId,
+              sessionToken: tokenToSave,
+            });
+          } catch {}
+        }
+
+        setPairedInfo({
+          child: data.child,
+          parentName: data.parent?.name || 'Parent',
+        });
       }
     } catch (error: any) {
       const message =
@@ -251,6 +287,67 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      {/* Device Added / Connected Confirmation Modal */}
+      <Modal
+        visible={Boolean(pairedInfo)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (pairedInfo) {
+            const target = pairedInfo.child;
+            setPairedInfo(null);
+            navigation.replace('ChildPermissions', { child: target });
+          }
+        }}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalIconCircle}>
+              <Text style={styles.modalIconText}>✅</Text>
+            </View>
+            <Text style={styles.modalTitle}>Device Added Successfully</Text>
+            <Text style={styles.modalSubtitle}>
+              This device is now paired with {pairedInfo?.parentName || 'Parent'}'s family group.
+            </Text>
+
+            <View style={styles.modalInfoCard}>
+              <View style={styles.modalInfoRow}>
+                <Text style={styles.modalInfoLabel}>Device Name</Text>
+                <Text style={styles.modalInfoValue}>
+                  {pairedInfo?.child.deviceName || 'Child Device'}
+                </Text>
+              </View>
+              <View style={styles.modalInfoRow}>
+                <Text style={styles.modalInfoLabel}>Model</Text>
+                <Text style={styles.modalInfoValue}>
+                  {pairedInfo?.child.deviceModel || 'Android'}
+                </Text>
+              </View>
+              <View style={styles.modalInfoRow}>
+                <Text style={styles.modalInfoLabel}>Status</Text>
+                <Text style={[styles.modalInfoValue, { color: '#059669' }]}>
+                  Paired & Protected
+                </Text>
+              </View>
+            </View>
+
+            <TouchableOpacity
+              style={styles.modalContinueBtn}
+              activeOpacity={0.85}
+              onPress={() => {
+                if (pairedInfo) {
+                  const target = pairedInfo.child;
+                  setPairedInfo(null);
+                  navigation.replace('ChildPermissions', { child: target });
+                }
+              }}
+            >
+              <Text style={styles.modalContinueText}>Setup Permissions ➔</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -394,6 +491,83 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 16,
     fontWeight: '600',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 24,
+    padding: 24,
+    alignItems: 'center',
+  },
+  modalIconCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: '#ECFDF5',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  modalIconText: {
+    fontSize: 30,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: '#111827',
+    marginBottom: 6,
+    textAlign: 'center',
+  },
+  modalSubtitle: {
+    fontSize: 13.5,
+    color: '#6B7280',
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: 18,
+  },
+  modalInfoCard: {
+    width: '100%',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginBottom: 20,
+    gap: 8,
+  },
+  modalInfoRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  modalInfoLabel: {
+    fontSize: 13,
+    color: '#64748B',
+    fontWeight: '600',
+  },
+  modalInfoValue: {
+    fontSize: 13.5,
+    color: '#0F172A',
+    fontWeight: '700',
+  },
+  modalContinueBtn: {
+    width: '100%',
+    backgroundColor: '#4F74E3',
+    borderRadius: 28,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  modalContinueText: {
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    fontWeight: '700',
   },
 });
 

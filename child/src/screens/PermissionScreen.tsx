@@ -10,13 +10,17 @@ import {
   BackHandler,
   StyleSheet,
   ScrollView,
+  Alert,
+  Platform,
+  PermissionsAndroid,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { RootStackParamList } from '../navigation/AppNavigator';
+import { RootStackParamList, ChildDeviceData } from '../navigation/AppNavigator';
+import { getChildSession } from '../utils/childSession';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const { UsageTrackerModule, InstalledAppsModule } = NativeModules;
+const { InstalledAppsModule } = NativeModules;
 
 export interface PermissionStatusMap {
   deviceOwner: boolean;
@@ -24,6 +28,7 @@ export interface PermissionStatusMap {
   overlay: boolean;
   accessibility: boolean;
   batteryOptimization: boolean;
+  notifications: boolean;
   deviceAdmin: boolean;
 }
 
@@ -31,7 +36,14 @@ interface StepItem {
   id: string;
   isInstruction?: boolean;
   permKey?: keyof PermissionStatusMap;
-  nativeType?: string;
+  nativeType?:
+    | 'DEVICE_OWNER'
+    | 'USAGE_STATS'
+    | 'OVERLAY'
+    | 'ACCESSIBILITY'
+    | 'BATTERY'
+    | 'NOTIFICATIONS'
+    | 'DEVICE_ADMIN';
   badge: string;
   title: string;
   subtitle: string;
@@ -43,97 +55,128 @@ const STEPS: StepItem[] = [
   {
     id: 'parent_instruction',
     isInstruction: true,
-    badge: '🚨 অভিভাবকের জন্য করণীয়',
-    title: 'ফুল কন্ট্রোল ও ডিপিইউ সেটআপ',
-    subtitle: 'সব সোর্স থেকে অ্যাপ ইনস্টল ও আনইনস্টল স্থায়ীভাবে বন্ধ করতে ডিভাইস ওনার ক্ষমতা আবশ্যক।',
+    badge: '🚨 PARENT SETUP GUIDE',
+    title: 'Enterprise Control & Device Owner Setup',
+    subtitle:
+      'Device Owner privileges permanently lock app installation, uninstallation, and Clear Storage across all sources.',
     content:
-      'আপনার করণীয় (২টি বিকল্প পথ রয়েছে):\n\n' +
-      '• বিকল্প ১ (সহজ উপায় — নতুন/রিসেট ফোনে):\n' +
-      'ফোনের ওয়েলকাম স্ক্রিনে যেকোনো ফাঁকা স্থানে একটানা ৬ বার ট্যাপ করে কিউআর (QR) কোড স্ক্যান করে এনরোল করুন।\n\n' +
-      '• বিকল্প ২ (ফোন রিসেট না করে — ADB মেথড):\n' +
-      '১. ফোনের Settings -> Accounts এ গিয়ে সাময়িকভাবে গুগল ও অন্যান্য অ্যাকাউন্ট Remove করুন।\n' +
-      '২. কম্পিউটারে ADB চালু করে এই কমান্ডটি রান করুন:\n' +
+      'Provisioning Options (2 Methods):\n\n' +
+      '• Option 1 (Recommended — New or Factory-Reset Device):\n' +
+      'On the Android Welcome screen, tap any blank area 6 times consecutively to open the QR scanner and enroll this app as Device Owner.\n\n' +
+      '• Option 2 (Without Factory Reset — ADB Method):\n' +
+      '1. Go to Settings -> Accounts on this device and temporarily remove all Google / OEM accounts.\n' +
+      '2. Connect via USB debugging and run:\n' +
       '   adb shell dpm set-device-owner com.childapp/.ChildDeviceAdminReceiver\n' +
-      '৩. সেটআপ সফল হলে পুনরায় গুগল অ্যাকাউন্ট লগইন করুন।',
-    buttonText: 'আমি নির্দেশ বুঝেছি, সামনে চলুন ➔',
+      '3. Once Device Owner is active, you may sign back into your accounts.',
+    buttonText: 'I Understand, Continue ➔',
   },
   {
     id: 'device_owner_check',
     permKey: 'deviceOwner',
     nativeType: 'DEVICE_OWNER',
-    badge: '🛡️ এন্টারপ্রাইজ প্রটেকশন (DPC)',
-    title: 'ডিভাইস ওনার ক্ষমতা (Device Owner)',
-    subtitle: 'অফিসিয়াল অ্যান্ড্রয়েড ওএস লেভেলে ইনস্টল ও আনইনস্টল সম্পূর্ণ লক রাখা।',
+    badge: '🛡️ ENTERPRISE DPC PROTECTION',
+    title: 'Device Owner Privilege',
+    subtitle:
+      'Locks app installation, uninstallation, and Child App Clear Storage / Force Stop at the OS level.',
     content:
-      'এই পারমিশন সক্রিয় থাকলে:\n' +
-      '• চাইল্ড গুগল প্লে স্টোর বা ব্রাউজার থেকে কোনো অ্যাপ ইনস্টল করতে পারবে না।\n' +
-      '• বিদ্যমান কোনো অ্যাপ বা প্যারেন্টাল কন্ট্রোল অ্যাপ আনইনস্টল করা সম্পূর্ণ বন্ধ থাকবে।\n' +
-      '• প্যারেন্ট ড্যাশবোর্ড থেকে অনুমতি না দেওয়া পর্যন্ত ওএস সমস্ত পরিবর্তন ব্লক রাখবে।',
-    buttonText: 'ডিভাইস ওনার স্ট্যাটাস ভেরিফাই করুন',
+      'When Device Owner is active:\n' +
+      '• The child cannot install new apps from Google Play Store, browsers, or APK files.\n' +
+      '• Existing apps and this Parental Control app cannot be uninstalled without Parent approval.\n' +
+      '• Clear Storage, Clear Cache, and Force Stop are disabled for this app.',
+    buttonText: 'Verify Device Owner Status',
   },
   {
     id: 'usage_stats',
     permKey: 'usageStats',
     nativeType: 'USAGE_STATS',
-    badge: '📊 স্ক্রিন টাইম ট্র্যাকিং',
-    title: 'অ্যাপ ব্যবহারের অনুমতি (Usage Access)',
-    subtitle: 'চাইল্ড সারাদিন কোন কোন অ্যাপ কত মিনিট ব্যবহার করছে তা রিয়েল-টাইমে ট্র্যাক করার জন্য।',
+    badge: '📊 SCREEN TIME TRACKING',
+    title: 'App Usage Access',
+    subtitle:
+      'Required to accurately track daily screen time and per-app usage sessions.',
     content:
-      'এই পারমিশন চালু করলে অভিভাবক তার ড্যাশবোর্ডে লাইভ গ্রাফ, ৭ দিনের গড় ব্যবহারের পরিসংখ্যান এবং লিমিট অ্যালার্ট দেখতে পাবেন।',
-    buttonText: 'ব্যবহারের অনুমতি চালু করুন ➔',
+      'Tap the button below, select this app in Usage Access settings, and turn ON "Permit usage access".',
+    buttonText: 'Grant Usage Access ➔',
   },
   {
     id: 'overlay',
     permKey: 'overlay',
     nativeType: 'OVERLAY',
-    badge: '🔒 লক স্ক্রিন ওভারলে',
-    title: 'অন্য অ্যাপের উপরে প্রদর্শন (Overlay)',
-    subtitle: 'নিষিদ্ধ অ্যাপ বা লিমিট শেষ হওয়া অ্যাপ ওপেন করলে সাথে সাথে ব্লক স্ক্রিন প্রদর্শন করা।',
+    badge: '🔒 LOCK SCREEN OVERLAY',
+    title: 'Display Over Other Apps',
+    subtitle:
+      'Required to show the real-time full-screen block overlay when restricted apps or time limits are triggered.',
     content:
-      'চাইল্ড যখন কোনো ব্লক করা অ্যাপ ওপেন করতে যাবে, তখন এটি তৎক্ষণাৎ পুরো স্ক্রিন ঢেকে দিয়ে অভিভাবকের অনুমতি চাওয়ার বাটন প্রদর্শন করবে।',
-    buttonText: 'ওভারলে ডিসপ্লে চালু করুন ➔',
+      'Tap the button below, locate this app, and toggle ON "Allow display over other apps".',
+    buttonText: 'Grant Overlay Permission ➔',
   },
   {
     id: 'accessibility',
     permKey: 'accessibility',
     nativeType: 'ACCESSIBILITY',
-    badge: '⚡ রিয়েল-টাইম গার্ড',
-    title: 'অ্যাক্সেসিবিলিটি সার্ভিস (Accessibility)',
-    subtitle: 'সিস্টেম সেটিংস পরিবর্তন ঠেকানো ও প্লে স্টোরে অ্যাপ ইনস্টল বাটনের ক্লিক সরাসরি প্রতিরোধ করা।',
+    badge: '⚡ REAL-TIME GUARD',
+    title: 'Accessibility Service',
+    subtitle:
+      'Detects foreground apps in real time and blocks unauthorized store or installer actions.',
     content:
-      'চাইল্ড যাতে ফোনের সেটিংসে গিয়ে টাইম পরিবর্তন বা রেস্ট্রিকশন বাইপাস করতে না পারে এবং ব্যাকগ্রাউন্ডে সবসময় প্রোটেকশন চালু থাকে।',
-    buttonText: 'অ্যাক্সেসিবিলিটি সক্রিয় করুন ➔',
+      'Tap the button below, open "Downloaded Apps" / "Installed Services", and turn ON Parental Control Child.',
+    buttonText: 'Enable Accessibility Service ➔',
   },
   {
     id: 'battery',
     permKey: 'batteryOptimization',
     nativeType: 'BATTERY',
-    badge: '🔋 সার্বক্ষণিক সক্রিয় সুরক্ষা',
-    title: 'ব্যাটারি অপ্টিমাইজেশন ছাড় (Battery)',
-    subtitle: 'অ্যান্ড্রয়েড যাতে ব্যাকগ্রাউন্ডে প্যারেন্টাল মনিটরিং সার্ভিস বন্ধ না করে দেয়।',
+    badge: '🔋 ALWAYS-ON PROTECTION',
+    title: 'Unrestricted Background Sync',
+    subtitle:
+      'Prevents Android from closing real-time parental monitoring in the background.',
     content:
-      'ব্যাকগ্রাউন্ডে চাইল্ড ডিভাইস প্রটেক্টেড নোটিফিকেশন সার্বক্ষণিক চালু থাকবে, যাতে অভিভাবকের রিয়েল-টাইম পলিসি প্রতি সেকেন্ডে সিঙ্ক হতে পারে।',
-    buttonText: 'ব্যাটারি রেস্ট্রিকশন মুক্ত করুন ➔',
+      'Tap the button below and select "Allow" so the protection service runs continuously even when the app is closed.',
+    buttonText: 'Allow Unrestricted Battery ➔',
+  },
+  {
+    id: 'notifications',
+    permKey: 'notifications',
+    nativeType: 'NOTIFICATIONS',
+    badge: '🔔 MONITORING NOTIFICATION',
+    title: 'Notification Permission',
+    subtitle:
+      'Displays the persistent "Child Device Protected — Monitored by Parent" status notification.',
+    content:
+      'Tap the button below and allow notifications so Android keeps the foreground protection service visible and active.',
+    buttonText: 'Allow Notifications ➔',
   },
   {
     id: 'admin',
     permKey: 'deviceAdmin',
     nativeType: 'DEVICE_ADMIN',
-    badge: '🔐 ডিভাইস অ্যাডমিনিস্ট্রেটর',
-    title: 'ডিভাইস অ্যাডমিন অ্যাক্টিভেশন',
-    subtitle: 'ডিভাইস লক ও সিকিউরিটি পলিসি প্রয়োগ করার জন্য চূড়ান্ত নিরাপত্তা ধাপ।',
+    badge: '🔐 DEVICE ADMINISTRATOR',
+    title: 'Device Admin Activation',
+    subtitle:
+      'Final security layer for remote device locking and uninstall protection.',
     content:
-      'প্যারেন্ট ড্যাশবোর্ড থেকে জরুরি মুহূর্তে ডিভাইসটি এক ক্লিকে লক করতে এই অনুমতি প্রয়োজন।',
-    buttonText: 'ডিভাইস অ্যাডমিন সক্রিয় করুন ➔',
+      'Tap the button below and select "Activate this device admin app" on the system prompt.',
+    buttonText: 'Activate Device Admin ➔',
   },
 ];
 
 type Props = NativeStackScreenProps<RootStackParamList, 'ChildPermissions'>;
 
-export default function PermissionScreen({ navigation, route }: Props): React.JSX.Element {
+export default function PermissionScreen({
+  navigation,
+  route,
+}: Props): React.JSX.Element {
   const child = route.params?.child;
+  const initialStepIndex = route.params?.initialStepIndex ?? 0;
   const flatListRef = useRef<FlatList>(null);
-  const [currentIndex, setCurrentIndex] = useState<number>(0);
+  const [currentIndex, setCurrentIndex] = useState<number>(
+    initialStepIndex >= 0 && initialStepIndex < STEPS.length
+      ? initialStepIndex
+      : 0,
+  );
+  const currentIndexRef = useRef<number>(currentIndex);
+  currentIndexRef.current = currentIndex;
+
+  const allowWithoutOwnerRef = useRef<boolean>(false);
 
   const [perms, setPerms] = useState<PermissionStatusMap>({
     deviceOwner: false,
@@ -141,53 +184,85 @@ export default function PermissionScreen({ navigation, route }: Props): React.JS
     overlay: false,
     accessibility: false,
     batteryOptimization: false,
+    notifications: false,
     deviceAdmin: false,
   });
 
-  const checkAllPermissions = useCallback(async () => {
-    try {
-      let isOwner = false;
-      if (InstalledAppsModule?.isDeviceOwner) {
-        isOwner = await InstalledAppsModule.isDeviceOwner();
+  const goToIndex = useCallback((idx: number) => {
+    if (idx >= 0 && idx < STEPS.length) {
+      setCurrentIndex(idx);
+      flatListRef.current?.scrollToIndex({ index: idx, animated: true });
+    }
+  }, []);
+
+  const checkAllPermissions = useCallback(
+    async (autoAdvanceIfCurrentGranted = false): Promise<PermissionStatusMap | null> => {
+      try {
+        if (!InstalledAppsModule?.checkPermissions) return null;
+        const instPerms = await InstalledAppsModule.checkPermissions();
+
+        const updated: PermissionStatusMap = {
+          deviceOwner: Boolean(instPerms?.isDeviceOwner),
+          usageStats: Boolean(instPerms?.canUsageStats),
+          overlay: Boolean(instPerms?.canDrawOverlays),
+          accessibility: Boolean(instPerms?.canAccessibility),
+          batteryOptimization: Boolean(instPerms?.isBatteryOptimizationIgnored),
+          notifications: Boolean(instPerms?.canPostNotifications),
+          deviceAdmin: Boolean(instPerms?.isDeviceAdmin),
+        };
+
+        setPerms(updated);
+
+        const ownerSatisfied =
+          updated.deviceOwner || allowWithoutOwnerRef.current;
+
+        const allDone =
+          ownerSatisfied &&
+          updated.usageStats &&
+          updated.overlay &&
+          updated.accessibility &&
+          updated.batteryOptimization &&
+          updated.notifications &&
+          updated.deviceAdmin;
+
+        if (allDone) {
+          let resolvedChild: ChildDeviceData | undefined = child;
+          if (!resolvedChild) {
+            const localSession = await getChildSession();
+            resolvedChild = localSession?.child;
+          }
+          if (resolvedChild) {
+            navigation.replace('ChildHome', { child: resolvedChild });
+            return updated;
+          }
+        }
+
+        if (autoAdvanceIfCurrentGranted) {
+          const activeIdx = currentIndexRef.current;
+          const activeStep = STEPS[activeIdx];
+          if (
+            activeStep?.permKey &&
+            updated[activeStep.permKey] &&
+            activeIdx < STEPS.length - 1
+          ) {
+            goToIndex(activeIdx + 1);
+          }
+        }
+
+        return updated;
+      } catch {
+        return null;
       }
-
-      let nativeMap: any = {};
-      if (UsageTrackerModule?.checkAllPermissions) {
-        nativeMap = await UsageTrackerModule.checkAllPermissions();
-      }
-
-      const updated: PermissionStatusMap = {
-        deviceOwner: Boolean(isOwner),
-        usageStats: Boolean(nativeMap?.usageStats),
-        overlay: Boolean(nativeMap?.overlay),
-        accessibility: Boolean(nativeMap?.accessibility),
-        batteryOptimization: Boolean(nativeMap?.batteryOptimization),
-        deviceAdmin: Boolean(nativeMap?.deviceAdmin),
-      };
-
-      setPerms(updated);
-
-      // Check if all permissions are granted
-      const allDone =
-        updated.deviceOwner &&
-        updated.usageStats &&
-        updated.overlay &&
-        updated.accessibility &&
-        updated.batteryOptimization &&
-        updated.deviceAdmin;
-
-      if (allDone && child) {
-        navigation.replace('ChildHome', { child });
-      }
-    } catch {}
-  }, [child, navigation]);
+    },
+    [child, navigation, goToIndex],
+  );
 
   useEffect(() => {
-    checkAllPermissions();
+    checkAllPermissions(false);
 
     const sub = AppState.addEventListener('change', state => {
       if (state === 'active') {
-        checkAllPermissions();
+        checkAllPermissions(true);
       }
     });
 
@@ -209,25 +284,80 @@ export default function PermissionScreen({ navigation, route }: Props): React.JS
       return;
     }
 
-    if (step.nativeType === 'DEVICE_OWNER') {
-      await checkAllPermissions();
-      if (perms.deviceOwner) {
+    // If this step's permission is already granted, advance immediately
+    if (step.permKey && perms[step.permKey]) {
+      if (currentIndex < STEPS.length - 1) {
         goToIndex(currentIndex + 1);
+      } else {
+        await checkAllPermissions();
       }
       return;
     }
 
-    if (step.nativeType && UsageTrackerModule?.requestSpecificPermission) {
-      try {
-        await UsageTrackerModule.requestSpecificPermission(step.nativeType);
-      } catch {}
+    if (step.nativeType === 'DEVICE_OWNER') {
+      const latest = await checkAllPermissions();
+      if (latest?.deviceOwner) {
+        goToIndex(currentIndex + 1);
+      } else {
+        Alert.alert(
+          'Device Owner Not Active',
+          'Android does not provide a Settings toggle to enable Device Owner manually.\n\nTo activate it via ADB:\n1. Remove any Google/OEM accounts temporarily\n2. Run:\nadb shell dpm set-device-owner com.childapp/.ChildDeviceAdminReceiver',
+          [
+            { text: 'Check Again', onPress: () => checkAllPermissions(false) },
+            {
+              text: 'Continue Without Owner',
+              onPress: () => {
+                allowWithoutOwnerRef.current = true;
+                goToIndex(currentIndex + 1);
+              },
+            },
+          ],
+        );
+      }
+      return;
     }
-  };
 
-  const goToIndex = (idx: number) => {
-    if (idx >= 0 && idx < STEPS.length) {
-      setCurrentIndex(idx);
-      flatListRef.current?.scrollToIndex({ index: idx, animated: true });
+    if (step.nativeType === 'USAGE_STATS') {
+      InstalledAppsModule?.openUsageAccessSettings?.();
+      return;
+    }
+
+    if (step.nativeType === 'OVERLAY') {
+      InstalledAppsModule?.openOverlaySettings?.();
+      return;
+    }
+
+    if (step.nativeType === 'ACCESSIBILITY') {
+      InstalledAppsModule?.openAccessibilitySettings?.();
+      return;
+    }
+
+    if (step.nativeType === 'BATTERY') {
+      InstalledAppsModule?.openBatteryOptimizationSettings?.();
+      return;
+    }
+
+    if (step.nativeType === 'NOTIFICATIONS') {
+      if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
+        try {
+          const res = await PermissionsAndroid.request(
+            PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+          );
+          const latest = await checkAllPermissions();
+          if (res === PermissionsAndroid.RESULTS.GRANTED || latest?.notifications) {
+            if (currentIndex < STEPS.length - 1) {
+              goToIndex(currentIndex + 1);
+            }
+            return;
+          }
+        } catch {}
+      }
+      InstalledAppsModule?.openNotificationSettings?.();
+      return;
+    }
+
+    if (step.nativeType === 'DEVICE_ADMIN') {
+      InstalledAppsModule?.openDeviceAdminSettings?.();
     }
   };
 
@@ -256,28 +386,25 @@ export default function PermissionScreen({ navigation, route }: Props): React.JS
 
           {item.permKey && (
             <View style={styles.statusBox}>
-              <Text style={styles.statusLabel}>বর্তমান স্ট্যাটাস:</Text>
+              <Text style={styles.statusLabel}>Current Status:</Text>
               <Text
                 style={[
                   styles.statusValue,
                   { color: isGranted ? '#10B981' : '#EF4444' },
                 ]}
               >
-                {isGranted ? '✅ অনুমোদিত (ACTIVE)' : '❌ অনিষ্পন্ন (REQUIRED)'}
+                {isGranted ? '✅ GRANTED (ACTIVE)' : '❌ REQUIRED'}
               </Text>
             </View>
           )}
 
           <TouchableOpacity
-            style={[
-              styles.primaryBtn,
-              isGranted && styles.grantedBtn,
-            ]}
+            style={[styles.primaryBtn, isGranted && styles.grantedBtn]}
             onPress={() => handleAction(item)}
             activeOpacity={0.8}
           >
             <Text style={styles.primaryBtnText}>
-              {isGranted ? 'পরবর্তী ধাপে চলুন ➔' : item.buttonText}
+              {isGranted ? 'Continue to Next Step ➔' : item.buttonText}
             </Text>
           </TouchableOpacity>
 
@@ -287,7 +414,7 @@ export default function PermissionScreen({ navigation, route }: Props): React.JS
                 onPress={() => goToIndex(index - 1)}
                 style={styles.backBtn}
               >
-                <Text style={styles.backBtnText}>⬅ পেছনে</Text>
+                <Text style={styles.backBtnText}>⬅ Back</Text>
               </TouchableOpacity>
             )}
             {index < STEPS.length - 1 && isGranted && (
@@ -295,7 +422,7 @@ export default function PermissionScreen({ navigation, route }: Props): React.JS
                 onPress={() => goToIndex(index + 1)}
                 style={styles.nextBtn}
               >
-                <Text style={styles.nextBtnText}>সামনে ➔</Text>
+                <Text style={styles.nextBtnText}>Next ➔</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -307,9 +434,9 @@ export default function PermissionScreen({ navigation, route }: Props): React.JS
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>চাইল্ড প্রোটেকশন সেটআপ</Text>
+        <Text style={styles.headerTitle}>Child Protection Setup</Text>
         <Text style={styles.headerCounter}>
-          ধাপ {currentIndex + 1} / {STEPS.length}
+          Step {currentIndex + 1} / {STEPS.length}
         </Text>
       </View>
 
@@ -337,6 +464,12 @@ export default function PermissionScreen({ navigation, route }: Props): React.JS
         horizontal
         pagingEnabled
         scrollEnabled={false}
+        initialScrollIndex={currentIndex}
+        getItemLayout={(_, index) => ({
+          length: SCREEN_WIDTH,
+          offset: SCREEN_WIDTH * index,
+          index,
+        })}
         showsHorizontalScrollIndicator={false}
         keyExtractor={item => item.id}
       />

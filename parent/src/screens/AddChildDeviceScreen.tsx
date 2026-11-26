@@ -8,9 +8,11 @@ import {
   Share,
   StyleSheet,
   ScrollView,
+  Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import DeviceInfo from 'react-native-device-info';
 import apiClient from '../api/client';
 import { socket } from '../services/socketService';
 import { RootStackParamList } from '../navigation/AppNavigator';
@@ -31,9 +33,13 @@ type Props = NativeStackScreenProps<RootStackParamList, 'AddChildDevice'>;
 // 2. SERVICE (API Logic)
 // ==========================================
 const generateBindingCodeService = async (): Promise<GenerateCodeResponse> => {
+  let parentHardwareId: string | undefined;
+  try {
+    parentHardwareId = await DeviceInfo.getUniqueId();
+  } catch {}
   const response = await apiClient.post<GenerateCodeResponse>(
     '/binding/generate',
-    {},
+    { parentHardwareId },
   );
   return response.data;
 };
@@ -46,6 +52,11 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
   const [expiresAt, setExpiresAt] = useState<Date | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
+  const [boundDeviceInfo, setBoundDeviceInfo] = useState<{
+    deviceName: string;
+    deviceModel: string;
+    hardwareId: string;
+  } | null>(null);
 
   const fetchNewCode = useCallback(async () => {
     try {
@@ -79,21 +90,26 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
 
   useEffect(() => {
     const handleDeviceBound = (payload: {
-      device?: { deviceName?: string };
+      hardwareId?: string;
+      device?: {
+        deviceName?: string;
+        deviceModel?: string | null;
+        hardwareId?: string;
+      };
     }) => {
-      const boundName = payload?.device?.deviceName || 'Child Device';
-      Alert.alert(
-        'Device Connected ✅',
-        `"${boundName}" has been linked to your family group.`,
-        [{ text: 'Go to Dashboard', onPress: () => navigation.goBack() }],
-      );
+      setBoundDeviceInfo({
+        deviceName: payload?.device?.deviceName || 'Child Device',
+        deviceModel: payload?.device?.deviceModel || 'Android Device',
+        hardwareId:
+          payload?.device?.hardwareId || payload?.hardwareId || 'Verified',
+      });
     };
 
     socket.on('parent:device_bound', handleDeviceBound);
     return () => {
       socket.off('parent:device_bound', handleDeviceBound);
     };
-  }, [navigation]);
+  }, []);
 
   useEffect(() => {
     if (!expiresAt) return;
@@ -266,6 +282,62 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
           <Text style={styles.doneButtonText}>Done</Text>
         </TouchableOpacity>
       </ScrollView>
+
+      {/* Child Device Added Confirmation Modal */}
+      <Modal
+        visible={Boolean(boundDeviceInfo)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setBoundDeviceInfo(null);
+          navigation.goBack();
+        }}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalIconCircle}>
+              <Text style={styles.modalIconText}>✅</Text>
+            </View>
+            <Text style={styles.modalTitle}>Child Device Added!</Text>
+            <Text style={styles.modalSubtitle}>
+              The child device has been verified and linked to your Parent
+              Dashboard.
+            </Text>
+
+            <View style={styles.modalInfoCard}>
+              <View style={styles.modalInfoRow}>
+                <Text style={styles.modalInfoLabel}>Device Name</Text>
+                <Text style={styles.modalInfoValue}>
+                  {boundDeviceInfo?.deviceName}
+                </Text>
+              </View>
+              <View style={styles.modalInfoRow}>
+                <Text style={styles.modalInfoLabel}>Model</Text>
+                <Text style={styles.modalInfoValue}>
+                  {boundDeviceInfo?.deviceModel}
+                </Text>
+              </View>
+              <View style={styles.modalInfoRow}>
+                <Text style={styles.modalInfoLabel}>Default Protection</Text>
+                <Text style={[styles.modalInfoValue, { color: '#DC2626' }]}>
+                  Install & Uninstall: BLOCK_ALL
+                </Text>
+              </View>
+            </View>
+
+            <TouchableOpacity
+              style={styles.modalDoneBtn}
+              activeOpacity={0.85}
+              onPress={() => {
+                setBoundDeviceInfo(null);
+                navigation.goBack();
+              }}
+            >
+              <Text style={styles.modalDoneText}>Go to Dashboard</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -460,6 +532,83 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 16,
     fontWeight: '600',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 24,
+    padding: 24,
+    alignItems: 'center',
+  },
+  modalIconCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: '#ECFDF5',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  modalIconText: {
+    fontSize: 30,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: '#111827',
+    marginBottom: 6,
+    textAlign: 'center',
+  },
+  modalSubtitle: {
+    fontSize: 13.5,
+    color: '#6B7280',
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: 18,
+  },
+  modalInfoCard: {
+    width: '100%',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginBottom: 20,
+    gap: 8,
+  },
+  modalInfoRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  modalInfoLabel: {
+    fontSize: 13,
+    color: '#64748B',
+    fontWeight: '600',
+  },
+  modalInfoValue: {
+    fontSize: 13.5,
+    color: '#0F172A',
+    fontWeight: '700',
+  },
+  modalDoneBtn: {
+    width: '100%',
+    backgroundColor: '#3B66F5',
+    borderRadius: 28,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  modalDoneText: {
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    fontWeight: '700',
   },
 });
 

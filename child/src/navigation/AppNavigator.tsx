@@ -17,7 +17,7 @@ import PermissionScreen, {
 } from '../screens/PermissionScreen';
 import ChildHomeScreen from '../screens/ChildHomeScreen';
 
-const { UsageTrackerModule } = NativeModules;
+const { InstalledAppsModule } = NativeModules;
 
 // ==========================================
 // 1. NAVIGATION TYPES
@@ -33,6 +33,9 @@ export interface ChildDeviceData {
   isLocked?: boolean;
   allowAppInstall?: boolean;
   allowUninstall?: boolean;
+  installMode?: 'ALLOW_ALL' | 'APPROVAL_REQUIRED' | 'BLOCK_ALL';
+  uninstallMode?: 'ALLOW_ALL' | 'APPROVAL_REQUIRED' | 'BLOCK_ALL';
+  isDeviceOwner?: boolean;
 }
 
 export type RootStackParamList = {
@@ -53,10 +56,12 @@ interface VerifyChildResponse {
 }
 
 const ORDERED_PERMISSION_KEYS: Array<keyof PermissionStatusMap> = [
+  'deviceOwner',
   'usageStats',
   'overlay',
   'accessibility',
   'batteryOptimization',
+  'notifications',
   'deviceAdmin',
 ];
 
@@ -65,11 +70,32 @@ const ORDERED_PERMISSION_KEYS: Array<keyof PermissionStatusMap> = [
 // ==========================================
 const getFirstMissingPermissionIndex = async (): Promise<number> => {
   try {
-    if (UsageTrackerModule?.checkAllPermissions) {
-      const permStatus: PermissionStatusMap =
-        await UsageTrackerModule.checkAllPermissions();
-      return ORDERED_PERMISSION_KEYS.findIndex(key => !permStatus?.[key]);
+    if (!InstalledAppsModule?.checkPermissions) return 0;
+    const nativePerms = await InstalledAppsModule.checkPermissions();
+
+    const permMap: PermissionStatusMap = {
+      deviceOwner: Boolean(nativePerms?.isDeviceOwner),
+      usageStats: Boolean(nativePerms?.canUsageStats),
+      overlay: Boolean(nativePerms?.canDrawOverlays),
+      accessibility: Boolean(nativePerms?.canAccessibility),
+      batteryOptimization: Boolean(nativePerms?.isBatteryOptimizationIgnored),
+      notifications: Boolean(nativePerms?.canPostNotifications),
+      deviceAdmin: Boolean(nativePerms?.isDeviceAdmin),
+    };
+
+    // Step 0 is Parent Instruction, Step 1 is Device Owner
+    if (!permMap.deviceOwner) {
+      return 0;
     }
+
+    const missingKeyIdx = ORDERED_PERMISSION_KEYS.findIndex(
+      key => !permMap[key],
+    );
+    if (missingKeyIdx !== -1) {
+      // Offset by +1 because STEPS[0] is Parent Setup Guide
+      return missingKeyIdx + 1;
+    }
+    return -1;
   } catch {}
   return 0;
 };

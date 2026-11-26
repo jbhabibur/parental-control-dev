@@ -2,15 +2,41 @@ import crypto from "crypto";
 import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
 
-// Generate unique 9-digit numeric string
+/**
+ * Ephemeral In-Memory Pairing Store (Industry Standard: no temporary pairing codes persisted in DB).
+ * Key: 9-digit numeric code
+ * Value: { code, parentId, parentHardwareId, parentName, expiresAtMs }
+ */
+const ephemeralBindingStore = new Map();
+const BINDING_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+const purgeExpiredBindingCodes = () => {
+  const now = Date.now();
+  for (const [code, entry] of ephemeralBindingStore.entries()) {
+    if (!entry || entry.expiresAtMs <= now) {
+      ephemeralBindingStore.delete(code);
+    }
+  }
+};
+
+// Generate unique 9-digit numeric string not currently active in memory
 const generateNineDigitCode = () => {
+  for (let i = 0; i < 10; i++) {
+    const candidate = crypto.randomInt(100000000, 999999999).toString();
+    if (!ephemeralBindingStore.has(candidate)) {
+      return candidate;
+    }
+  }
   return crypto.randomInt(100000000, 999999999).toString();
 };
 
-// 1. Parent generates a 9-digit binding code
+// 1. Parent generates a 9-digit ephemeral binding code (stored in memory only, NOT in DB)
 export const generateBindingCode = async (req, res) => {
   try {
     const parentId = req.parent?.id || req.user?.id;
+    const parentHardwareId = req.body?.parentHardwareId
+      ? String(req.body.parentHardwareId).trim()
+      : null;
 
     if (!parentId) {
       return res.status(401).json({
@@ -19,27 +45,47 @@ export const generateBindingCode = async (req, res) => {
       });
     }
 
-    // Mark any previous unused codes for this parent as used/expired
-    await prisma.bindingCode.updateMany({
-      where: { parentId, isUsed: false },
-      data: { isUsed: true },
+    purgeExpiredBindingCodes();
+
+    // Invalidate any previous unused ephemeral codes for this parent
+    for (const [existingCode, entry] of ephemeralBindingStore.entries()) {
+      if (entry.parentId === parentId) {
+        ephemeralBindingStore.delete(existingCode);
+      }
+    }
+
+    const parent = await prisma.parent.findUnique({
+      where: { id: parentId },
+      select: { id: true, name: true, email: true },
     });
+
+    if (!parent) {
+      return res.status(404).json({
+        success: false,
+        message: "Authenticated parent account not found.",
+      });
+    }
 
     const code = generateNineDigitCode();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes validity
+    const expiresAtMs = Date.now() + BINDING_CODE_TTL_MS;
+    const expiresAt = new Date(expiresAtMs);
 
-    const bindingRecord = await prisma.bindingCode.create({
-      data: {
-        code,
-        parentId,
-        expiresAt,
-      },
+    ephemeralBindingStore.set(code, {
+      code,
+      parentId: parent.id,
+      parentHardwareId,
+      parentName: parent.name || "Parent",
+      expiresAtMs,
     });
+
+    console.log(
+      `[BINDING] Generated ephemeral code for parentId=${parent.id} parentHw=${parentHardwareId || "N/A"} (store size=${ephemeralBindingStore.size})`,
+    );
 
     return res.status(201).json({
       success: true,
-      code: bindingRecord.code,
-      expiresAt: bindingRecord.expiresAt,
+      code,
+      expiresAt: expiresAt.toISOString(),
     });
   } catch (error) {
     console.error("[generateBindingCode ERROR]:", error);
@@ -50,22 +96,47 @@ export const generateBindingCode = async (req, res) => {
   }
 };
 
-// 2. Child binds device using the 9-digit code
+// 2. Child binds device using the 9-digit ephemeral code + Dual-ID verification
 export const bindChildDevice = async (req, res) => {
   try {
     const { code, hardwareId, deviceName, deviceModel, osVersion } = req.body;
     const cleanCode = String(code || "").replace(/\s+/g, "");
+    const cleanChildHwId = String(hardwareId || "").trim();
 
-    if (cleanCode.length !== 9 || !hardwareId) {
+    if (cleanCode.length !== 9 || !cleanChildHwId) {
       return res.status(400).json({
         success: false,
         message: "A valid 9-digit binding code and hardwareId are required.",
       });
     }
 
-    // Enforce 1-Device-1-Role via central DeviceRegistry
+    purgeExpiredBindingCodes();
+
+    // 1. Validate ephemeral binding code from memory
+    const bindingEntry = ephemeralBindingStore.get(cleanCode);
+    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now()) {
+      ephemeralBindingStore.delete(cleanCode);
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or expired binding code. Please generate a new code.",
+      });
+    }
+
+    // 2. Dual-ID Check: Parent physical device cannot bind to itself as a Child
+    if (
+      bindingEntry.parentHardwareId &&
+      bindingEntry.parentHardwareId === cleanChildHwId
+    ) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Cannot bind the same physical device as both Parent and Child.",
+      });
+    }
+
+    // 3. Enforce 1-Device-1-Role via central DeviceRegistry
     const existingRegistry = await prisma.deviceRegistry.findUnique({
-      where: { hardwareId },
+      where: { hardwareId: cleanChildHwId },
     });
 
     if (existingRegistry && existingRegistry.role === "PARENT") {
@@ -76,44 +147,31 @@ export const bindChildDevice = async (req, res) => {
       });
     }
 
-    // Validate the 9-digit binding code
-    const bindingRecord = await prisma.bindingCode.findUnique({
-      where: { code: cleanCode },
-    });
-
-    if (
-      !bindingRecord ||
-      bindingRecord.isUsed ||
-      bindingRecord.expiresAt < new Date()
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid or expired binding code.",
-      });
-    }
+    // 4. Consume and immediately delete the ephemeral code (single-use)
+    ephemeralBindingStore.delete(cleanCode);
 
     const sessionToken = crypto.randomBytes(32).toString("hex");
     const resolvedDeviceName =
       deviceName || deviceModel || "Child Android Device";
 
-    // Atomic transaction: Register device role + Upsert ChildDevice + Consume binding code
+    // 5. Persist only the verified Parent <-> Child device relationship
     const [, child] = await prisma.$transaction([
       prisma.deviceRegistry.upsert({
-        where: { hardwareId },
+        where: { hardwareId: cleanChildHwId },
         update: {
           role: "CHILD",
           deviceModel: deviceModel || null,
         },
         create: {
-          hardwareId,
+          hardwareId: cleanChildHwId,
           role: "CHILD",
           deviceModel: deviceModel || null,
         },
       }),
       prisma.childDevice.upsert({
-        where: { hardwareId },
+        where: { hardwareId: cleanChildHwId },
         update: {
-          parentId: bindingRecord.parentId,
+          parentId: bindingEntry.parentId,
           deviceName: resolvedDeviceName,
           deviceModel: deviceModel || null,
           osVersion: osVersion || null,
@@ -122,8 +180,8 @@ export const bindChildDevice = async (req, res) => {
           lastSyncedAt: new Date(),
         },
         create: {
-          hardwareId,
-          parentId: bindingRecord.parentId,
+          hardwareId: cleanChildHwId,
+          parentId: bindingEntry.parentId,
           deviceName: resolvedDeviceName,
           deviceModel: deviceModel || null,
           osVersion: osVersion || null,
@@ -132,11 +190,11 @@ export const bindChildDevice = async (req, res) => {
           lastSyncedAt: new Date(),
         },
       }),
-      prisma.bindingCode.update({
-        where: { id: bindingRecord.id },
-        data: { isUsed: true },
-      }),
     ]);
+
+    console.log(
+      `[BINDING SUCCESS] parentId=${bindingEntry.parentId} <-> childDeviceId=${child.id} (hw=${cleanChildHwId})`,
+    );
 
     try {
       const io = req.app.get("io") || getIO();
@@ -162,15 +220,19 @@ export const bindChildDevice = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: "Device paired successfully",
+      message: "Device bound to parent successfully.",
       sessionToken,
       child,
+      parent: {
+        id: bindingEntry.parentId,
+        name: bindingEntry.parentName,
+      },
     });
   } catch (error) {
     console.error("[bindChildDevice ERROR]:", error);
     return res.status(500).json({
       success: false,
-      message: "Device binding failed.",
+      message: "Failed to bind child device.",
     });
   }
 };
