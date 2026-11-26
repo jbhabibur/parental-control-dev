@@ -9,6 +9,7 @@ import {
   RefreshControl,
   ActivityIndicator,
   Alert,
+  Modal,
   useWindowDimensions,
   PixelRatio,
 } from 'react-native';
@@ -39,6 +40,9 @@ export interface BackendPermissionRequest {
   appName: string | null;
   reason: string | null;
   status: PermissionRequestStatus;
+  approvalType?: 'TEMPORARY' | 'PERMANENT' | null;
+  approvedDurationMinutes?: number | null;
+  expiresAt?: string | null;
   createdAt: string;
 }
 
@@ -53,7 +57,11 @@ export interface UnifiedAlertItem {
   requestId?: string;
   requestType?: AppPermissionRequestType;
   packageName?: string | null;
+  appName?: string | null;
   requestStatus?: PermissionRequestStatus;
+  approvalType?: 'TEMPORARY' | 'PERMANENT' | null;
+  approvedDurationMinutes?: number | null;
+  expiresAt?: string | null;
 }
 
 type Props = NativeStackScreenProps<RootStackParamList, 'DeviceAlerts'>;
@@ -116,10 +124,13 @@ const formatRelativeTime = (isoDate?: string): string => {
   if (!isoDate) return 'Just now';
   const parsed = new Date(isoDate);
   if (Number.isNaN(parsed.getTime())) return 'Just now';
-  return parsed.toLocaleTimeString([], {
+  return `${parsed.toLocaleDateString([], {
+    month: 'short',
+    day: 'numeric',
+  })} • ${parsed.toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
-  });
+  })}`;
 };
 
 // ==================================================
@@ -166,11 +177,35 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
 
   const [permissionRequests, setPermissionRequests] = useState<
     BackendPermissionRequest[]
-  >([]);
+  >(() =>
+    Array.isArray(deviceObj?.permissionRequests)
+      ? deviceObj.permissionRequests
+      : [],
+  );
   const [loadingRequests, setLoadingRequests] = useState(false);
   const [respondingId, setRespondingId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<AlertCategory>('all');
+  const [activeTab, setActiveTab] = useState<AlertCategory>(
+    route.params?.initialTab || 'all',
+  );
   const [refreshing, setRefreshing] = useState(false);
+  const [nowEpochMs, setNowEpochMs] = useState<number>(Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowEpochMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const [approvalModalReqId, setApprovalModalReqId] = useState<string | null>(
+    null,
+  );
+  const [selectedApprovalType, setSelectedApprovalType] = useState<
+    'TEMPORARY' | 'PERMANENT'
+  >('TEMPORARY');
+  const [selectedDurationMinutes, setSelectedDurationMinutes] = useState<
+    15 | 30 | 60 | 120
+  >(15);
 
   // ------------------------------------------------
   // FETCH BACKEND PERMISSION REQUESTS
@@ -259,9 +294,35 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
       });
     };
 
+    const handleUpdatedPermissionRequest = (payload: {
+      request?: BackendPermissionRequest;
+      deviceId?: string;
+    }) => {
+      const updated = payload?.request;
+      if (!updated) return;
+      if (childDeviceId && updated.childDeviceId !== childDeviceId) return;
+      setPermissionRequests(prev => {
+        const exists = prev.some(request => request.id === updated.id);
+        if (exists) {
+          return prev.map(request =>
+            request.id === updated.id ? updated : request,
+          );
+        }
+        return [updated, ...prev];
+      });
+    };
+
     socket.on('parent:permission_request', handleIncomingPermissionRequest);
+    socket.on(
+      'parent:permission_request_updated',
+      handleUpdatedPermissionRequest,
+    );
     return () => {
       socket.off('parent:permission_request', handleIncomingPermissionRequest);
+      socket.off(
+        'parent:permission_request_updated',
+        handleUpdatedPermissionRequest,
+      );
     };
   }, [childDeviceId]);
 
@@ -281,7 +342,11 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
       requestId: req.id,
       requestType: req.type,
       packageName: req.packageName,
+      appName: req.appName,
       requestStatus: req.status,
+      approvalType: req.approvalType,
+      approvedDurationMinutes: req.approvedDurationMinutes,
+      expiresAt: req.expiresAt,
     }));
   }, [permissionRequests, resolvedDeviceName]);
 
@@ -324,6 +389,8 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
   const handleRespondToRequest = async (
     requestId: string,
     status: 'APPROVED' | 'REJECTED',
+    approvalType: 'TEMPORARY' | 'PERMANENT' = 'TEMPORARY',
+    durationMinutes: number = 15,
   ) => {
     try {
       setRespondingId(requestId);
@@ -334,7 +401,15 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
         `/device/permission-request/${requestId}/respond`,
         {
           status,
-          unlockDurationMinutes: 15,
+          approvalType: status === 'APPROVED' ? approvalType : undefined,
+          durationMinutes:
+            status === 'APPROVED' && approvalType === 'TEMPORARY'
+              ? durationMinutes
+              : undefined,
+          unlockDurationMinutes:
+            status === 'APPROVED' && approvalType === 'TEMPORARY'
+              ? durationMinutes
+              : undefined,
         },
         {
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
@@ -342,8 +417,16 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
       );
 
       if (response.data?.success) {
+        setApprovalModalReqId(null);
+        const updatedReq = response.data?.request;
         setPermissionRequests(prev =>
-          prev.map(req => (req.id === requestId ? { ...req, status } : req)),
+          prev.map(req =>
+            req.id === requestId
+              ? updatedReq
+                ? { ...req, ...updatedReq }
+                : { ...req, status, approvalType, approvedDurationMinutes: durationMinutes }
+              : req,
+          ),
         );
       } else {
         Alert.alert(
@@ -385,9 +468,10 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
   // ------------------------------------------------
 
   const renderCategoryIcon = (item: UnifiedAlertItem) => {
-    const iconBoxSize = rScale(38, screenWidth);
+    const iconBoxSize = rScale(40, screenWidth);
     const isPermission = item.category === 'permissions';
     const isPending = isPermission && item.requestStatus === 'PENDING';
+    const appLetter = (item.appName || item.packageName || '').trim().charAt(0).toUpperCase();
 
     return (
       <View
@@ -400,20 +484,26 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
             backgroundColor: isPending
               ? '#EEF2FF'
               : isPermission
-              ? '#F1F5F9'
+              ? '#EFF6FF'
               : '#EFF6FF',
           },
         ]}
       >
-        <Text style={{ fontSize: rFont(17, screenWidth) }}>
-          {isPermission
-            ? item.requestType === 'APP_UNINSTALL'
-              ? '🗑️'
-              : item.requestType === 'APP_INSTALL'
-              ? '📥'
-              : '🛡️'
-            : '⚡'}
-        </Text>
+        {isPermission && appLetter ? (
+          <Text
+            style={{
+              fontSize: rFont(17, screenWidth),
+              fontWeight: '800',
+              color: '#4F46E5',
+            }}
+          >
+            {appLetter}
+          </Text>
+        ) : (
+          <Text style={{ fontSize: rFont(17, screenWidth) }}>
+            {isPermission ? '🛡️' : '⚡'}
+          </Text>
+        )}
       </View>
     );
   };
@@ -436,10 +526,28 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
           ? styles.badgeRejectedText
           : styles.badgePendingText;
 
+      const durLabel =
+        item.approvedDurationMinutes === 60
+          ? '1h'
+          : item.approvedDurationMinutes === 120
+          ? '2h'
+          : item.approvedDurationMinutes
+          ? `${item.approvedDurationMinutes}m`
+          : '';
+
+      const badgeLabel =
+        status === 'APPROVED'
+          ? item.approvalType === 'PERMANENT'
+            ? 'APPROVED • ∞'
+            : durLabel
+            ? `APPROVED • ${durLabel}`
+            : 'APPROVED'
+          : status;
+
       return (
         <View style={[styles.badge, badgeStyle]}>
           <Text style={[textStyle, { fontSize: rFont(10, screenWidth) }]}>
-            {status}
+            {badgeLabel}
           </Text>
         </View>
       );
@@ -529,15 +637,78 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
           {renderRightBadge(item)}
         </View>
 
-        {/* Package Pill */}
+        {/* Package Pill & Live Temporary Access Countdown */}
         {item.packageName ? (
-          <View style={styles.packagePill}>
-            <Text
-              style={[styles.packageTag, { fontSize: rFont(11, screenWidth) }]}
-              numberOfLines={1}
-            >
-              {item.packageName}
-            </Text>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 6,
+            }}
+          >
+            <View style={styles.packagePill}>
+              <Text
+                style={[styles.packageTag, { fontSize: rFont(11, screenWidth) }]}
+                numberOfLines={1}
+              >
+                {item.packageName}
+              </Text>
+            </View>
+
+            {item.requestStatus === 'APPROVED' &&
+              item.approvalType === 'TEMPORARY' &&
+              item.expiresAt &&
+              (() => {
+                const expiresMs = new Date(item.expiresAt).getTime();
+                const diffSec = Math.floor((expiresMs - nowEpochMs) / 1000);
+                if (diffSec > 0) {
+                  const m = Math.floor(diffSec / 60);
+                  const s = diffSec % 60;
+                  return (
+                    <View
+                      style={{
+                        backgroundColor: '#D1FAE5',
+                        paddingHorizontal: 9,
+                        paddingVertical: 3,
+                        borderRadius: 8,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: '#047857',
+                          fontSize: rFont(11, screenWidth),
+                          fontWeight: '800',
+                        }}
+                      >
+                        ⏱ {String(m).padStart(2, '0')}:
+                        {String(s).padStart(2, '0')} remaining
+                      </Text>
+                    </View>
+                  );
+                }
+                return (
+                  <View
+                    style={{
+                      backgroundColor: '#FEE2E2',
+                      paddingHorizontal: 9,
+                      paddingVertical: 3,
+                      borderRadius: 8,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: '#DC2626',
+                        fontSize: rFont(11, screenWidth),
+                        fontWeight: '700',
+                      }}
+                    >
+                      🔒 Expired • Block Restored
+                    </Text>
+                  </View>
+                );
+              })()}
           </View>
         ) : null}
 
@@ -591,9 +762,11 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
               <TouchableOpacity
                 activeOpacity={0.8}
                 disabled={isBusy}
-                onPress={() =>
-                  handleRespondToRequest(item.requestId!, 'APPROVED')
-                }
+                onPress={() => {
+                  setApprovalModalReqId(item.requestId!);
+                  setSelectedApprovalType('TEMPORARY');
+                  setSelectedDurationMinutes(15);
+                }}
                 style={[
                   styles.approveButton,
                   {
@@ -631,7 +804,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
     { key: 'device' as const, label: 'Device Events', count: counts.device },
     {
       key: 'permissions' as const,
-      label: 'App Permissions',
+      label: 'App Access Requests',
       count: counts.permissions,
     },
   ];
@@ -921,6 +1094,221 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
           }
         />
       )}
+
+      {/* APPROVAL OPTIONS MODAL */}
+      <Modal
+        visible={Boolean(approvalModalReqId)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setApprovalModalReqId(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            paddingHorizontal: hPad,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: contentMaxWidth || 440,
+              backgroundColor: '#FFFFFF',
+              borderRadius: 22,
+              padding: rScale(20, screenWidth),
+            }}
+          >
+            <Text
+              style={{
+                color: '#0F172A',
+                fontSize: rFont(17, screenWidth),
+                fontWeight: '800',
+                marginBottom: 12,
+              }}
+            >
+              Approve App Access
+            </Text>
+
+            {/* Option A: Temporary Access */}
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => setSelectedApprovalType('TEMPORARY')}
+              style={{
+                padding: rScale(13, screenWidth),
+                borderRadius: 14,
+                borderWidth: 1.5,
+                borderColor:
+                  selectedApprovalType === 'TEMPORARY' ? '#4F46E5' : '#E2E8F0',
+                backgroundColor:
+                  selectedApprovalType === 'TEMPORARY'
+                    ? '#EEF2FF'
+                    : 'transparent',
+                marginBottom: 12,
+              }}
+            >
+              <Text
+                style={{
+                  color: '#0F172A',
+                  fontSize: rFont(14.5, screenWidth),
+                  fontWeight: '700',
+                }}
+              >
+                ⏱ Option A: Temporary Access
+              </Text>
+              <Text
+                style={{
+                  color: '#64748B',
+                  fontSize: rFont(12, screenWidth),
+                  marginTop: 4,
+                }}
+              >
+                Unlocks temporarily and automatically restores BLOCK when time
+                expires.
+              </Text>
+
+              {selectedApprovalType === 'TEMPORARY' && (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    marginTop: 10,
+                  }}
+                >
+                  {(
+                    [
+                      { mins: 15, label: '15 minutes' },
+                      { mins: 30, label: '30 minutes' },
+                      { mins: 60, label: '1 hour' },
+                      { mins: 120, label: '2 hours' },
+                    ] as const
+                  ).map(opt => {
+                    const active = selectedDurationMinutes === opt.mins;
+                    return (
+                      <TouchableOpacity
+                        key={opt.mins}
+                        onPress={() => setSelectedDurationMinutes(opt.mins)}
+                        style={{
+                          paddingHorizontal: 11,
+                          paddingVertical: 7,
+                          borderRadius: 10,
+                          backgroundColor: active ? '#4F46E5' : '#E2E8F0',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: active ? '#FFFFFF' : '#334155',
+                            fontSize: rFont(12, screenWidth),
+                            fontWeight: '700',
+                          }}
+                        >
+                          {opt.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+            </TouchableOpacity>
+
+            {/* Option B: Permanent Access */}
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => setSelectedApprovalType('PERMANENT')}
+              style={{
+                padding: rScale(13, screenWidth),
+                borderRadius: 14,
+                borderWidth: 1.5,
+                borderColor:
+                  selectedApprovalType === 'PERMANENT' ? '#059669' : '#E2E8F0',
+                backgroundColor:
+                  selectedApprovalType === 'PERMANENT'
+                    ? '#ECFDF5'
+                    : 'transparent',
+                marginBottom: 18,
+              }}
+            >
+              <Text
+                style={{
+                  color: '#0F172A',
+                  fontSize: rFont(14.5, screenWidth),
+                  fontWeight: '700',
+                }}
+              >
+                ∞ Option B: Permanent Access
+              </Text>
+              <Text
+                style={{
+                  color: '#64748B',
+                  fontSize: rFont(12, screenWidth),
+                  marginTop: 4,
+                }}
+              >
+                Removes BLOCK and adds this app to Always Allowed (∞ Priority
+                2).
+              </Text>
+            </TouchableOpacity>
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                onPress={() => setApprovalModalReqId(null)}
+                style={{
+                  flex: 1,
+                  paddingVertical: 11,
+                  borderRadius: 12,
+                  backgroundColor: '#F1F5F9',
+                  alignItems: 'center',
+                }}
+              >
+                <Text
+                  style={{
+                    color: '#334155',
+                    fontSize: rFont(13.5, screenWidth),
+                    fontWeight: '700',
+                  }}
+                >
+                  Cancel
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                disabled={Boolean(respondingId)}
+                onPress={() => {
+                  if (!approvalModalReqId) return;
+                  handleRespondToRequest(
+                    approvalModalReqId,
+                    'APPROVED',
+                    selectedApprovalType,
+                    selectedDurationMinutes,
+                  );
+                }}
+                style={{
+                  flex: 1.4,
+                  paddingVertical: 11,
+                  borderRadius: 12,
+                  backgroundColor:
+                    selectedApprovalType === 'PERMANENT'
+                      ? '#059669'
+                      : '#4F46E5',
+                  alignItems: 'center',
+                }}
+              >
+                <Text
+                  style={{
+                    color: '#FFFFFF',
+                    fontSize: rFont(13.5, screenWidth),
+                    fontWeight: '700',
+                  }}
+                >
+                  Confirm Approval
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };

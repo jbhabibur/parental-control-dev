@@ -40,6 +40,11 @@ enum RequestStatus {
   REJECTED
 }
 
+enum ApprovalType {
+  TEMPORARY
+  PERMANENT
+}
+
 // ==================== MODELS ====================
 
 // Central registry to enforce: 1 Physical Device = Only 1 App Role (Parent OR Child)
@@ -107,10 +112,11 @@ model ChildApp {
   appIconUrl      String?     // Store icon URL or base64 reference for Parent UI
   isSystemApp     Boolean     @default(false)
   isEmergencyApp  Boolean     @default(false) // Emergency/dialer/essential system app flag
-  isInstalled     Boolean     @default(true)
-  isBlocked       Boolean     @default(true)  // Default blocked for non-exempt apps
-  isAlwaysAllowed Boolean     @default(false) // Always allowed even during lock/downtime
-  installedAt     DateTime    @default(now())
+  isInstalled          Boolean     @default(true)
+  isBlocked            Boolean     @default(true)  // Default blocked for non-exempt apps
+  isAlwaysAllowed      Boolean     @default(false) // Always allowed even during lock/downtime
+  temporaryUnlockUntil DateTime?   // Temporary access expiration timestamp; restores BLOCK when expired
+  installedAt          DateTime    @default(now())
   uninstalledAt   DateTime?
   updatedAt       DateTime    @updatedAt
 
@@ -171,16 +177,21 @@ model BindingCode {
 }
 
 model PermissionRequest {
-  id            String        @id @default(uuid())
-  childDeviceId String
-  childDevice   ChildDevice   @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
-  type          RequestType
-  packageName   String?
-  appName       String?
-  reason        String?
-  status        RequestStatus @default(PENDING)
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  id                      String        @id @default(uuid())
+  childDeviceId           String
+  childDevice             ChildDevice   @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  type                    RequestType
+  packageName             String?
+  appName                 String?
+  reason                  String?
+  status                  RequestStatus @default(PENDING)
+  approvalType            ApprovalType? // TEMPORARY (15m, 30m, 60m, 120m) or PERMANENT (moves to Always Allowed)
+  approvedDurationMinutes Int?          // Duration in minutes when approvalType == TEMPORARY
+  expiresAt               DateTime?     // When temporary access expires and restores BLOCK policy
+  respondedAt             DateTime?
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
 
   @@index([childDeviceId, status])
+  @@index([childDeviceId, packageName, status])
 }

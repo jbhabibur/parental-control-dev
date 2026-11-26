@@ -1,6 +1,7 @@
 import { prisma } from "../config/database.js";
 import { computeEffectiveAppLists } from "../utils/app-policy.helper.js";
 import { cacheDevicePolicy } from "../utils/policy-cache.util.js";
+import { expireTemporaryAppUnlocks } from "./permission-request.controller.js";
 
 const getTodayIsoDate = () => {
   const now = new Date();
@@ -20,6 +21,8 @@ export const getParentDashboard = async (req, res) => {
         message: "Unauthorized parent session.",
       });
     }
+
+    await expireTemporaryAppUnlocks();
 
     const todayDate = getTodayIsoDate();
 
@@ -58,6 +61,7 @@ export const getParentDashboard = async (req, res) => {
                 isInstalled: true,
                 isBlocked: true,
                 isAlwaysAllowed: true,
+                temporaryUnlockUntil: true,
                 installedAt: true,
                 uninstalledAt: true,
               },
@@ -77,12 +81,20 @@ export const getParentDashboard = async (req, res) => {
               },
             },
             permissionRequests: {
-              where: { status: "PENDING" },
+              orderBy: { createdAt: "desc" },
+              take: 30,
               select: {
                 id: true,
+                childDeviceId: true,
                 type: true,
                 packageName: true,
                 appName: true,
+                reason: true,
+                status: true,
+                approvalType: true,
+                approvedDurationMinutes: true,
+                expiresAt: true,
+                respondedAt: true,
                 createdAt: true,
               },
             },
@@ -120,6 +132,8 @@ export const getParentDashboard = async (req, res) => {
           allowedPackages = [],
           alwaysAllowedPackages = [],
           limitedPackages = [],
+          temporarilyUnlockedPackages = [],
+          temporaryUnlocks = {},
           enrichedApps = installedApps,
         } = computeEffectiveAppLists(
           installedApps,
@@ -135,9 +149,13 @@ export const getParentDashboard = async (req, res) => {
           }
         }
 
-        const pendingRequestsCount = Array.isArray(device.permissionRequests)
-          ? device.permissionRequests.length
-          : 0;
+        const allRequests = Array.isArray(device.permissionRequests)
+          ? device.permissionRequests
+          : [];
+        const pendingRequests = allRequests.filter(
+          (r) => r.status === "PENDING",
+        );
+        const pendingRequestsCount = pendingRequests.length;
         const deviceOnCount = device.isActive ? 1 : 0;
 
         // Warm L1/Redis policy cache for this device
@@ -153,6 +171,11 @@ export const getParentDashboard = async (req, res) => {
           allowedPackages,
           alwaysAllowedPackages,
           limitedPackages,
+          temporarilyUnlockedPackages,
+          temporaryUnlocks,
+          pendingRequestPackages: pendingRequests
+            .map((r) => r.packageName)
+            .filter(Boolean),
           appLimitRules: device.appLimitRules || [],
           updatedAt: new Date().toISOString(),
         });
@@ -160,12 +183,12 @@ export const getParentDashboard = async (req, res) => {
         const {
           apps: _omittedApps,
           usageSessions: _omittedUsage,
-          permissionRequests: _omittedReqs,
           ...deviceMeta
         } = device;
 
         return {
           ...deviceMeta,
+          permissionRequests: allRequests,
           appSummary: {
             total: allApps.length,
             installed: enrichedApps.length,
@@ -173,6 +196,7 @@ export const getParentDashboard = async (req, res) => {
             blocked: blockedPackages.length,
             alwaysAllowed: alwaysAllowedPackages.length,
             limited: limitedPackages.length,
+            temporarilyUnlocked: temporarilyUnlockedPackages.length,
           },
           alertSummary: {
             unreadCount: pendingRequestsCount + deviceOnCount,
@@ -193,6 +217,8 @@ export const getParentDashboard = async (req, res) => {
           allowedPackages,
           alwaysAllowedPackages,
           limitedPackages,
+          temporarilyUnlockedPackages,
+          temporaryUnlocks,
           appLimitRules: device.appLimitRules || [],
           todayUsageByPackage,
         };

@@ -157,6 +157,10 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
             return true
         }
 
+        if (PolicyStore.isTemporarilyUnlockedNow(packageName)) {
+            return false
+        }
+
         if (PolicyStore.blockedPackages.contains(packageName)) {
             return true
         }
@@ -313,6 +317,73 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 "[]"
             }
 
+            val tempUnlocksJson = if (policyMap.hasKey("temporaryUnlocksJson") && !policyMap.isNull("temporaryUnlocksJson")) {
+                policyMap.getString("temporaryUnlocksJson") ?: "{}"
+            } else {
+                "{}"
+            }
+
+            val pendingSet: MutableSet<String>? = if (
+                policyMap.hasKey("pendingRequestPackages") && !policyMap.isNull("pendingRequestPackages")
+            ) {
+                val set = mutableSetOf<String>()
+                val arr = policyMap.getArray("pendingRequestPackages")
+                if (arr != null) {
+                    for (i in 0 until arr.size()) {
+                        arr.getString(i)?.takeIf { it.isNotBlank() }?.let { set.add(it) }
+                    }
+                }
+                set
+            } else {
+                null
+            }
+
+            val rejectedSet: MutableSet<String>? = if (
+                policyMap.hasKey("rejectedRequestPackages") && !policyMap.isNull("rejectedRequestPackages")
+            ) {
+                val set = mutableSetOf<String>()
+                val arr = policyMap.getArray("rejectedRequestPackages")
+                if (arr != null) {
+                    for (i in 0 until arr.size()) {
+                        arr.getString(i)?.takeIf { it.isNotBlank() }?.let { set.add(it) }
+                    }
+                }
+                set
+            } else {
+                null
+            }
+
+            val serverBaseUrl = if (policyMap.hasKey("serverBaseUrl") && !policyMap.isNull("serverBaseUrl")) {
+                policyMap.getString("serverBaseUrl") ?: ""
+            } else {
+                ""
+            }
+            val childDeviceId = if (policyMap.hasKey("childDeviceId") && !policyMap.isNull("childDeviceId")) {
+                policyMap.getString("childDeviceId") ?: ""
+            } else {
+                ""
+            }
+            val hardwareId = if (policyMap.hasKey("hardwareId") && !policyMap.isNull("hardwareId")) {
+                policyMap.getString("hardwareId") ?: ""
+            } else {
+                ""
+            }
+            val sessionToken = if (policyMap.hasKey("sessionToken") && !policyMap.isNull("sessionToken")) {
+                policyMap.getString("sessionToken") ?: ""
+            } else {
+                ""
+            }
+
+            if (serverBaseUrl.isNotBlank() || childDeviceId.isNotBlank() || hardwareId.isNotBlank() || sessionToken.isNotBlank()) {
+                PolicyStore.saveDeviceCredentials(
+                    context = reactContext,
+                    baseUrl = serverBaseUrl,
+                    deviceId = childDeviceId,
+                    hwId = hardwareId,
+                    token = sessionToken
+                )
+            }
+
             PolicyStore.updatePolicy(
                 context = reactContext,
                 isLocked = isLocked,
@@ -321,8 +392,38 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 alwaysAllowed = alwaysAllowedSet,
                 blocked = blockedSet,
                 allowed = allowedSet,
-                rulesJson = rulesJson
+                rulesJson = rulesJson,
+                tempUnlocksJson = tempUnlocksJson,
+                pendingReqs = pendingSet,
+                rejectedReqs = rejectedSet
             )
+
+            if (policyMap.hasKey("decisionPackageName") && !policyMap.isNull("decisionPackageName")) {
+                val decPkg = policyMap.getString("decisionPackageName") ?: ""
+                val decStatus = if (policyMap.hasKey("decisionStatus") && !policyMap.isNull("decisionStatus")) {
+                    policyMap.getString("decisionStatus") ?: ""
+                } else {
+                    ""
+                }
+                val decType = if (policyMap.hasKey("decisionApprovalType") && !policyMap.isNull("decisionApprovalType")) {
+                    policyMap.getString("decisionApprovalType")
+                } else {
+                    null
+                }
+                val decMins = if (policyMap.hasKey("decisionDurationMinutes") && !policyMap.isNull("decisionDurationMinutes")) {
+                    policyMap.getInt("decisionDurationMinutes")
+                } else {
+                    15
+                }
+                if (decPkg.isNotBlank() && decStatus.isNotBlank()) {
+                    AppBlockerAccessibilityService.instance?.onParentDecisionReceived(
+                        decPkg,
+                        decStatus,
+                        decType,
+                        decMins
+                    )
+                }
+            }
 
             trySelfHealAccessibilityBinding()
             AppBlockerAccessibilityService.instance?.reevaluateActiveForegroundApp()
@@ -357,6 +458,13 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 allowedArr.pushString(it)
             }
 
+            val tempUnlocksObj = JSONObject()
+            for ((pkg, untilMs) in PolicyStore.temporaryUnlocks) {
+                if (untilMs > System.currentTimeMillis()) {
+                    tempUnlocksObj.put(pkg, untilMs)
+                }
+            }
+
             val map = Arguments.createMap().apply {
                 putBoolean("isLocked", PolicyStore.isDeviceLocked)
                 putBoolean("allowAppInstall", PolicyStore.allowAppInstall)
@@ -365,6 +473,7 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 putArray("blockedPackages", blockedArr)
                 putArray("allowedPackages", allowedArr)
                 putString("appLimitRulesJson", PolicyStore.appLimitRulesJson)
+                putString("temporaryUnlocksJson", tempUnlocksObj.toString())
             }
             promise.resolve(map)
         } catch (e: Exception) {

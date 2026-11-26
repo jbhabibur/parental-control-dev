@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -19,12 +20,18 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class AppBlockerAccessibilityService : AccessibilityService() {
 
@@ -34,12 +41,29 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val networkExecutor = Executors.newSingleThreadExecutor()
+
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
+    private var appIconView: ImageView? = null
+    private var fallbackBadgeView: TextView? = null
     private var titleView: TextView? = null
     private var subtitleView: TextView? = null
+    private var statusConfirmationView: TextView? = null
+    private var requestPermissionBtn: Button? = null
+
     private var currentBlockedPackage: String? = null
+    private var currentBlockedAppName: String? = null
     private var activeForegroundPackage: String? = null
+
+    @Volatile
+    private var isSubmittingRequest: Boolean = false
+
+    @Volatile
+    private var isPollingPolicy: Boolean = false
+
+    @Volatile
+    private var lastPolicyPollMs: Long = 0L
 
     @Volatile
     private var suppressUntilMs: Long = 0L
@@ -71,6 +95,19 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     ) {
                         activeForegroundPackage = rootPkg
                     }
+
+                    // When the blocking overlay is active on screen OR there are pending/temporary unlocks,
+                    // poll the server policy directly from native every 2 seconds so that even if Android
+                    // throttles the background React Native JS thread, Approve/Reject updates in real time!
+                    val now = System.currentTimeMillis()
+                    val shouldPollFast = overlayView != null ||
+                        PolicyStore.pendingRequestPackages.isNotEmpty() ||
+                        PolicyStore.temporaryUnlocks.isNotEmpty()
+                    val pollInterval = if (shouldPollFast) 2000L else 5000L
+                    if (now - lastPolicyPollMs >= pollInterval) {
+                        pollServerPolicyFromNative()
+                    }
+
                     reevaluateActiveForegroundApp()
                 }
             } catch (_: Exception) {
@@ -93,10 +130,116 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Native background sync against GET /api/app-management/child-policy/:hardwareId
+     * Guarantees real-time overlay reaction to Parent Approve / Reject even when ChildApp UI is in background.
+     */
+    private fun pollServerPolicyFromNative() {
+        if (isPollingPolicy) return
+        isPollingPolicy = true
+        lastPolicyPollMs = System.currentTimeMillis()
+
+        networkExecutor.execute {
+            try {
+                PolicyStore.ensureInitialized(this)
+                val baseUrl = PolicyStore.serverBaseUrl.ifBlank { "http://localhost:5000/api" }
+                val rawAndroidId = try {
+                    Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
+                if (hwId.isBlank()) return@execute
+
+                val url = URL("$baseUrl/app-management/child-policy/$hwId")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 3500
+                    readTimeout = 3500
+                    setRequestProperty("Accept", "application/json")
+                }
+
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val rootObj = JSONObject(body)
+                    val dataObj = rootObj.optJSONObject("data")
+                    if (dataObj != null) {
+                        val prevOverlayPkg = currentBlockedPackage
+                        val wasPending = prevOverlayPkg != null && PolicyStore.hasPendingRequest(prevOverlayPkg)
+
+                        PolicyStore.applyServerPolicyJson(this, dataObj)
+
+                        mainHandler.post {
+                            if (prevOverlayPkg != null && overlayView != null) {
+                                val nowRejected = PolicyStore.hasRejectedRequest(prevOverlayPkg)
+                                val blockReason = evaluateBlockReasonForPackage(prevOverlayPkg)
+                                if (blockReason == null) {
+                                    val appLabel = currentBlockedAppName ?: resolveAppLabel(prevOverlayPkg)
+                                    Toast.makeText(
+                                        this,
+                                        "✅ Parent approved access to $appLabel!",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    removeOverlayImmediate()
+                                    return@post
+                                } else if (wasPending && nowRejected) {
+                                    val appLabel = currentBlockedAppName ?: resolveAppLabel(prevOverlayPkg)
+                                    updateRequestButtonStateOnMain(
+                                        prevOverlayPkg,
+                                        "❌ Parent rejected your access request for $appLabel.",
+                                        isError = true
+                                    )
+                                    return@post
+                                }
+                            }
+                            reevaluateActiveForegroundApp()
+                        }
+                    }
+                }
+                conn.disconnect()
+            } catch (_: Exception) {
+            } finally {
+                isPollingPolicy = false
+            }
+        }
+    }
+
+    /**
+     * Called immediately when Socket.IO receives child:permission_response from Parent.
+     */
+    fun onParentDecisionReceived(pkg: String, status: String, approvalType: String?, durationMinutes: Int) {
+        mainHandler.post {
+            val appLabel = resolveAppLabel(pkg)
+            if (status.equals("REJECTED", ignoreCase = true)) {
+                PolicyStore.markRequestRejected(this, pkg)
+                if (currentBlockedPackage == pkg && overlayView != null) {
+                    updateRequestButtonStateOnMain(
+                        pkg,
+                        "❌ Parent rejected your access request for $appLabel.",
+                        isError = true
+                    )
+                }
+                Toast.makeText(
+                    this,
+                    "❌ Parent rejected access to $appLabel",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else if (status.equals("APPROVED", ignoreCase = true)) {
+                PolicyStore.clearRequestStatesForPackage(this, pkg)
+                val msg = if (approvalType.equals("PERMANENT", ignoreCase = true)) {
+                    "✅ Parent permanently approved $appLabel!"
+                } else {
+                    "✅ Parent approved $appLabel for $durationMinutes mins!"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                reevaluateActiveForegroundApp()
+            }
+        }
+    }
+
+    /**
      * Re-evaluates the current foreground app immediately whenever Parent updates
-     * AlwaysAllowed, BlockedApps, AppLimits, or Global Lock in real time.
-     * - If the foreground app was just unlocked/allowed by Parent -> dismisses the overlay immediately.
-     * - If the foreground app was just blocked/locked by Parent -> displays the overlay immediately.
+     * AlwaysAllowed, BlockedApps, Temporary Access, AppLimits, or Global Lock in real time.
      */
     fun reevaluateActiveForegroundApp() {
         mainHandler.post {
@@ -125,26 +268,18 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
             val blockReason = evaluateBlockReasonForPackage(pkg)
             if (blockReason == null) {
-                // Parent unlocked or allowed this app -> immediately remove overlay!
+                // App is allowed (or temporarily unlocked by Parent) -> immediately remove overlay!
                 if (currentBlockedPackage == pkg || overlayView != null) {
                     removeOverlayImmediate()
                 }
             } else {
-                // Parent locked or blocked this app -> immediately show overlay!
+                // App is blocked (or temporary access just expired) -> immediately show/update overlay!
                 val label = resolveAppLabel(pkg)
                 showOrUpdateOverlayOnMain(label, pkg, blockReason)
             }
         }
     }
 
-    /**
-     * Returns null if the package is allowed to run, or a human-readable block reason if it should be locked.
-     * Enforces all 4 conditions via PolicyStore (0ms in-memory + disk synced):
-     * 1. Crash-safe core system apps & AlwaysAllowed apps always run.
-     * 2. AlwaysAllowed apps are never blocked (even if device is locked or downtime is active).
-     * 3. App limits apply only to apps neither in AlwaysAllowed nor in Blocked.
-     * 4. Offline-first native cache ("ParentalControlRules") defaults to blocking non-core apps initially.
-     */
     private fun evaluateBlockReasonForPackage(pkg: String): String? {
         if (CrashSafeAppFilter.isCrashSafeApp(this, pkg)) {
             return null
@@ -153,27 +288,27 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         PolicyStore.ensureInitialized(this)
 
         if (!PolicyStore.hasServerPolicy) {
-            return "Blocked by default policy"
+            return "Your Parent has blocked this app by default policy."
         }
 
         val alwaysAllowed = PolicyStore.alwaysAllowedPackages
-        // Condition 1 & 2: AlwaysAllowed apps always run
         if (alwaysAllowed.contains(pkg)) {
             return null
         }
 
-        // Global device lock from Parent
         if (PolicyStore.isDeviceLocked) {
-            return "Device is currently locked by Parent"
+            return "This device is currently locked by your Parent."
         }
 
-        // Explicitly blocked apps
+        if (PolicyStore.isTemporarilyUnlockedNow(pkg)) {
+            return null
+        }
+
         val blockedPackages = PolicyStore.blockedPackages
         if (blockedPackages.contains(pkg)) {
-            return "This app is blocked by Parent"
+            return "Your Parent has blocked access to this app."
         }
 
-        // Condition 3: Check active App Limit / Downtime rules for standard allowed apps
         val limitViolation = checkAppLimitRules(pkg, alwaysAllowed, blockedPackages)
         if (limitViolation != null) {
             return limitViolation
@@ -184,8 +319,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             return null
         }
 
-        // Newly installed or unlisted apps remain blocked by default until Parent allows
-        return "This app is restricted by Parental Control"
+        return "Your Parent has restricted access to this app."
     }
 
     private fun checkAppLimitRules(
@@ -193,7 +327,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         alwaysAllowed: Set<String>,
         blockedPackages: Set<String>
     ): String? {
-        // Condition 3 guarantee: limits never apply to AlwaysAllowed or Blocked apps
         if (alwaysAllowed.contains(pkg) || blockedPackages.contains(pkg)) return null
 
         val rulesJson = PolicyStore.appLimitRulesJson
@@ -262,7 +395,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                             nowMinutesOfDay >= startMins || nowMinutesOfDay <= endMins
                         }
                         if (inDowntime) {
-                            return "Downtime active ($startStr - $endStr)"
+                            return "Downtime schedule active ($startStr - $endStr)."
                         }
                     }
                 } else if (limitType == "INDIVIDUAL_TIME") {
@@ -271,7 +404,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                         ?: rule.optInt("totalMinutes", 60)
                     val usedMins = usageMap.optInt(pkg, 0)
                     if (usedMins >= limitMins) {
-                        return "Daily time limit reached (${limitMins}m)"
+                        return "Daily time limit reached (${limitMins}m)."
                     }
                 } else if (limitType == "TOTAL_TIME") {
                     val totalLimitMins = rule.optInt("totalMinutes", 60)
@@ -280,7 +413,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                         groupUsedMins += usageMap.optInt(tPkg, 0)
                     }
                     if (groupUsedMins >= totalLimitMins) {
-                        return "Group daily time limit reached (${totalLimitMins}m)"
+                        return "Group daily time limit reached (${totalLimitMins}m)."
                     }
                 }
             }
@@ -312,10 +445,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         if (pkg.isNullOrEmpty()) return
         val cls = event.className?.toString() ?: ""
 
-        // 1. CRITICAL FIX FOR ZERO FLICKER:
-        // When our own overlay window is added to WindowManager, Android fires a
-        // TYPE_WINDOW_STATE_CHANGED event with pkg == "com.childapp" and cls == FrameLayout.
-        // Only dismiss the overlay if the user actually opened our MainActivity.
         if (pkg == packageName) {
             if (cls.contains("MainActivity")) {
                 activeForegroundPackage = pkg
@@ -324,35 +453,29 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 2. Ignore transient system windows (SystemUI, status bar, volume bar, keyboard, permission dialogs)
-        // so they never cause an active block overlay to flicker or disappear.
         if (CrashSafeAppFilter.isTransientSystemOverlayOrIme(this, pkg)) {
             return
         }
 
         activeForegroundPackage = pkg
 
-        // 3. When user navigates to the Home Launcher or a safe core app (Phone Dialer, Settings),
-        // dismiss the overlay cleanly.
         if (CrashSafeAppFilter.isCrashSafeApp(this, pkg)) {
             removeOverlay()
             return
         }
 
-        // 4. Brief suppression window right after user taps "Close & Go Home"
         if (System.currentTimeMillis() < suppressUntilMs) {
             return
         }
 
         val blockReason = evaluateBlockReasonForPackage(pkg)
         if (blockReason == null) {
-            // App is allowed by Parent policy -> ensure no overlay is blocking it
             removeOverlay()
             return
         }
 
-        // 5. If overlay is already showing for this exact blocked package, do nothing at all
         if (overlayView != null && currentBlockedPackage == pkg) {
+            updateRequestButtonStateOnMain(pkg)
             return
         }
 
@@ -369,6 +492,14 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun resolveAppIcon(pkg: String): Drawable? {
+        return try {
+            packageManager.getApplicationIcon(pkg)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun showOrUpdateOverlay(appName: String, pkg: String, reasonText: String) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             showOrUpdateOverlayOnMain(appName, pkg, reasonText)
@@ -382,19 +513,34 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private fun showOrUpdateOverlayOnMain(appName: String, pkg: String, reasonText: String) {
         if (System.currentTimeMillis() < suppressUntilMs) return
 
-        // If overlay view is already attached to WindowManager, update text in-place (zero flicker)
+        val iconDrawable = resolveAppIcon(pkg)
+
         if (overlayView != null) {
+            val pkgChanged = currentBlockedPackage != pkg
             currentBlockedPackage = pkg
+            currentBlockedAppName = appName
             titleView?.text = "$appName is Blocked"
-            subtitleView?.text = "$reasonText ($pkg)"
+            subtitleView?.text = "$reasonText\n($pkg)"
+            if (pkgChanged) {
+                isSubmittingRequest = false
+                if (iconDrawable != null) {
+                    appIconView?.setImageDrawable(iconDrawable)
+                    appIconView?.visibility = View.VISIBLE
+                    fallbackBadgeView?.visibility = View.GONE
+                } else {
+                    appIconView?.visibility = View.GONE
+                    fallbackBadgeView?.visibility = View.VISIBLE
+                }
+            }
+            updateRequestButtonStateOnMain(pkg)
             return
         }
 
         currentBlockedPackage = pkg
-        val root = buildOverlayView(appName, pkg, reasonText)
+        currentBlockedAppName = appName
+        isSubmittingRequest = false
+        val root = buildOverlayView(appName, pkg, reasonText, iconDrawable)
 
-        // Try TYPE_ACCESSIBILITY_OVERLAY first (zero latency inside AccessibilityService),
-        // fallback to TYPE_APPLICATION_OVERLAY if needed
         val added = tryAddOverlayView(
             root,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
@@ -415,11 +561,189 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
         if (added) {
             overlayView = root
+            updateRequestButtonStateOnMain(pkg)
         } else {
             overlayView = null
+            appIconView = null
+            fallbackBadgeView = null
             titleView = null
             subtitleView = null
+            statusConfirmationView = null
+            requestPermissionBtn = null
             currentBlockedPackage = null
+            currentBlockedAppName = null
+        }
+    }
+
+    private fun updateRequestButtonStateOnMain(
+        pkg: String,
+        feedbackText: String? = null,
+        isError: Boolean = false
+    ) {
+        val btn = requestPermissionBtn ?: return
+        val statusView = statusConfirmationView ?: return
+        val density = resources.displayMetrics.density
+        fun dp(value: Int): Int = (value * density).toInt()
+
+        val alreadyPending = PolicyStore.hasPendingRequest(pkg)
+        val wasRejected = PolicyStore.hasRejectedRequest(pkg)
+        val appLabel = currentBlockedAppName ?: resolveAppLabel(pkg)
+
+        when {
+            isSubmittingRequest -> {
+                btn.isEnabled = false
+                btn.text = "⏳ Sending Request..."
+                btn.background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#475569"))
+                    cornerRadius = dp(14).toFloat()
+                }
+                statusView.visibility = View.VISIBLE
+                statusView.setTextColor(Color.parseColor("#93C5FD"))
+                statusView.text = "Sending access request to Parent Dashboard..."
+            }
+            alreadyPending -> {
+                btn.isEnabled = false
+                btn.text = "✓ Request Sent (Pending Approval)"
+                btn.background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#059669"))
+                    cornerRadius = dp(14).toFloat()
+                }
+                statusView.visibility = View.VISIBLE
+                statusView.setTextColor(Color.parseColor("#6EE7B7"))
+                statusView.text = feedbackText
+                    ?: "✅ Request sent to Parent! Waiting for Parent approval."
+            }
+            wasRejected -> {
+                btn.isEnabled = true
+                btn.text = "✋ Request Permission Again"
+                btn.background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#2563EB"))
+                    cornerRadius = dp(14).toFloat()
+                }
+                statusView.visibility = View.VISIBLE
+                statusView.setTextColor(Color.parseColor("#FCA5A5"))
+                statusView.text = feedbackText
+                    ?: "❌ Parent rejected your access request for $appLabel."
+            }
+            else -> {
+                btn.isEnabled = true
+                btn.text = "✋ Request Permission"
+                btn.background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#2563EB"))
+                    cornerRadius = dp(14).toFloat()
+                }
+                if (!feedbackText.isNullOrBlank()) {
+                    statusView.visibility = View.VISIBLE
+                    statusView.setTextColor(
+                        if (isError) Color.parseColor("#FCA5A5") else Color.parseColor("#93C5FD")
+                    )
+                    statusView.text = feedbackText
+                } else {
+                    statusView.visibility = View.GONE
+                }
+            }
+        }
+    }
+
+    private fun submitAppAccessRequest() {
+        val pkg = currentBlockedPackage ?: return
+        val appName = currentBlockedAppName ?: resolveAppLabel(pkg)
+
+        if (isSubmittingRequest || PolicyStore.hasPendingRequest(pkg)) {
+            updateRequestButtonStateOnMain(
+                pkg,
+                "✅ A request for $appName is already pending parent approval."
+            )
+            return
+        }
+
+        isSubmittingRequest = true
+        updateRequestButtonStateOnMain(pkg)
+
+        networkExecutor.execute {
+            try {
+                PolicyStore.ensureInitialized(this)
+                val baseUrl = PolicyStore.serverBaseUrl.ifBlank { "http://localhost:5000/api" }
+                val rawAndroidId = try {
+                    Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
+                val devId = PolicyStore.childDeviceId
+                val token = PolicyStore.sessionToken
+
+                val payload = JSONObject().apply {
+                    if (devId.isNotBlank()) put("childDeviceId", devId)
+                    if (hwId.isNotBlank()) put("hardwareId", hwId)
+                    if (token.isNotBlank()) put("sessionToken", token)
+                    put("type", "APP_ACCESS")
+                    put("packageName", pkg)
+                    put("appName", appName)
+                    put("reason", "Child requested permission to open $appName.")
+                }
+
+                val url = URL("$baseUrl/device/permission-request")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("Accept", "application/json")
+                }
+
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(payload.toString())
+                    writer.flush()
+                }
+
+                val code = conn.responseCode
+                val responseText = try {
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                conn.disconnect()
+
+                mainHandler.post {
+                    isSubmittingRequest = false
+                    if (code in 200..299) {
+                        PolicyStore.markRequestPending(this, pkg)
+                        val alreadyPending = try {
+                            JSONObject(responseText).optBoolean("alreadyPending", false)
+                        } catch (_: Exception) {
+                            false
+                        }
+                        val msg = if (alreadyPending) {
+                            "✅ Request already sent. Waiting for Parent approval."
+                        } else {
+                            "✅ Permission request sent to Parent Dashboard!"
+                        }
+                        updateRequestButtonStateOnMain(pkg, msg, isError = false)
+                    } else {
+                        val errMsg = try {
+                            JSONObject(responseText).optString(
+                                "message",
+                                "Could not reach Parent server. Make sure device is paired."
+                            )
+                        } catch (_: Exception) {
+                            "Could not send request (HTTP $code). Check server connection."
+                        }
+                        updateRequestButtonStateOnMain(pkg, "⚠️ $errMsg", isError = true)
+                    }
+                }
+            } catch (_: Exception) {
+                mainHandler.post {
+                    isSubmittingRequest = false
+                    updateRequestButtonStateOnMain(
+                        pkg,
+                        "⚠️ Connection error: Please check if backend server is reachable.",
+                        isError = true
+                    )
+                }
+            }
         }
     }
 
@@ -457,7 +781,12 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun buildOverlayView(appName: String, pkg: String, reasonText: String): View {
+    private fun buildOverlayView(
+        appName: String,
+        pkg: String,
+        reasonText: String,
+        iconDrawable: Drawable?
+    ): View {
         val density = resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).toInt()
 
@@ -474,13 +803,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             isClickable = true
             isFocusable = true
             isFocusableInTouchMode = true
-            setPadding(dp(24), dp(24), dp(24), dp(24))
+            setPadding(dp(22), dp(24), dp(22), dp(24))
         }
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(28), dp(36), dp(28), dp(32))
+            setPadding(dp(26), dp(32), dp(26), dp(28))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#1E293B"))
                 cornerRadius = dp(24).toFloat()
@@ -488,34 +817,88 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             }
         }
 
+        val iconView = ImageView(this).apply {
+            if (iconDrawable != null) {
+                setImageDrawable(iconDrawable)
+                visibility = View.VISIBLE
+            } else {
+                visibility = View.GONE
+            }
+        }
+        appIconView = iconView
+
         val badgeIcon = TextView(this).apply {
             text = "🔒"
-            textSize = 44f
+            textSize = 42f
             gravity = Gravity.CENTER
+            visibility = if (iconDrawable == null) View.VISIBLE else View.GONE
+        }
+        fallbackBadgeView = badgeIcon
+
+        val lockPill = TextView(this).apply {
+            text = "🔒 BLOCKED BY PARENT"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FCA5A5"))
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#450A0A"))
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1), Color.parseColor("#7F1D1D"))
+            }
         }
 
         val title = TextView(this).apply {
             text = "$appName is Blocked"
-            textSize = 22f
+            textSize = 21f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, dp(16), 0, dp(8))
+            setPadding(0, dp(14), 0, dp(6))
         }
         titleView = title
 
         val subtitle = TextView(this).apply {
-            text = "$reasonText ($pkg)"
-            textSize = 14f
+            text = "$reasonText\n($pkg)"
+            textSize = 13.5f
             setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(28))
+            setPadding(0, 0, 0, dp(18))
         }
         subtitleView = subtitle
 
+        val confirmationText = TextView(this).apply {
+            text = ""
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#6EE7B7"))
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(8), dp(10), dp(14))
+            visibility = View.GONE
+        }
+        statusConfirmationView = confirmationText
+
+        val requestBtn = Button(this).apply {
+            text = "✋ Request Permission"
+            textSize = 15.5f
+            isAllCaps = false
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2563EB"))
+                cornerRadius = dp(14).toFloat()
+            }
+            setPadding(dp(20), dp(13), dp(20), dp(13))
+            setOnClickListener {
+                submitAppAccessRequest()
+            }
+        }
+        requestPermissionBtn = requestBtn
+
         val closeBtn = Button(this).apply {
             text = "Close & Go Home"
-            textSize = 16f
+            textSize = 15.5f
             isAllCaps = false
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -523,15 +906,43 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 setColor(Color.parseColor("#EF4444"))
                 cornerRadius = dp(14).toFloat()
             }
-            setPadding(dp(24), dp(14), dp(24), dp(14))
+            setPadding(dp(20), dp(13), dp(20), dp(13))
             setOnClickListener {
                 closeOverlayAndGoHome()
             }
         }
 
+        card.addView(
+            iconView,
+            LinearLayout.LayoutParams(dp(64), dp(64)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(10)
+            }
+        )
         card.addView(badgeIcon)
+        card.addView(
+            lockPill,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+        )
         card.addView(title)
         card.addView(subtitle)
+        card.addView(confirmationText)
+
+        card.addView(
+            requestBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        )
+
         card.addView(
             closeBtn,
             LinearLayout.LayoutParams(
@@ -581,9 +992,15 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         val view = overlayView ?: return
         val wm = windowManager
         overlayView = null
+        appIconView = null
+        fallbackBadgeView = null
         titleView = null
         subtitleView = null
+        statusConfirmationView = null
+        requestPermissionBtn = null
         currentBlockedPackage = null
+        currentBlockedAppName = null
+        isSubmittingRequest = false
         try {
             wm?.removeViewImmediate(view)
         } catch (_: Exception) {

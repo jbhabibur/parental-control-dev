@@ -1,4 +1,10 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, {
+  useState,
+  useMemo,
+  useEffect,
+  useCallback,
+  useRef,
+} from 'react';
 import {
   View,
   Text,
@@ -41,6 +47,16 @@ export interface AppUsageStatsResponse {
   lastUsedAt: string | null;
   hourlyBreakdown: HourlyUsagePoint[];
   sessions: AppUsageSession[];
+}
+
+interface PendingAppRequestItem {
+  id: string;
+  childDeviceId: string;
+  type: string;
+  packageName: string | null;
+  appName: string | null;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  createdAt: string;
 }
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AppDetailUsage'>;
@@ -90,8 +106,9 @@ const rFont = (size: number, screenWidth: number): number => {
 };
 
 const formatDuration = (mins: number) => {
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
+  const safe = Math.max(0, Math.round(mins || 0));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
   if (h > 0 && m > 0) return `${h}h ${m}m`;
   if (h > 0) return `${h}h 0m`;
   return `${m}m`;
@@ -122,6 +139,12 @@ const DEFAULT_HOURLY_SLOTS: HourlyUsagePoint[] = [
   { label: '10 PM', minutes: 0 },
 ];
 
+// Global L1 memory cache across screen visits for 0ms instant chart rendering
+const GLOBAL_USAGE_CACHE = new Map<
+  string,
+  { data: AppUsageStatsResponse; cachedAtMs: number }
+>();
+
 const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
   const { width: screenWidth } = useWindowDimensions();
 
@@ -130,7 +153,10 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
   const contentMaxWidth = isTablet ? 640 : undefined;
   const hPad = rScale(isSmallScreen ? 12 : 16, screenWidth);
 
-  const device = route.params?.device as ChildDeviceItem;
+  const device = route.params?.device as ChildDeviceItem & {
+    temporaryUnlocks?: Record<string, number>;
+    permissionRequests?: PendingAppRequestItem[];
+  };
   const app = route.params?.app as ChildAppItem;
 
   const isSystemOrDialer = isExemptSystemOrDialer(app);
@@ -147,6 +173,37 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     AppLimitRulePayload | undefined
   >(route.params?.activeLimitRule as AppLimitRulePayload | undefined);
 
+  const [tempUnlockUntilMs, setTempUnlockUntilMs] = useState<number>(() => {
+    const raw = device?.temporaryUnlocks?.[app?.packageName || ''];
+    return raw && Number.isFinite(Number(raw)) ? Number(raw) : 0;
+  });
+
+  const [pendingAppRequest, setPendingAppRequest] =
+    useState<PendingAppRequestItem | null>(() => {
+      const list = Array.isArray(device?.permissionRequests)
+        ? device.permissionRequests
+        : [];
+      return (
+        list.find(
+          r =>
+            r.status === 'PENDING' &&
+            r.packageName === app?.packageName &&
+            r.type === 'APP_ACCESS',
+        ) || null
+      );
+    });
+
+  // Approval modal state if Parent approves a pending request directly from this screen
+  const [isApproveModalVisible, setIsApproveModalVisible] =
+    useState<boolean>(false);
+  const [selectedApprovalType, setSelectedApprovalType] = useState<
+    'TEMPORARY' | 'PERMANENT'
+  >('TEMPORARY');
+  const [selectedDurationMinutes, setSelectedDurationMinutes] = useState<
+    15 | 30 | 60 | 120
+  >(15);
+  const [respondingRequest, setRespondingRequest] = useState<boolean>(false);
+
   const [selectedTab, setSelectedTab] = useState<DateRangeTab>('TODAY');
   const [customDate, setCustomDate] = useState<Date>(() => {
     const d = new Date();
@@ -155,17 +212,47 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
   });
   const [isCalendarVisible, setIsCalendarVisible] = useState(false);
 
+  // Interactive bar selection state for touch-to-inspect tooltip
+  const [selectedBarIndex, setSelectedBarIndex] = useState<number | null>(null);
+
   const [loading, setLoading] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [isFromCache, setIsFromCache] = useState<boolean>(false);
+  const [lastSyncedTimeText, setLastSyncedTimeText] = useState<string>('Live');
   const [updatingPolicy, setUpdatingPolicy] = useState<boolean>(false);
-  const [usageData, setUsageData] = useState<AppUsageStatsResponse>({
-    totalMinutes: 0,
-    dailyAverageMinutes: 0,
-    launchCount: 0,
-    lastUsedAt: null,
-    hourlyBreakdown: DEFAULT_HOURLY_SLOTS,
-    sessions: [],
+  const [nowEpochMs, setNowEpochMs] = useState<number>(Date.now());
+
+  const localUsageCacheRef = useRef<
+    Map<string, { data: AppUsageStatsResponse; cachedAtMs: number }>
+  >(GLOBAL_USAGE_CACHE);
+
+  const initialTodayMins =
+    device?.todayUsageByPackage?.[app?.packageName || ''] || 0;
+
+  const [usageData, setUsageData] = useState<AppUsageStatsResponse>(() => {
+    const todayKey = `${device?.id || ''}:${
+      app?.packageName || ''
+    }:${formatDateIso(new Date())}`;
+    const cached = GLOBAL_USAGE_CACHE.get(todayKey);
+    if (cached) {
+      return cached.data;
+    }
+    return {
+      totalMinutes: initialTodayMins,
+      dailyAverageMinutes: initialTodayMins,
+      launchCount: initialTodayMins > 0 ? 1 : 0,
+      lastUsedAt: null,
+      hourlyBreakdown: DEFAULT_HOURLY_SLOTS,
+      sessions: [],
+    };
   });
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowEpochMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   const recentCalendarDays = useMemo(() => {
     const days: Date[] = [];
@@ -188,18 +275,34 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     return customDate;
   }, [selectedTab, customDate]);
 
+  const cacheKey = useMemo(() => {
+    return `${device?.id || 'dev'}:${app?.packageName || 'pkg'}:${formatDateIso(
+      resolvedDate,
+    )}`;
+  }, [device?.id, app?.packageName, resolvedDate]);
+
   const fetchAppUsageDetails = useCallback(
-    async (isPullRefresh = false) => {
+    async (isPullRefresh = false, silentBackground = false) => {
       if (!device?.id || !app?.packageName) return;
+
+      const dateParam = formatDateIso(resolvedDate);
+      const currentCacheKey = `${device.id}:${app.packageName}:${dateParam}`;
+      const existingCached = localUsageCacheRef.current.get(currentCacheKey);
+
+      // Instant 0ms cache hydration before network roundtrip
+      if (existingCached && !isPullRefresh) {
+        setUsageData(existingCached.data);
+        setIsFromCache(true);
+      }
+
       try {
         if (isPullRefresh) {
           setRefreshing(true);
-        } else {
+        } else if (!existingCached && !silentBackground) {
           setLoading(true);
         }
 
-        const dateParam = formatDateIso(resolvedDate);
-        const [usageRes, mgmtRes] = await Promise.all([
+        const [usageRes, mgmtRes, reqRes] = await Promise.all([
           apiClient.get(
             `/app-management/${device.id}/usage/${encodeURIComponent(
               app.packageName,
@@ -207,10 +310,13 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             { params: { date: dateParam, range: selectedTab } },
           ),
           apiClient.get(`/app-management/${device.id}`).catch(() => null),
+          apiClient
+            .get(`/device/permission-requests/${device.id}`)
+            .catch(() => null),
         ]);
 
         if (usageRes.data?.success && usageRes.data?.data) {
-          setUsageData({
+          const freshUsage: AppUsageStatsResponse = {
             totalMinutes: usageRes.data.data.totalMinutes ?? 0,
             dailyAverageMinutes: usageRes.data.data.dailyAverageMinutes ?? 0,
             launchCount: usageRes.data.data.launchCount ?? 0,
@@ -223,7 +329,21 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             sessions: Array.isArray(usageRes.data.data.sessions)
               ? usageRes.data.data.sessions
               : [],
+          };
+
+          localUsageCacheRef.current.set(currentCacheKey, {
+            data: freshUsage,
+            cachedAtMs: Date.now(),
           });
+          setUsageData(freshUsage);
+          setIsFromCache(false);
+          setLastSyncedTimeText(
+            new Date().toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            }),
+          );
         }
 
         if (mgmtRes?.data?.success && mgmtRes?.data?.data) {
@@ -231,6 +351,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             blockedPackages,
             alwaysAllowedPackages,
             allowedPackages,
+            temporaryUnlocks,
             appLimitRules,
           } = mgmtRes.data.data;
 
@@ -245,10 +366,22 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
 
           setIsAlwaysAllowed(allowedNow);
 
+          const rawTempMs =
+            temporaryUnlocks && typeof temporaryUnlocks === 'object'
+              ? Number(temporaryUnlocks[app.packageName] || 0)
+              : 0;
+          setTempUnlockUntilMs(
+            Number.isFinite(rawTempMs) && rawTempMs > Date.now()
+              ? rawTempMs
+              : 0,
+          );
+
           if (isSystemOrDialer || allowedNow) {
             setIsBlocked(false);
           } else if (Array.isArray(blockedPackages)) {
-            setIsBlocked(blockedPackages.includes(app.packageName));
+            setIsBlocked(
+              blockedPackages.includes(app.packageName) || rawTempMs > Date.now(),
+            );
           }
 
           if (Array.isArray(appLimitRules)) {
@@ -263,15 +396,27 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             setActiveLimitRule(matchedRule);
           }
         }
+
+        if (reqRes?.data?.requests && Array.isArray(reqRes.data.requests)) {
+          const matchedPending = reqRes.data.requests.find(
+            (r: PendingAppRequestItem) =>
+              r.status === 'PENDING' &&
+              r.packageName === app.packageName &&
+              r.type === 'APP_ACCESS',
+          );
+          setPendingAppRequest(matchedPending || null);
+        }
       } catch {
-        setUsageData({
-          totalMinutes: 0,
-          dailyAverageMinutes: 0,
-          launchCount: 0,
-          lastUsedAt: null,
-          hourlyBreakdown: DEFAULT_HOURLY_SLOTS,
-          sessions: [],
-        });
+        if (!existingCached) {
+          setUsageData({
+            totalMinutes: 0,
+            dailyAverageMinutes: 0,
+            launchCount: 0,
+            lastUsedAt: null,
+            hourlyBreakdown: DEFAULT_HOURLY_SLOTS,
+            sessions: [],
+          });
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -281,31 +426,127 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
   );
 
   useEffect(() => {
-    fetchAppUsageDetails();
-  }, [fetchAppUsageDetails]);
+    setSelectedBarIndex(null);
+    fetchAppUsageDetails(false, false);
+  }, [fetchAppUsageDetails, cacheKey]);
 
+  // Real-time Socket.IO listeners for dynamic chart & policy updates
   useEffect(() => {
     if (!socket || !device?.id) return;
 
-    const handleUsageSynced = (payload: { deviceId?: string }) => {
-      if (payload?.deviceId === device.id && selectedTab === 'TODAY') {
-        fetchAppUsageDetails(true);
+    const handleUsageSynced = (payload: {
+      deviceId?: string;
+      todayUsageByPackage?: Record<string, number>;
+    }) => {
+      if (payload?.deviceId === device.id) {
+        if (selectedTab === 'TODAY') {
+          fetchAppUsageDetails(false, true);
+        }
       }
     };
 
-    const handleAppsUpdated = (payload: { deviceId?: string }) => {
-      if (payload?.deviceId === device.id) {
-        fetchAppUsageDetails(true);
+    const handleAppsUpdated = (payload: {
+      deviceId?: string;
+      blockedPackages?: string[];
+      alwaysAllowedPackages?: string[];
+      temporaryUnlocks?: Record<string, number>;
+      appLimitRules?: AppLimitRulePayload[];
+    }) => {
+      if (payload?.deviceId !== device.id) return;
+
+      if (Array.isArray(payload.alwaysAllowedPackages)) {
+        const isAlways =
+          isSystemOrDialer ||
+          payload.alwaysAllowedPackages.includes(app.packageName);
+        setIsAlwaysAllowed(isAlways);
+      }
+
+      const nextTempMs = Number(
+        payload.temporaryUnlocks?.[app.packageName] || 0,
+      );
+      setTempUnlockUntilMs(
+        Number.isFinite(nextTempMs) && nextTempMs > Date.now() ? nextTempMs : 0,
+      );
+
+      if (Array.isArray(payload.blockedPackages)) {
+        const isAlways =
+          isSystemOrDialer ||
+          (Array.isArray(payload.alwaysAllowedPackages) &&
+            payload.alwaysAllowedPackages.includes(app.packageName));
+        setIsBlocked(
+          !isAlways &&
+            (payload.blockedPackages.includes(app.packageName) ||
+              nextTempMs > Date.now()),
+        );
+      }
+
+      if (Array.isArray(payload.appLimitRules)) {
+        const matchedRule = payload.appLimitRules.find(
+          (r: AppLimitRulePayload) =>
+            r.isActive !== false &&
+            ((Array.isArray(r.targetPackages) &&
+              r.targetPackages.includes(app.packageName)) ||
+              (Array.isArray(r.apps) &&
+                r.apps.some(a => a.packageName === app.packageName))),
+        );
+        setActiveLimitRule(matchedRule);
+      }
+    };
+
+    const handleIncomingPermissionRequest = (payload: {
+      request?: PendingAppRequestItem;
+      device?: { id?: string };
+    }) => {
+      const req = payload?.request;
+      if (
+        req &&
+        req.childDeviceId === device.id &&
+        req.packageName === app.packageName &&
+        req.type === 'APP_ACCESS'
+      ) {
+        setPendingAppRequest(req.status === 'PENDING' ? req : null);
+      }
+    };
+
+    const handlePermissionRequestUpdated = (payload: {
+      request?: PendingAppRequestItem;
+      deviceId?: string;
+    }) => {
+      const req = payload?.request;
+      if (
+        req &&
+        req.childDeviceId === device.id &&
+        req.packageName === app.packageName
+      ) {
+        setPendingAppRequest(req.status === 'PENDING' ? req : null);
+        fetchAppUsageDetails(false, true);
       }
     };
 
     socket.on('parent:usage_synced', handleUsageSynced);
     socket.on('parent:apps_updated', handleAppsUpdated);
+    socket.on('parent:permission_request', handleIncomingPermissionRequest);
+    socket.on(
+      'parent:permission_request_updated',
+      handlePermissionRequestUpdated,
+    );
+
     return () => {
       socket.off('parent:usage_synced', handleUsageSynced);
       socket.off('parent:apps_updated', handleAppsUpdated);
+      socket.off('parent:permission_request', handleIncomingPermissionRequest);
+      socket.off(
+        'parent:permission_request_updated',
+        handlePermissionRequestUpdated,
+      );
     };
-  }, [device?.id, selectedTab, fetchAppUsageDetails]);
+  }, [
+    device?.id,
+    app?.packageName,
+    selectedTab,
+    isSystemOrDialer,
+    fetchAppUsageDetails,
+  ]);
 
   const handlePolicyAction = async (
     action:
@@ -334,6 +575,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
       );
 
       if (res.data?.success) {
+        setTempUnlockUntilMs(0);
         if (action === 'ADD_ALWAYS_ALLOWED') {
           setIsAlwaysAllowed(true);
           setIsBlocked(false);
@@ -356,6 +598,44 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
       Alert.alert('Policy Update Error', msg);
     } finally {
       setUpdatingPolicy(false);
+    }
+  };
+
+  const handleRespondToPendingRequest = async (
+    status: 'APPROVED' | 'REJECTED',
+    approvalType: 'TEMPORARY' | 'PERMANENT' = 'TEMPORARY',
+    durationMinutes: number = 15,
+  ) => {
+    if (!pendingAppRequest?.id) return;
+    try {
+      setRespondingRequest(true);
+      const res = await apiClient.post(
+        `/device/permission-request/${pendingAppRequest.id}/respond`,
+        {
+          status,
+          approvalType: status === 'APPROVED' ? approvalType : undefined,
+          durationMinutes:
+            status === 'APPROVED' && approvalType === 'TEMPORARY'
+              ? durationMinutes
+              : undefined,
+          unlockDurationMinutes:
+            status === 'APPROVED' && approvalType === 'TEMPORARY'
+              ? durationMinutes
+              : undefined,
+        },
+      );
+      if (res.data?.success) {
+        setIsApproveModalVisible(false);
+        setPendingAppRequest(null);
+        await fetchAppUsageDetails(false, true);
+      }
+    } catch (err: any) {
+      Alert.alert(
+        'Request Action Failed',
+        err?.response?.data?.message || 'Could not update request.',
+      );
+    } finally {
+      setRespondingRequest(false);
     }
   };
 
@@ -401,18 +681,90 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     });
   };
 
-  const maxChartMinutes = useMemo(() => {
-    const maxVal = Math.max(
-      ...usageData.hourlyBreakdown.map(item => item.minutes),
-      30,
-    );
-    return Math.ceil(maxVal / 15) * 15;
+  // Peak usage slot calculation
+  const peakSlotInfo = useMemo(() => {
+    let maxMins = 0;
+    let maxIdx = -1;
+    let maxLabel = 'None';
+    usageData.hourlyBreakdown.forEach((pt, index) => {
+      if (pt.minutes > maxMins) {
+        maxMins = pt.minutes;
+        maxIdx = index;
+        maxLabel = pt.label;
+      }
+    });
+    return { maxMins, maxIdx, maxLabel };
   }, [usageData.hourlyBreakdown]);
+
+  const maxChartMinutes = useMemo(() => {
+    const maxVal = Math.max(peakSlotInfo.maxMins, 30);
+    return Math.ceil(maxVal / 15) * 15;
+  }, [peakSlotInfo.maxMins]);
+
+  // Configured daily limit in minutes (if an active time limit rule exists)
+  const configuredLimitMinutes = useMemo(() => {
+    if (!activeLimitRule) return null;
+    if (activeLimitRule.limitType === 'INDIVIDUAL_TIME') {
+      return (
+        activeLimitRule.individualLimits?.[app?.packageName || ''] ||
+        activeLimitRule.totalMinutes ||
+        60
+      );
+    }
+    if (activeLimitRule.limitType === 'TOTAL_TIME') {
+      return activeLimitRule.totalMinutes || 60;
+    }
+    return null;
+  }, [activeLimitRule, app?.packageName]);
+
+  const averageSessionMinutes = useMemo(() => {
+    if (usageData.launchCount <= 0 || usageData.totalMinutes <= 0) return 0;
+    return Math.max(
+      1,
+      Math.round(usageData.totalMinutes / usageData.launchCount),
+    );
+  }, [usageData.launchCount, usageData.totalMinutes]);
+
+  const avgComparisonBadge = useMemo(() => {
+    const avg = usageData.dailyAverageMinutes || 0;
+    const total = usageData.totalMinutes || 0;
+    if (avg <= 0 && total <= 0) {
+      return { text: 'No baseline yet', color: '#64748B', bg: '#F1F5F9' };
+    }
+    if (total > avg) {
+      const diff = total - avg;
+      return {
+        text: `↑ +${formatDuration(diff)} vs 7d avg`,
+        color: '#D97706',
+        bg: '#FEF3C7',
+      };
+    }
+    if (total < avg) {
+      const diff = avg - total;
+      return {
+        text: `↓ -${formatDuration(diff)} vs 7d avg`,
+        color: '#059669',
+        bg: '#D1FAE5',
+      };
+    }
+    return { text: '= Matches 7d avg', color: '#2563EB', bg: '#EFF6FF' };
+  }, [usageData.dailyAverageMinutes, usageData.totalMinutes]);
+
+  const activeTempCountdown = useMemo(() => {
+    if (!tempUnlockUntilMs || tempUnlockUntilMs <= nowEpochMs) return null;
+    const diffSec = Math.max(
+      0,
+      Math.floor((tempUnlockUntilMs - nowEpochMs) / 1000),
+    );
+    const mins = Math.floor(diffSec / 60);
+    const secs = diffSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }, [tempUnlockUntilMs, nowEpochMs]);
 
   const statusBadge = useMemo(() => {
     if (isSystemOrDialer) {
       return {
-        label: 'Emergency / System',
+        label: 'Priority 1 • System Protected',
         bg: '#D1FAE5',
         color: '#059669',
         icon: '🛡',
@@ -420,15 +772,23 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     }
     if (isAlwaysAllowed) {
       return {
-        label: 'Always Allowed',
+        label: 'Priority 2 • Always Allowed',
         bg: '#D1FAE5',
         color: '#059669',
         icon: '∞',
       };
     }
+    if (activeTempCountdown) {
+      return {
+        label: `Temp Unlocked • ${activeTempCountdown} left`,
+        bg: '#FEF3C7',
+        color: '#B45309',
+        icon: '⏱',
+      };
+    }
     if (isBlocked) {
       return {
-        label: 'Blocked',
+        label: 'Priority 3 • Blocked',
         bg: '#FEE2E2',
         color: '#DC2626',
         icon: '🚫',
@@ -436,7 +796,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     }
     if (activeLimitRule) {
       return {
-        label: 'Time Limited',
+        label: 'Priority 4 • Time Limited',
         bg: '#FEF3C7',
         color: '#D97706',
         icon: '⏱',
@@ -448,13 +808,25 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
       color: '#2563EB',
       icon: '✓',
     };
-  }, [isSystemOrDialer, isBlocked, isAlwaysAllowed, activeLimitRule]);
+  }, [
+    isSystemOrDialer,
+    isBlocked,
+    isAlwaysAllowed,
+    activeLimitRule,
+    activeTempCountdown,
+  ]);
 
-  const avatarSize = rScale(isSmallScreen ? 46 : 54, screenWidth);
-  const barWidth = rScale(isSmallScreen ? 10 : 14, screenWidth);
+  const selectedSlotPoint =
+    selectedBarIndex !== null
+      ? usageData.hourlyBreakdown[selectedBarIndex] || null
+      : null;
+
+  const avatarSize = rScale(isSmallScreen ? 48 : 56, screenWidth);
+  const barWidth = rScale(isSmallScreen ? 13 : 18, screenWidth);
 
   return (
     <SafeAreaView style={styles.container}>
+      {/* Top Header */}
       <View
         style={[
           styles.header,
@@ -482,9 +854,34 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           style={[styles.headerTitle, { fontSize: rFont(18, screenWidth) }]}
           numberOfLines={1}
         >
-          App Usage Details
+          App Usage & Policy
         </Text>
-        <View style={styles.headerSpacer} />
+
+        {/* Live Cache / Sync Status Pill */}
+        <View
+          style={[
+            styles.syncBadge,
+            { backgroundColor: isFromCache ? '#FEF3C7' : '#DCFCE7' },
+          ]}
+        >
+          <View
+            style={[
+              styles.syncDot,
+              { backgroundColor: isFromCache ? '#D97706' : '#16A34A' },
+            ]}
+          />
+          <Text
+            style={[
+              styles.syncBadgeText,
+              {
+                fontSize: rFont(10.5, screenWidth),
+                color: isFromCache ? '#B45309' : '#15803D',
+              },
+            ]}
+          >
+            {isFromCache ? 'Cached' : 'Live'}
+          </Text>
+        </View>
       </View>
 
       <ScrollView
@@ -502,12 +899,13 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => fetchAppUsageDetails(true)}
+            onRefresh={() => fetchAppUsageDetails(true, false)}
             colors={['#2563EB']}
             tintColor="#2563EB"
           />
         }
       >
+        {/* App Profile Hero Card */}
         <View
           style={[
             styles.appProfileCard,
@@ -520,7 +918,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               {
                 width: avatarSize,
                 height: avatarSize,
-                borderRadius: rScale(15, screenWidth),
+                borderRadius: rScale(16, screenWidth),
                 marginRight: rScale(14, screenWidth),
               },
             ]}
@@ -557,7 +955,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                   styles.statusText,
                   {
                     color: statusBadge.color,
-                    fontSize: rFont(12, screenWidth),
+                    fontSize: rFont(11.5, screenWidth),
                   },
                 ]}
               >
@@ -567,6 +965,72 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           </View>
         </View>
 
+        {/* Live Pending App Access Request Alert Banner (if Child requested access for this app) */}
+        {pendingAppRequest && (
+          <View
+            style={[
+              styles.pendingRequestBanner,
+              { padding: rScale(14, screenWidth) },
+            ]}
+          >
+            <View style={styles.pendingBannerTop}>
+              <View style={styles.pendingPulseDot} />
+              <Text
+                style={[
+                  styles.pendingBannerTitle,
+                  { fontSize: rFont(13.5, screenWidth) },
+                ]}
+              >
+                Child requested permission to open {app?.appName}
+              </Text>
+            </View>
+            <Text
+              style={[
+                styles.pendingBannerSub,
+                { fontSize: rFont(11.5, screenWidth) },
+              ]}
+            >
+              Approve temporarily (15m–2h) or permanently (Always Allowed), or
+              reject to keep blocked.
+            </Text>
+            <View style={styles.pendingBannerActions}>
+              <TouchableOpacity
+                disabled={respondingRequest}
+                onPress={() => handleRespondToPendingRequest('REJECTED')}
+                style={styles.pendingRejectBtn}
+              >
+                <Text
+                  style={[
+                    styles.pendingRejectText,
+                    { fontSize: rFont(12, screenWidth) },
+                  ]}
+                >
+                  Reject
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={respondingRequest}
+                onPress={() => {
+                  setSelectedApprovalType('TEMPORARY');
+                  setSelectedDurationMinutes(15);
+                  setIsApproveModalVisible(true);
+                }}
+                style={styles.pendingApproveBtn}
+              >
+                <Text
+                  style={[
+                    styles.pendingApproveText,
+                    { fontSize: rFont(12, screenWidth) },
+                  ]}
+                >
+                  Approve Access
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        {/* Single Effective Policy Controls */}
         {!isSystemOrDialer && (
           <View
             style={[
@@ -587,7 +1051,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             </Text>
 
             <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-              {/* Priority 2: Always Allowed Button (Disabled if Blocked or App Limit is active) */}
+              {/* Priority 2: Always Allowed Button */}
               <TouchableOpacity
                 disabled={
                   updatingPolicy || isBlocked || Boolean(activeLimitRule)
@@ -635,7 +1099,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                 </Text>
               </TouchableOpacity>
 
-              {/* Priority 3: Blocked Button (Disabled if Always Allowed or App Limit is active) */}
+              {/* Priority 3: Blocked Button */}
               <TouchableOpacity
                 disabled={
                   updatingPolicy ||
@@ -681,7 +1145,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                 </Text>
               </TouchableOpacity>
 
-              {/* Priority 4: App Limit Button (Disabled if Always Allowed or Blocked is active) */}
+              {/* Priority 4: App Limit Button */}
               <TouchableOpacity
                 disabled={updatingPolicy || isAlwaysAllowed || isBlocked}
                 onPress={handleOpenAppLimitForThisApp}
@@ -724,6 +1188,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           </View>
         )}
 
+        {/* Date Range Selector Tabs */}
         <View style={styles.dateSegmentBar}>
           <TouchableOpacity
             style={[
@@ -794,6 +1259,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           </TouchableOpacity>
         </View>
 
+        {/* EYE-CATCHING INTERACTIVE USAGE GRAPH CARD */}
         <View
           style={[
             styles.card,
@@ -811,17 +1277,39 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               >
                 Screen Time • {formatDisplayDate(resolvedDate)}
               </Text>
-              <Text
-                style={[
-                  styles.totalDurationHero,
-                  { fontSize: rFont(28, screenWidth) },
-                ]}
-              >
-                {formatDuration(usageData.totalMinutes)}
-              </Text>
+              <View style={styles.heroDurationRow}>
+                <Text
+                  style={[
+                    styles.totalDurationHero,
+                    { fontSize: rFont(28, screenWidth) },
+                  ]}
+                >
+                  {formatDuration(usageData.totalMinutes)}
+                </Text>
+
+                {/* vs 7-Day Average Insight Pill */}
+                <View
+                  style={[
+                    styles.comparisonPill,
+                    { backgroundColor: avgComparisonBadge.bg },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.comparisonPillText,
+                      {
+                        color: avgComparisonBadge.color,
+                        fontSize: rFont(10.8, screenWidth),
+                      },
+                    ]}
+                  >
+                    {avgComparisonBadge.text}
+                  </Text>
+                </View>
+              </View>
             </View>
 
-            {selectedTab === 'CUSTOM' && (
+            {selectedTab === 'CUSTOM' ? (
               <TouchableOpacity
                 style={styles.changeDateChip}
                 onPress={() => setIsCalendarVisible(true)}
@@ -835,12 +1323,124 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                   📅 Change Date
                 </Text>
               </TouchableOpacity>
+            ) : (
+              <Text
+                style={{
+                  color: '#9CA3AF',
+                  fontSize: rFont(10.5, screenWidth),
+                  fontWeight: '600',
+                }}
+              >
+                Synced {lastSyncedTimeText}
+              </Text>
+            )}
+          </View>
+
+          {/* Daily Limit Visual Progress Bar (when an App Time Limit is configured) */}
+          {configuredLimitMinutes !== null && configuredLimitMinutes > 0 && (
+            <View style={styles.limitProgressBox}>
+              <View style={styles.limitProgressHeader}>
+                <Text
+                  style={[
+                    styles.limitProgressLabel,
+                    { fontSize: rFont(11.5, screenWidth) },
+                  ]}
+                >
+                  ⏱ Daily Limit Usage:{' '}
+                  {formatDuration(usageData.totalMinutes)} /{' '}
+                  {formatDuration(configuredLimitMinutes)}
+                </Text>
+                <Text
+                  style={[
+                    styles.limitProgressPercent,
+                    {
+                      fontSize: rFont(11.5, screenWidth),
+                      color:
+                        usageData.totalMinutes >= configuredLimitMinutes
+                          ? '#DC2626'
+                          : '#2563EB',
+                    },
+                  ]}
+                >
+                  {Math.min(
+                    100,
+                    Math.round(
+                      (usageData.totalMinutes / configuredLimitMinutes) * 100,
+                    ),
+                  )}
+                  %
+                </Text>
+              </View>
+              <View style={styles.limitProgressTrack}>
+                <View
+                  style={[
+                    styles.limitProgressFill,
+                    {
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (usageData.totalMinutes / configuredLimitMinutes) *
+                            100,
+                        ),
+                      )}%`,
+                      backgroundColor:
+                        usageData.totalMinutes >= configuredLimitMinutes
+                          ? '#EF4444'
+                          : usageData.totalMinutes >=
+                            configuredLimitMinutes * 0.8
+                          ? '#F59E0B'
+                          : '#2563EB',
+                    },
+                  ]}
+                />
+              </View>
+            </View>
+          )}
+
+          {/* Interactive Selected Bar Tooltip Banner */}
+          <View style={styles.interactiveTooltipBar}>
+            {selectedSlotPoint ? (
+              <View style={styles.tooltipActiveRow}>
+                <Text
+                  style={[
+                    styles.tooltipTitle,
+                    { fontSize: rFont(12, screenWidth) },
+                  ]}
+                >
+                  🕒 {selectedSlotPoint.label} Window:{' '}
+                  <Text style={{ fontWeight: '800', color: '#1E40AF' }}>
+                    {formatDuration(selectedSlotPoint.minutes)}
+                  </Text>
+                </Text>
+                <Text
+                  style={[
+                    styles.tooltipShare,
+                    { fontSize: rFont(11.5, screenWidth) },
+                  ]}
+                >
+                  {usageData.totalMinutes > 0
+                    ? `${Math.round(
+                        (selectedSlotPoint.minutes / usageData.totalMinutes) *
+                          100,
+                      )}% of day`
+                    : '0% of day'}
+                </Text>
+              </View>
+            ) : (
+              <Text
+                style={[
+                  styles.tooltipHintText,
+                  { fontSize: rFont(11.5, screenWidth) },
+                ]}
+              >
+                💡 Tap any bar below to inspect hourly usage details
+              </Text>
             )}
           </View>
 
           {loading ? (
             <View
-              style={[styles.chartLoader, { height: rScale(150, screenWidth) }]}
+              style={[styles.chartLoader, { height: rScale(165, screenWidth) }]}
             >
               <ActivityIndicator color="#2563EB" />
             </View>
@@ -848,7 +1448,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             <View
               style={[
                 styles.chartContainer,
-                { height: rScale(155, screenWidth) },
+                { height: rScale(170, screenWidth) },
               ]}
             >
               <View style={styles.yAxisColumn}>
@@ -879,29 +1479,72 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               </View>
 
               <View style={styles.barsArea}>
+                {/* Subtle Horizontal Dashed Reference Lines */}
+                <View style={[styles.gridLine, { top: 18 }]} />
+                <View style={[styles.gridLine, { top: '52%' }]} />
+                <View style={[styles.gridLine, { bottom: 22 }]} />
+
                 {usageData.hourlyBreakdown.map((point, idx) => {
                   const heightPercent = Math.min(
                     100,
                     Math.round((point.minutes / maxChartMinutes) * 100),
                   );
+                  const isPeak =
+                    point.minutes > 0 && idx === peakSlotInfo.maxIdx;
+                  const isSelected = selectedBarIndex === idx;
+
+                  const barColor =
+                    point.minutes <= 0
+                      ? '#E5E7EB'
+                      : isSelected
+                      ? '#1D4ED8'
+                      : isPeak
+                      ? '#F59E0B'
+                      : heightPercent >= 60
+                      ? '#2563EB'
+                      : '#60A5FA';
+
                   return (
-                    <View key={idx} style={styles.barColumn}>
+                    <TouchableOpacity
+                      key={idx}
+                      activeOpacity={0.75}
+                      onPress={() =>
+                        setSelectedBarIndex(prev => (prev === idx ? null : idx))
+                      }
+                      style={[
+                        styles.barColumn,
+                        isSelected && styles.barColumnSelected,
+                      ]}
+                    >
                       <Text
                         style={[
                           styles.barTopValue,
-                          { fontSize: rFont(9.5, screenWidth) },
+                          {
+                            fontSize: rFont(9.5, screenWidth),
+                            color: isPeak
+                              ? '#D97706'
+                              : isSelected
+                              ? '#1D4ED8'
+                              : '#4B5563',
+                            fontWeight: isPeak || isSelected ? '800' : '600',
+                          },
                         ]}
                         numberOfLines={1}
                       >
-                        {point.minutes > 0 ? `${point.minutes}m` : ''}
+                        {isPeak
+                          ? `🔥${point.minutes}m`
+                          : point.minutes > 0
+                          ? `${point.minutes}m`
+                          : ''}
                       </Text>
                       <View
                         style={[
                           styles.barTrack,
                           {
                             width: barWidth,
-                            height: rScale(105, screenWidth),
+                            height: rScale(112, screenWidth),
                             borderRadius: barWidth / 2,
+                            backgroundColor: isSelected ? '#DBEAFE' : '#F3F4F6',
                           },
                         ]}
                       >
@@ -911,10 +1554,9 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                             {
                               height: `${Math.max(
                                 heightPercent,
-                                point.minutes > 0 ? 6 : 2,
+                                point.minutes > 0 ? 8 : 3,
                               )}%`,
-                              backgroundColor:
-                                point.minutes > 0 ? '#3B66F5' : '#E5E7EB',
+                              backgroundColor: barColor,
                               borderRadius: barWidth / 2,
                             },
                           ]}
@@ -928,59 +1570,149 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                               isSmallScreen ? 8.5 : 10,
                               screenWidth,
                             ),
+                            color: isSelected ? '#1D4ED8' : '#6B7280',
+                            fontWeight: isSelected ? '800' : '500',
                           },
                         ]}
                         numberOfLines={1}
                       >
                         {point.label}
                       </Text>
-                    </View>
+                    </TouchableOpacity>
                   );
                 })}
               </View>
             </View>
           )}
+
+          {/* Graph Color Legend */}
+          <View style={styles.chartLegendRow}>
+            <View style={styles.legendChip}>
+              <View
+                style={[styles.legendDot, { backgroundColor: '#60A5FA' }]}
+              />
+              <Text
+                style={[
+                  styles.legendChipText,
+                  { fontSize: rFont(10.5, screenWidth) },
+                ]}
+              >
+                Light
+              </Text>
+            </View>
+            <View style={styles.legendChip}>
+              <View
+                style={[styles.legendDot, { backgroundColor: '#2563EB' }]}
+              />
+              <Text
+                style={[
+                  styles.legendChipText,
+                  { fontSize: rFont(10.5, screenWidth) },
+                ]}
+              >
+                High
+              </Text>
+            </View>
+            <View style={styles.legendChip}>
+              <View
+                style={[styles.legendDot, { backgroundColor: '#F59E0B' }]}
+              />
+              <Text
+                style={[
+                  styles.legendChipText,
+                  { fontSize: rFont(10.5, screenWidth) },
+                ]}
+              >
+                🔥 Peak Slot
+              </Text>
+            </View>
+          </View>
         </View>
 
-        <View
-          style={[
-            styles.metricsRow,
-            { flexDirection: isSmallScreen ? 'column' : 'row' },
-          ]}
-        >
+        {/* 4-Grid Modern Analytics Metrics */}
+        <View style={styles.metricsGrid}>
           <View
-            style={[styles.metricBox, { padding: rScale(14, screenWidth) }]}
+            style={[styles.metricBox, { padding: rScale(13, screenWidth) }]}
           >
             <Text
               style={[
                 styles.metricLabel,
-                { fontSize: rFont(12.5, screenWidth) },
+                { fontSize: rFont(12, screenWidth) },
               ]}
             >
-              App Opens
+              🚀 App Opens
             </Text>
             <Text
-              style={[styles.metricValue, { fontSize: rFont(20, screenWidth) }]}
+              style={[
+                styles.metricValue,
+                { fontSize: rFont(19, screenWidth) },
+              ]}
             >
               {usageData.launchCount}x
             </Text>
           </View>
 
           <View
-            style={[styles.metricBox, { padding: rScale(14, screenWidth) }]}
+            style={[styles.metricBox, { padding: rScale(13, screenWidth) }]}
           >
             <Text
               style={[
                 styles.metricLabel,
-                { fontSize: rFont(12.5, screenWidth) },
+                { fontSize: rFont(12, screenWidth) },
               ]}
             >
-              Daily Average
+              📊 7-Day Average
             </Text>
             <Text
-              style={[styles.metricValue, { fontSize: rFont(20, screenWidth) }]}
+              style={[
+                styles.metricValue,
+                { fontSize: rFont(19, screenWidth) },
+              ]}
             >
               {formatDuration(usageData.dailyAverageMinutes)}
+            </Text>
+          </View>
+
+          <View
+            style={[styles.metricBox, { padding: rScale(13, screenWidth) }]}
+          >
+            <Text
+              style={[
+                styles.metricLabel,
+                { fontSize: rFont(12, screenWidth) },
+              ]}
+            >
+              🔥 Peak Window
+            </Text>
+            <Text
+              style={[
+                styles.metricValue,
+                { fontSize: rFont(17, screenWidth) },
+              ]}
+              numberOfLines={1}
+            >
+              {peakSlotInfo.maxMins > 0 ? peakSlotInfo.maxLabel : 'No Peak'}
+            </Text>
+          </View>
+
+          <View
+            style={[styles.metricBox, { padding: rScale(13, screenWidth) }]}
+          >
+            <Text
+              style={[
+                styles.metricLabel,
+                { fontSize: rFont(12, screenWidth) },
+              ]}
+            >
+              ⏱ Avg Session
+            </Text>
+            <Text
+              style={[
+                styles.metricValue,
+                { fontSize: rFont(19, screenWidth) },
+              ]}
+            >
+              {formatDuration(averageSessionMinutes)}
             </Text>
           </View>
         </View>
@@ -988,7 +1720,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
         <Text
           style={[styles.sectionTitle, { fontSize: rFont(13.5, screenWidth) }]}
         >
-          App Details & Restrictions
+          App Details & Active Policy
         </Text>
         <View
           style={[
@@ -1041,27 +1773,29 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             <Text
               style={[styles.detailKey, { fontSize: rFont(14, screenWidth) }]}
             >
-              Restriction Rule
+              Effective Policy
             </Text>
             <Text
-              style={[styles.detailVal, { fontSize: rFont(14, screenWidth) }]}
+              style={[
+                styles.detailVal,
+                { fontSize: rFont(14, screenWidth), color: statusBadge.color },
+              ]}
             >
               {isSystemOrDialer
-                ? 'Emergency / Dialer (Always Allowed)'
+                ? '🛡 System Protected (Always Allowed)'
                 : isAlwaysAllowed
-                ? 'Always Allowed (Exempt)'
+                ? '∞ Always Allowed (Priority 2)'
+                : activeTempCountdown
+                ? `⏱ Temp Unlocked (${activeTempCountdown} left)`
                 : isBlocked
-                ? 'Blocked'
+                ? '🚫 Blocked by Parent (Priority 3)'
                 : activeLimitRule
                 ? activeLimitRule.limitType === 'DOWNTIME'
-                  ? `Downtime (${activeLimitRule.downtimeStart} - ${activeLimitRule.downtimeEnd})`
-                  : `Daily Limit (${formatDuration(
-                      activeLimitRule.limitType === 'INDIVIDUAL_TIME'
-                        ? activeLimitRule.individualLimits?.[app.packageName] ||
-                            activeLimitRule.totalMinutes
-                        : activeLimitRule.totalMinutes,
+                  ? `⏱ Downtime (${activeLimitRule.downtimeStart} - ${activeLimitRule.downtimeEnd})`
+                  : `⏱ Daily Limit (${formatDuration(
+                      configuredLimitMinutes || 60,
                     )})`
-                : 'Unblocked'}
+                : '✓ Standard Access'}
             </Text>
           </View>
         </View>
@@ -1069,7 +1803,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
         <Text
           style={[styles.sectionTitle, { fontSize: rFont(13.5, screenWidth) }]}
         >
-          Usage Sessions
+          Usage Timeline Sessions ({usageData.sessions.length})
         </Text>
         <View
           style={[
@@ -1087,45 +1821,64 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               No usage sessions recorded for {formatDisplayDate(resolvedDate)}.
             </Text>
           ) : (
-            usageData.sessions.map((session, idx) => (
-              <View key={session.id}>
-                {idx > 0 && <View style={styles.divider} />}
-                <View style={styles.sessionRow}>
-                  <View style={styles.flexShrinkWrap}>
-                    <Text
-                      style={[
-                        styles.sessionTime,
-                        { fontSize: rFont(14.5, screenWidth) },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {session.startTime} – {session.endTime}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.sessionDevice,
-                        { fontSize: rFont(12, screenWidth) },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {device?.deviceName || 'Child Device'}
-                    </Text>
+            usageData.sessions.map((session, idx) => {
+              const sessionSharePercent =
+                usageData.totalMinutes > 0
+                  ? Math.min(
+                      100,
+                      Math.max(
+                        8,
+                        Math.round(
+                          (session.durationMinutes / usageData.totalMinutes) *
+                            100,
+                        ),
+                      ),
+                    )
+                  : 15;
+
+              return (
+                <View key={session.id || String(idx)}>
+                  {idx > 0 && <View style={styles.divider} />}
+                  <View style={styles.sessionRow}>
+                    <View style={styles.sessionDot} />
+                    <View style={styles.flexShrinkWrap}>
+                      <Text
+                        style={[
+                          styles.sessionTime,
+                          { fontSize: rFont(14, screenWidth) },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {session.startTime} – {session.endTime}
+                      </Text>
+                      <View style={styles.sessionMiniBarTrack}>
+                        <View
+                          style={[
+                            styles.sessionMiniBarFill,
+                            { width: `${sessionSharePercent}%` },
+                          ]}
+                        />
+                      </View>
+                    </View>
+                    <View style={styles.sessionDurPill}>
+                      <Text
+                        style={[
+                          styles.sessionDur,
+                          { fontSize: rFont(13, screenWidth) },
+                        ]}
+                      >
+                        {formatDuration(session.durationMinutes)}
+                      </Text>
+                    </View>
                   </View>
-                  <Text
-                    style={[
-                      styles.sessionDur,
-                      { fontSize: rFont(14, screenWidth) },
-                    ]}
-                  >
-                    {formatDuration(session.durationMinutes)}
-                  </Text>
                 </View>
-              </View>
-            ))
+              );
+            })
           )}
         </View>
       </ScrollView>
 
+      {/* Date Picker Modal */}
       <Modal
         visible={isCalendarVisible}
         transparent
@@ -1161,7 +1914,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                 { fontSize: rFont(12.5, screenWidth) },
               ]}
             >
-              Choose a day from the last 14 days
+              Choose a day from the last 14 days (instant cached playback)
             </Text>
 
             <View style={styles.dateGrid}>
@@ -1224,6 +1977,212 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           </View>
         </View>
       </Modal>
+
+      {/* Inline Approval Modal (Option A: Temporary vs Option B: Permanent) */}
+      <Modal
+        visible={isApproveModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setIsApproveModalVisible(false)}
+      >
+        <View
+          style={[
+            styles.modalBackdrop,
+            { paddingHorizontal: rScale(20, screenWidth) },
+          ]}
+        >
+          <View
+            style={[
+              styles.calendarCard,
+              {
+                padding: rScale(20, screenWidth),
+                maxWidth: isTablet ? 460 : undefined,
+              },
+            ]}
+          >
+            <Text
+              style={{
+                color: '#0F172A',
+                fontSize: rFont(17, screenWidth),
+                fontWeight: '800',
+                marginBottom: 12,
+              }}
+            >
+              Approve Access • {app?.appName}
+            </Text>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => setSelectedApprovalType('TEMPORARY')}
+              style={{
+                padding: rScale(13, screenWidth),
+                borderRadius: 14,
+                borderWidth: 1.5,
+                borderColor:
+                  selectedApprovalType === 'TEMPORARY' ? '#2563EB' : '#E2E8F0',
+                backgroundColor:
+                  selectedApprovalType === 'TEMPORARY'
+                    ? '#EFF6FF'
+                    : 'transparent',
+                marginBottom: 12,
+              }}
+            >
+              <Text
+                style={{
+                  color: '#0F172A',
+                  fontSize: rFont(14, screenWidth),
+                  fontWeight: '700',
+                }}
+              >
+                ⏱ Option A: Temporary Access
+              </Text>
+              <Text
+                style={{
+                  color: '#64748B',
+                  fontSize: rFont(11.5, screenWidth),
+                  marginTop: 3,
+                }}
+              >
+                Unlocks temporarily and automatically restores BLOCK when time
+                expires.
+              </Text>
+              {selectedApprovalType === 'TEMPORARY' && (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    marginTop: 10,
+                  }}
+                >
+                  {(
+                    [
+                      { mins: 15, label: '15m' },
+                      { mins: 30, label: '30m' },
+                      { mins: 60, label: '1h' },
+                      { mins: 120, label: '2h' },
+                    ] as const
+                  ).map(opt => {
+                    const active = selectedDurationMinutes === opt.mins;
+                    return (
+                      <TouchableOpacity
+                        key={opt.mins}
+                        onPress={() => setSelectedDurationMinutes(opt.mins)}
+                        style={{
+                          paddingHorizontal: 12,
+                          paddingVertical: 6,
+                          borderRadius: 9,
+                          backgroundColor: active ? '#2563EB' : '#E2E8F0',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: active ? '#FFFFFF' : '#334155',
+                            fontSize: rFont(12, screenWidth),
+                            fontWeight: '700',
+                          }}
+                        >
+                          {opt.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => setSelectedApprovalType('PERMANENT')}
+              style={{
+                padding: rScale(13, screenWidth),
+                borderRadius: 14,
+                borderWidth: 1.5,
+                borderColor:
+                  selectedApprovalType === 'PERMANENT' ? '#059669' : '#E2E8F0',
+                backgroundColor:
+                  selectedApprovalType === 'PERMANENT'
+                    ? '#ECFDF5'
+                    : 'transparent',
+                marginBottom: 16,
+              }}
+            >
+              <Text
+                style={{
+                  color: '#0F172A',
+                  fontSize: rFont(14, screenWidth),
+                  fontWeight: '700',
+                }}
+              >
+                ∞ Option B: Permanent Access
+              </Text>
+              <Text
+                style={{
+                  color: '#64748B',
+                  fontSize: rFont(11.5, screenWidth),
+                  marginTop: 3,
+                }}
+              >
+                Moves {app?.appName} to Always Allowed (∞ Priority 2).
+              </Text>
+            </TouchableOpacity>
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                onPress={() => setIsApproveModalVisible(false)}
+                style={{
+                  flex: 1,
+                  paddingVertical: 11,
+                  borderRadius: 12,
+                  backgroundColor: '#F1F5F9',
+                  alignItems: 'center',
+                }}
+              >
+                <Text
+                  style={{
+                    color: '#334155',
+                    fontSize: rFont(13.5, screenWidth),
+                    fontWeight: '700',
+                  }}
+                >
+                  Cancel
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                disabled={respondingRequest}
+                onPress={() =>
+                  handleRespondToPendingRequest(
+                    'APPROVED',
+                    selectedApprovalType,
+                    selectedDurationMinutes,
+                  )
+                }
+                style={{
+                  flex: 1.4,
+                  paddingVertical: 11,
+                  borderRadius: 12,
+                  backgroundColor:
+                    selectedApprovalType === 'PERMANENT'
+                      ? '#059669'
+                      : '#2563EB',
+                  alignItems: 'center',
+                }}
+              >
+                <Text
+                  style={{
+                    color: '#FFFFFF',
+                    fontSize: rFont(13.5, screenWidth),
+                    fontWeight: '700',
+                  }}
+                >
+                  Confirm Approval
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -1252,9 +2211,24 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontWeight: '700',
     color: '#111827',
+    flex: 1,
+    marginLeft: 10,
   },
-  headerSpacer: {
-    width: 28,
+  syncBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    gap: 5,
+  },
+  syncDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  syncBadgeText: {
+    fontWeight: '800',
   },
   scrollContent: {
     flexGrow: 1,
@@ -1296,6 +2270,61 @@ const styles = StyleSheet.create({
   statusText: {
     fontWeight: '700',
   },
+  pendingRequestBanner: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1.5,
+    borderColor: '#FECACA',
+    borderRadius: 18,
+    marginBottom: 14,
+  },
+  pendingBannerTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pendingPulseDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    backgroundColor: '#EF4444',
+  },
+  pendingBannerTitle: {
+    fontWeight: '800',
+    color: '#991B1B',
+    flex: 1,
+  },
+  pendingBannerSub: {
+    color: '#B91C1C',
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  pendingBannerActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  pendingRejectBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+  },
+  pendingRejectText: {
+    color: '#DC2626',
+    fontWeight: '700',
+  },
+  pendingApproveBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#2563EB',
+  },
+  pendingApproveText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
   dateSegmentBar: {
     flexDirection: 'row',
     backgroundColor: '#E5E7EB',
@@ -1330,17 +2359,31 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
-    marginBottom: 16,
+    marginBottom: 12,
     gap: 8,
   },
   cardSubLabel: {
     color: '#6B7280',
     fontWeight: '500',
   },
+  heroDurationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 2,
+  },
   totalDurationHero: {
     fontWeight: '800',
     color: '#111827',
-    marginTop: 2,
+  },
+  comparisonPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  comparisonPillText: {
+    fontWeight: '700',
   },
   changeDateChip: {
     backgroundColor: '#EFF6FF',
@@ -1352,40 +2395,106 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#2563EB',
   },
+  limitProgressBox: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  limitProgressHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  limitProgressLabel: {
+    color: '#334155',
+    fontWeight: '600',
+  },
+  limitProgressPercent: {
+    fontWeight: '800',
+  },
+  limitProgressTrack: {
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#E2E8F0',
+    overflow: 'hidden',
+  },
+  limitProgressFill: {
+    height: '100%',
+    borderRadius: 4,
+  },
+  interactiveTooltipBar: {
+    backgroundColor: '#EFF6FF',
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    marginBottom: 10,
+  },
+  tooltipActiveRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  tooltipTitle: {
+    color: '#1E3A8A',
+    fontWeight: '600',
+  },
+  tooltipShare: {
+    color: '#2563EB',
+    fontWeight: '700',
+  },
+  tooltipHintText: {
+    color: '#3B82F6',
+    fontWeight: '500',
+  },
   chartLoader: {
     justifyContent: 'center',
     alignItems: 'center',
   },
   chartContainer: {
     flexDirection: 'row',
-    paddingTop: 8,
+    paddingTop: 6,
   },
   yAxisColumn: {
     justifyContent: 'space-between',
-    paddingBottom: 20,
+    paddingBottom: 22,
     marginRight: 8,
   },
   axisLabel: {
     color: '#9CA3AF',
+    fontWeight: '600',
   },
   barsArea: {
     flex: 1,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-end',
+    position: 'relative',
+  },
+  gridLine: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 1,
+    backgroundColor: '#F1F5F9',
   },
   barColumn: {
     flex: 1,
     alignItems: 'center',
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  barColumnSelected: {
+    backgroundColor: '#EFF6FF',
   },
   barTopValue: {
-    color: '#4B5563',
-    fontWeight: '600',
     marginBottom: 4,
-    height: 13,
+    height: 14,
   },
   barTrack: {
-    backgroundColor: '#F3F4F6',
     justifyContent: 'flex-end',
     overflow: 'hidden',
   },
@@ -1393,26 +2502,52 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   xAxisLabel: {
-    color: '#6B7280',
     marginTop: 6,
   },
-  metricsRow: {
-    gap: 12,
+  chartLegendRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 14,
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#F3F4F6',
+  },
+  legendChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  legendDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  legendChipText: {
+    color: '#6B7280',
+    fontWeight: '600',
+  },
+  metricsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    gap: 10,
     marginBottom: 14,
   },
   metricBox: {
-    flex: 1,
+    width: '48%',
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
   },
   metricLabel: {
     color: '#6B7280',
-    fontWeight: '500',
+    fontWeight: '600',
   },
   metricValue: {
-    fontWeight: '700',
+    fontWeight: '800',
     color: '#111827',
-    marginTop: 4,
+    marginTop: 5,
   },
   sectionTitle: {
     fontWeight: '600',
@@ -1434,7 +2569,7 @@ const styles = StyleSheet.create({
   detailVal: {
     color: '#111827',
     fontWeight: '600',
-    maxWidth: '60%',
+    maxWidth: '62%',
     textAlign: 'right',
   },
   divider: {
@@ -1450,19 +2585,40 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 10,
+    paddingVertical: 11,
     gap: 10,
+  },
+  sessionDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#2563EB',
   },
   sessionTime: {
     fontWeight: '600',
     color: '#111827',
   },
-  sessionDevice: {
-    color: '#6B7280',
-    marginTop: 2,
+  sessionMiniBarTrack: {
+    height: 5,
+    backgroundColor: '#F1F5F9',
+    borderRadius: 3,
+    marginTop: 5,
+    width: '85%',
+    overflow: 'hidden',
+  },
+  sessionMiniBarFill: {
+    height: '100%',
+    backgroundColor: '#60A5FA',
+    borderRadius: 3,
+  },
+  sessionDurPill: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
   },
   sessionDur: {
-    fontWeight: '700',
+    fontWeight: '800',
     color: '#2563EB',
   },
   modalBackdrop: {

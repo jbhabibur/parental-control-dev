@@ -48,6 +48,21 @@ export interface DeviceAlertSummary {
   lastTurnedOnText?: string;
 }
 
+export interface PermissionRequestItem {
+  id: string;
+  childDeviceId: string;
+  type: 'APP_ACCESS' | 'APP_INSTALL' | 'APP_UNINSTALL';
+  packageName: string | null;
+  appName: string | null;
+  reason: string | null;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  approvalType?: 'TEMPORARY' | 'PERMANENT' | null;
+  approvedDurationMinutes?: number | null;
+  expiresAt?: string | null;
+  respondedAt?: string | null;
+  createdAt: string;
+}
+
 export interface ChildDevice {
   id: string;
   hardwareId: string;
@@ -64,12 +79,17 @@ export interface ChildDevice {
     uninstalled: number;
     blocked?: number;
     alwaysAllowed?: number;
+    limited?: number;
+    temporarilyUnlocked?: number;
   };
   installedApps?: AppItem[];
   uninstalledApps?: AppItem[];
   blockedPackages?: string[];
   allowedPackages?: string[];
   alwaysAllowedPackages?: string[];
+  temporarilyUnlockedPackages?: string[];
+  temporaryUnlocks?: Record<string, number>;
+  permissionRequests?: PermissionRequestItem[];
   appLimitRules?: any[];
   todayUsageByPackage?: Record<string, number>;
   alertSummary?: DeviceAlertSummary;
@@ -238,6 +258,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [fetching, setFetching] = useState<boolean>(false);
   const [unbindingId, setUnbindingId] = useState<string | null>(null);
+  const [nowEpochMs, setNowEpochMs] = useState<number>(Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowEpochMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   const theme = DASHBOARD_THEMES[themeKey];
 
@@ -378,21 +406,75 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     };
 
     const handlePermissionRequest = (payload: {
+      request?: PermissionRequestItem;
       device?: { id?: string };
     }) => {
-      const targetId = payload?.device?.id;
+      const targetId =
+        payload?.device?.id || payload?.request?.childDeviceId;
       if (!targetId) return;
+      const incomingReq = payload?.request;
       setDevices(prev =>
         prev.map(device => {
           if (device.id !== targetId) return device;
-          const prevUnread = device.alertSummary?.unreadCount ?? 0;
-          const prevPending = device.alertSummary?.pendingRequestsCount ?? 0;
+          const existingList = Array.isArray(device.permissionRequests)
+            ? device.permissionRequests
+            : [];
+          const alreadyInList = incomingReq
+            ? existingList.some(r => r.id === incomingReq.id)
+            : false;
+          const nextRequests = incomingReq
+            ? alreadyInList
+              ? existingList.map(r =>
+                  r.id === incomingReq.id ? incomingReq : r,
+                )
+              : [incomingReq, ...existingList]
+            : existingList;
+          const nextPendingCount = nextRequests.filter(
+            r => r.status === 'PENDING',
+          ).length;
+          const prevDeviceOn =
+            device.alertSummary?.deviceOnCount ?? (device.isActive ? 1 : 0);
           return {
             ...device,
+            permissionRequests: nextRequests,
             alertSummary: {
               ...device.alertSummary,
-              unreadCount: prevUnread + 1,
-              pendingRequestsCount: prevPending + 1,
+              unreadCount: nextPendingCount + prevDeviceOn,
+              pendingRequestsCount: nextPendingCount,
+            },
+          };
+        }),
+      );
+    };
+
+    const handlePermissionRequestUpdated = (payload: {
+      request?: PermissionRequestItem;
+      deviceId?: string;
+    }) => {
+      const updatedReq = payload?.request;
+      const targetId = payload?.deviceId || updatedReq?.childDeviceId;
+      if (!targetId || !updatedReq) return;
+      setDevices(prev =>
+        prev.map(device => {
+          if (device.id !== targetId) return device;
+          const existingList = Array.isArray(device.permissionRequests)
+            ? device.permissionRequests
+            : [];
+          const nextRequests = existingList.some(r => r.id === updatedReq.id)
+            ? existingList.map(r => (r.id === updatedReq.id ? updatedReq : r))
+            : [updatedReq, ...existingList];
+          const nextPendingCount = nextRequests.filter(
+            r => r.status === 'PENDING',
+          ).length;
+          const prevDeviceOn =
+            device.alertSummary?.deviceOnCount ?? (device.isActive ? 1 : 0);
+          return {
+            ...device,
+            permissionRequests: nextRequests,
+            alertSummary: {
+              ...device.alertSummary,
+              unreadCount: nextPendingCount + prevDeviceOn,
+              pendingRequestsCount: nextPendingCount,
             },
           };
         }),
@@ -466,6 +548,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     socket.on('parent:usage_synced', handleUsageSynced);
     socket.on('parent:device_bound', handleDeviceBound);
     socket.on('parent:permission_request', handlePermissionRequest);
+    socket.on(
+      'parent:permission_request_updated',
+      handlePermissionRequestUpdated,
+    );
     socket.on('parent:permission_off', handleDeviceAlert);
     socket.on('device:status', handleDeviceStatus);
     socket.on('device:alert', handleDeviceAlert);
@@ -478,6 +564,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       socket.off('parent:usage_synced', handleUsageSynced);
       socket.off('parent:device_bound', handleDeviceBound);
       socket.off('parent:permission_request', handlePermissionRequest);
+      socket.off(
+        'parent:permission_request_updated',
+        handlePermissionRequestUpdated,
+      );
       socket.off('parent:permission_off', handleDeviceAlert);
       socket.off('device:status', handleDeviceStatus);
       socket.off('device:alert', handleDeviceAlert);
@@ -531,20 +621,58 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       (selectedChild.isActive ? 1 : 0)
     : 0;
 
-  const missingPermissionsCount = selectedChild
-    ? selectedChild.alertSummary?.missingPermissionsCount ?? 0
-    : 0;
+  const childRequests = useMemo<PermissionRequestItem[]>(() => {
+    return Array.isArray(selectedChild?.permissionRequests)
+      ? selectedChild!.permissionRequests!
+      : [];
+  }, [selectedChild]);
+
+  const pendingRequestsList = useMemo<PermissionRequestItem[]>(() => {
+    return childRequests.filter(r => r.status === 'PENDING');
+  }, [childRequests]);
 
   const pendingRequestsCount = selectedChild
-    ? selectedChild.alertSummary?.pendingRequestsCount ?? 0
+    ? pendingRequestsList.length ||
+      (selectedChild.alertSummary?.pendingRequestsCount ?? 0)
     : 0;
 
-  const totalAlertCount = selectedChild
-    ? selectedChild.alertSummary?.unreadCount ??
-      deviceOnCount + missingPermissionsCount + pendingRequestsCount
-    : 0;
+  const latestAccessRequest = useMemo<PermissionRequestItem | null>(() => {
+    if (pendingRequestsList.length > 0) {
+      return pendingRequestsList[0];
+    }
+    return childRequests.length > 0 ? childRequests[0] : null;
+  }, [pendingRequestsList, childRequests]);
 
-  const handleOpenDeviceAlerts = () => {
+  const activeTempUnlockOverview = useMemo(() => {
+    const unlocks = selectedChild?.temporaryUnlocks || {};
+    const entries = Object.entries(unlocks)
+      .map(([pkg, untilMs]) => ({ pkg, untilMs: Number(untilMs) }))
+      .filter(item => Number.isFinite(item.untilMs) && item.untilMs > nowEpochMs)
+      .sort((a, b) => a.untilMs - b.untilMs);
+
+    if (entries.length === 0) return null;
+    const first = entries[0];
+    const diffSec = Math.max(0, Math.floor((first.untilMs - nowEpochMs) / 1000));
+    const mins = Math.floor(diffSec / 60);
+    const secs = diffSec % 60;
+    const matchedApp = (selectedChild?.installedApps || []).find(
+      a => a.packageName === first.pkg,
+    );
+    return {
+      appName: matchedApp?.appName || first.pkg,
+      countdownText: `${String(mins).padStart(2, '0')}:${String(secs).padStart(
+        2,
+        '0',
+      )}`,
+      totalActive: entries.length,
+    };
+  }, [selectedChild, nowEpochMs]);
+
+  const totalAlertCount = deviceOnCount + pendingRequestsCount;
+
+  const handleOpenDeviceAlerts = (
+    initialTab: 'all' | 'device' | 'permissions' = 'all',
+  ) => {
     if (!selectedChild) {
       Alert.alert('No Child Device', 'Please add a child device first.');
       return;
@@ -552,7 +680,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
 
     navigation.navigate('DeviceAlerts', {
       device: selectedChild,
-      missingPermissionsCount,
+      missingPermissionsCount: pendingRequestsCount,
+      initialTab,
     });
   };
 
@@ -572,6 +701,16 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     }
 
     navigation.navigate('ChildDeviceDetails', { device: selectedChild });
+  };
+
+  const formatRequestTimeShort = (isoDate?: string): string => {
+    if (!isoDate) return 'Just now';
+    const d = new Date(isoDate);
+    if (Number.isNaN(d.getTime())) return 'Just now';
+    return d.toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
   };
 
   const avatarSize = rScale(isSmallScreen ? 36 : 40, screenWidth);
@@ -697,7 +836,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             <TouchableOpacity
               style={styles.headerIconBtn}
               activeOpacity={0.8}
-              onPress={handleOpenDeviceAlerts}
+              onPress={() => handleOpenDeviceAlerts('all')}
             >
               <Text style={{ fontSize: rFont(19, screenWidth) }}>🔔</Text>
               {totalAlertCount > 0 && <View style={styles.bellRedDot} />}
@@ -1288,57 +1427,186 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   )}
                 </TouchableOpacity>
 
-                {/* Device Alerts Card */}
-                <TouchableOpacity
+                {/* Modern Industry-Standard Device Alerts Card (with App Access Requests + Live Overview & Countdown) */}
+                <View
                   style={[
                     styles.alertsCard,
                     {
-                      padding: rScale(14, screenWidth),
+                      padding: rScale(15, screenWidth),
                       backgroundColor: theme.cardBg,
-                      borderColor: theme.border,
+                      borderColor:
+                        pendingRequestsCount > 0 ? '#EF4444' : theme.border,
+                      borderWidth: pendingRequestsCount > 0 ? 1.5 : 1,
                     },
                   ]}
-                  activeOpacity={0.9}
-                  onPress={handleOpenDeviceAlerts}
                 >
-                  <View style={styles.alertsHeaderRow}>
-                    <Text
-                      style={[
-                        styles.alertsHeading,
-                        {
-                          color: theme.textPrimary,
-                          fontSize: rFont(15.5, screenWidth),
-                        },
-                      ]}
+                  {/* Card Header */}
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    onPress={() => handleOpenDeviceAlerts('all')}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: rScale(12, screenWidth),
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 10,
+                      }}
                     >
-                      Device Alerts
-                    </Text>
-                    <View style={styles.alertsRedDot} />
-                  </View>
-
-                  <View style={styles.alertLine}>
-                    <View style={styles.alertLineLeft}>
-                      <View style={styles.amberDot} />
-                      <View style={styles.alertLineTexts}>
+                      <View
+                        style={{
+                          width: rScale(34, screenWidth),
+                          height: rScale(34, screenWidth),
+                          borderRadius: rScale(10, screenWidth),
+                          backgroundColor:
+                            totalAlertCount > 0 ? '#FEF2F2' : theme.primarySoft,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Text style={{ fontSize: rFont(17, screenWidth) }}>
+                          🔔
+                        </Text>
+                        {totalAlertCount > 0 && (
+                          <View
+                            style={{
+                              position: 'absolute',
+                              top: 4,
+                              right: 4,
+                              width: 8,
+                              height: 8,
+                              borderRadius: 4,
+                              backgroundColor: '#EF4444',
+                            }}
+                          />
+                        )}
+                      </View>
+                      <View>
                         <Text
                           style={[
-                            styles.alertLineTitle,
+                            styles.alertsHeading,
                             {
                               color: theme.textPrimary,
-                              fontSize: rFont(14, screenWidth),
+                              fontSize: rFont(15.5, screenWidth),
                             },
                           ]}
+                        >
+                          Device Alerts
+                        </Text>
+                        <Text
+                          style={{
+                            color: theme.textSecondary,
+                            fontSize: rFont(11.5, screenWidth),
+                            marginTop: 1,
+                          }}
+                        >
+                          Real-time status & app access requests
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      {totalAlertCount > 0 && (
+                        <View
+                          style={{
+                            backgroundColor:
+                              pendingRequestsCount > 0
+                                ? '#EF4444'
+                                : theme.primary,
+                            paddingHorizontal: 9,
+                            paddingVertical: 3,
+                            borderRadius: 999,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: '#FFFFFF',
+                              fontSize: rFont(11, screenWidth),
+                              fontWeight: '800',
+                            }}
+                          >
+                            {totalAlertCount} Active
+                          </Text>
+                        </View>
+                      )}
+                      <Text
+                        style={{
+                          color: theme.textSecondary,
+                          fontSize: rFont(20, screenWidth),
+                        }}
+                      >
+                        ›
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+
+                  {/* Row 1: Device On Alert */}
+                  <TouchableOpacity
+                    activeOpacity={0.8}
+                    onPress={() => handleOpenDeviceAlerts('device')}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingVertical: rScale(10, screenWidth),
+                      paddingHorizontal: rScale(11, screenWidth),
+                      borderRadius: 12,
+                      backgroundColor: theme.screenBg,
+                      marginBottom: rScale(9, screenWidth),
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        flex: 1,
+                        marginRight: 10,
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: rScale(32, screenWidth),
+                          height: rScale(32, screenWidth),
+                          borderRadius: rScale(9, screenWidth),
+                          backgroundColor: selectedChild.isActive
+                            ? '#DCFCE7'
+                            : '#F3F4F6',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          marginRight: 10,
+                        }}
+                      >
+                        <Text style={{ fontSize: rFont(15, screenWidth) }}>
+                          ⚡
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={{
+                            color: theme.textPrimary,
+                            fontSize: rFont(13.8, screenWidth),
+                            fontWeight: '700',
+                          }}
                         >
                           Device On
                         </Text>
                         <Text
-                          style={[
-                            styles.alertLineDesc,
-                            {
-                              color: theme.textSecondary,
-                              fontSize: rFont(12, screenWidth),
-                            },
-                          ]}
+                          style={{
+                            color: theme.textSecondary,
+                            fontSize: rFont(11.8, screenWidth),
+                            marginTop: 2,
+                          }}
                           numberOfLines={1}
                         >
                           {selectedChild.alertSummary?.lastTurnedOnText ||
@@ -1346,7 +1614,16 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         </Text>
                       </View>
                     </View>
-                    <View style={styles.redCountCircle}>
+
+                    <View
+                      style={[
+                        styles.redCountCircle,
+                        {
+                          backgroundColor:
+                            deviceOnCount > 0 ? '#10B981' : '#9CA3AF',
+                        },
+                      ]}
+                    >
                       <Text
                         style={[
                           styles.redCountCircleText,
@@ -1356,35 +1633,212 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         {deviceOnCount}
                       </Text>
                     </View>
-                  </View>
+                  </TouchableOpacity>
 
-                  <View style={styles.alertLine}>
-                    <View style={styles.alertLineLeft}>
-                      <View style={styles.amberDot} />
-                      <Text
-                        style={[
-                          styles.alertLineTitle,
-                          {
-                            color: theme.textPrimary,
-                            fontSize: rFont(14, screenWidth),
-                          },
-                        ]}
+                  {/* Row 2: App Access Requests (Replaces Permissions Missing + Live Overview & Countdown) */}
+                  <TouchableOpacity
+                    activeOpacity={0.8}
+                    onPress={() => handleOpenDeviceAlerts('permissions')}
+                    style={{
+                      paddingVertical: rScale(11, screenWidth),
+                      paddingHorizontal: rScale(11, screenWidth),
+                      borderRadius: 12,
+                      backgroundColor:
+                        pendingRequestsCount > 0 ? '#FEF2F2' : theme.screenBg,
+                      borderWidth: pendingRequestsCount > 0 ? 1 : 0,
+                      borderColor: '#FECACA',
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          flex: 1,
+                          marginRight: 10,
+                        }}
                       >
-                        Permissions missing
-                      </Text>
-                    </View>
-                    <View style={styles.redCountCircle}>
-                      <Text
-                        style={[
-                          styles.redCountCircleText,
-                          { fontSize: rFont(11.5, screenWidth) },
-                        ]}
+                        <View
+                          style={{
+                            width: rScale(32, screenWidth),
+                            height: rScale(32, screenWidth),
+                            borderRadius: rScale(9, screenWidth),
+                            backgroundColor:
+                              pendingRequestsCount > 0
+                                ? '#FEE2E2'
+                                : theme.primarySoft,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            marginRight: 10,
+                          }}
+                        >
+                          <Text style={{ fontSize: rFont(15, screenWidth) }}>
+                            🛡️
+                          </Text>
+                        </View>
+
+                        <View style={{ flex: 1 }}>
+                          <View
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 6,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                color: theme.textPrimary,
+                                fontSize: rFont(13.8, screenWidth),
+                                fontWeight: '700',
+                              }}
+                            >
+                              App Access Requests
+                            </Text>
+                            {pendingRequestsCount > 0 && (
+                              <View
+                                style={{
+                                  width: 7,
+                                  height: 7,
+                                  borderRadius: 3.5,
+                                  backgroundColor: '#EF4444',
+                                }}
+                              />
+                            )}
+                          </View>
+
+                          {/* Compact Latest Request Overview */}
+                          <Text
+                            style={{
+                              color:
+                                pendingRequestsCount > 0
+                                  ? '#B91C1C'
+                                  : theme.textSecondary,
+                              fontSize: rFont(11.8, screenWidth),
+                              fontWeight:
+                                pendingRequestsCount > 0 ? '600' : '400',
+                              marginTop: 2,
+                            }}
+                            numberOfLines={1}
+                          >
+                            {pendingRequestsCount > 0 && latestAccessRequest
+                              ? `Latest: ${
+                                  latestAccessRequest.appName ||
+                                  latestAccessRequest.packageName
+                                } • ${formatRequestTimeShort(
+                                  latestAccessRequest.createdAt,
+                                )}${
+                                  pendingRequestsCount > 1
+                                    ? ` (+${pendingRequestsCount - 1} more)`
+                                    : ''
+                                }`
+                              : latestAccessRequest
+                              ? `Last: ${
+                                  latestAccessRequest.appName ||
+                                  latestAccessRequest.packageName
+                                } (${latestAccessRequest.status})`
+                              : 'No pending app access requests'}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                        }}
                       >
-                        {missingPermissionsCount}
-                      </Text>
+                        <View
+                          style={[
+                            styles.redCountCircle,
+                            {
+                              backgroundColor:
+                                pendingRequestsCount > 0
+                                  ? '#EF4444'
+                                  : '#9CA3AF',
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.redCountCircleText,
+                              { fontSize: rFont(11.5, screenWidth) },
+                            ]}
+                          >
+                            {pendingRequestsCount}
+                          </Text>
+                        </View>
+                        <Text
+                          style={{
+                            color: theme.textSecondary,
+                            fontSize: rFont(18, screenWidth),
+                          }}
+                        >
+                          ›
+                        </Text>
+                      </View>
                     </View>
-                  </View>
-                </TouchableOpacity>
+
+                    {/* Live Countdown Pill if a Temporary Access approval is currently active */}
+                    {activeTempUnlockOverview && (
+                      <View
+                        style={{
+                          marginTop: 8,
+                          paddingTop: 8,
+                          borderTopWidth: 1,
+                          borderTopColor:
+                            pendingRequestsCount > 0
+                              ? '#FECACA'
+                              : theme.border,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: '#059669',
+                            fontSize: rFont(11.5, screenWidth),
+                            fontWeight: '700',
+                          }}
+                          numberOfLines={1}
+                        >
+                          ⏱ Active Temp Access:{' '}
+                          {activeTempUnlockOverview.appName}
+                          {activeTempUnlockOverview.totalActive > 1
+                            ? ` (+${
+                                activeTempUnlockOverview.totalActive - 1
+                              } more)`
+                            : ''}
+                        </Text>
+                        <View
+                          style={{
+                            backgroundColor: '#D1FAE5',
+                            paddingHorizontal: 8,
+                            paddingVertical: 2,
+                            borderRadius: 6,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: '#047857',
+                              fontSize: rFont(11, screenWidth),
+                              fontWeight: '800',
+                            }}
+                          >
+                            {activeTempUnlockOverview.countdownText} left
+                          </Text>
+                        </View>
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                </View>
 
                 {/* Screen Time & Apps (Only App Management) */}
                 <View style={styles.sectionHeader}>

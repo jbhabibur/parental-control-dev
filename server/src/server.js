@@ -6,6 +6,7 @@ import app from "./app.js";
 import { connectDatabase } from "./config/database.js";
 import env from "./config/dotenv.js";
 import initializeSocket from "./config/socket.js";
+import { expireTemporaryAppUnlocks } from "./controllers/permission-request.controller.js";
 
 const startServer = async () => {
   try {
@@ -20,6 +21,12 @@ const startServer = async () => {
 
     // Make Socket.IO available to Express controllers
     app.set("io", io);
+
+    // Periodically sweep expired temporary app approvals every 10 seconds
+    // so expired temporary unlocks automatically restore BLOCK policy & notify devices
+    setInterval(() => {
+      expireTemporaryAppUnlocks(io).catch(() => null);
+    }, 10000);
 
     // Start HTTP + Socket.IO server
     httpServer.listen(env.PORT, () => {

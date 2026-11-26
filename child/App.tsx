@@ -54,6 +54,7 @@ interface CachedPolicyData {
   allowedPackages?: string[];
   appLimitRules?: any[];
   appLimitRulesJson?: string;
+  temporaryUnlocksJson?: string;
 }
 
 interface InstalledAppsNativeModule {
@@ -70,6 +71,12 @@ interface InstalledAppsNativeModule {
     blockedPackages: string[];
     allowedPackages: string[];
     appLimitRulesJson: string;
+    temporaryUnlocksJson?: string;
+    pendingRequestPackages?: string[];
+    serverBaseUrl?: string;
+    childDeviceId?: string;
+    hardwareId?: string;
+    sessionToken?: string;
   }): Promise<boolean>;
   getCachedPolicy(): Promise<CachedPolicyData | null>;
   getTodayUsageSessions(): Promise<any[]>;
@@ -111,6 +118,9 @@ function ChildHomeContent(): React.JSX.Element {
   const [blockedPackages, setBlockedPackages] = useState<string[]>([]);
   const [allowedPackages, setAllowedPackages] = useState<string[]>([]);
   const [appLimitRules, setAppLimitRules] = useState<any[]>([]);
+  const [temporaryUnlocks, setTemporaryUnlocks] = useState<
+    Record<string, number>
+  >({});
 
   const appsRef = useRef<InstalledAppItem[]>([]);
   appsRef.current = apps;
@@ -202,16 +212,35 @@ function ChildHomeContent(): React.JSX.Element {
         })
         .filter((r: any) => r.targetPackages.length > 0 && r.isActive !== false);
 
+      const rawTempUnlocks: Record<string, number> =
+        policy.temporaryUnlocks && typeof policy.temporaryUnlocks === 'object'
+          ? policy.temporaryUnlocks
+          : {};
+      const nowMs = Date.now();
+      const activeTempUnlocks: Record<string, number> = {};
+      Object.entries(rawTempUnlocks).forEach(([pkg, untilMs]) => {
+        const num = Number(untilMs);
+        if (
+          pkg &&
+          !alwaysSet.has(pkg) &&
+          Number.isFinite(num) &&
+          num > nowMs
+        ) {
+          activeTempUnlocks[pkg] = num;
+        }
+      });
+
       setHasServerPolicy(true);
       setIsDeviceLocked(nextLocked);
       setAlwaysAllowedPackages(nextAlwaysAllowed);
       setBlockedPackages(nextBlocked);
       setAllowedPackages(nextAllowed);
       setAppLimitRules(sanitizedRules);
+      setTemporaryUnlocks(activeTempUnlocks);
 
       if (InstalledAppsModule?.syncPolicyCache) {
         try {
-          await InstalledAppsModule.syncPolicyCache({
+          const syncPayload: any = {
             isLocked: nextLocked,
             allowAppInstall: nextAllowInstall,
             allowUninstall: nextAllowUninstall,
@@ -219,7 +248,33 @@ function ChildHomeContent(): React.JSX.Element {
             blockedPackages: nextBlocked,
             allowedPackages: nextAllowed,
             appLimitRulesJson: JSON.stringify(sanitizedRules),
-          });
+            temporaryUnlocksJson: JSON.stringify(activeTempUnlocks),
+            serverBaseUrl: 'http://localhost:5000/api',
+            childDeviceId:
+              policy.deviceId || boundChildRef.current?.id || '',
+            hardwareId:
+              policy.hardwareId || boundChildRef.current?.hardwareId || '',
+          };
+          if (Array.isArray(policy.pendingRequestPackages)) {
+            syncPayload.pendingRequestPackages = policy.pendingRequestPackages;
+          }
+          if (Array.isArray(policy.rejectedRequestPackages)) {
+            syncPayload.rejectedRequestPackages =
+              policy.rejectedRequestPackages;
+          }
+          if (
+            policy.type === 'PERMISSION_RESPONSE' &&
+            policy.packageName &&
+            policy.status
+          ) {
+            syncPayload.decisionPackageName = policy.packageName;
+            syncPayload.decisionStatus = policy.status;
+            syncPayload.decisionApprovalType = policy.approvalType || null;
+            syncPayload.decisionDurationMinutes =
+              Number(policy.approvedDurationMinutes) || 15;
+          }
+          await InstalledAppsModule.syncPolicyCache(syncPayload);
+
           const allowedSet = new Set(nextAllowed);
           // Update each app's isBlocked / isAlwaysAllowed flag in memory without re-scanning PackageManager
           setApps(prev =>
@@ -228,8 +283,12 @@ function ChildHomeContent(): React.JSX.Element {
                 return { ...a, isBlocked: false, isAlwaysAllowed: false };
               }
               const isAlways = alwaysSet.has(a.packageName);
+              const isTempUnlocked =
+                Boolean(activeTempUnlocks[a.packageName]) &&
+                activeTempUnlocks[a.packageName] > Date.now();
               const isBlk =
                 !isAlways &&
+                !isTempUnlocked &&
                 (nextLocked ||
                   blockedSet.has(a.packageName) ||
                   !allowedSet.has(a.packageName));
@@ -518,6 +577,13 @@ function ChildHomeContent(): React.JSX.Element {
       if (!hasServerPolicy) {
         return item.isBlocked ? 'BLOCKED' : 'SAFE_CORE';
       }
+      if (
+        !isDeviceLocked &&
+        temporaryUnlocks[item.packageName] &&
+        temporaryUnlocks[item.packageName] > Date.now()
+      ) {
+        return 'ALLOWED';
+      }
       if (isDeviceLocked || blockedPackages.includes(item.packageName)) {
         return 'BLOCKED';
       }
@@ -533,6 +599,7 @@ function ChildHomeContent(): React.JSX.Element {
       alwaysAllowedPackages,
       hasServerPolicy,
       isDeviceLocked,
+      temporaryUnlocks,
       blockedPackages,
       limitedPackagesSet,
       allowedPackages,

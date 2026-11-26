@@ -42,6 +42,7 @@ export type RootStackParamList = {
   DeviceAlerts: {
     device: ChildDevice | ChildDeviceItem;
     missingPermissionsCount?: number;
+    initialTab?: 'all' | 'device' | 'permissions';
   };
   RequiredPermissions: {
     device: ChildDevice | ChildDeviceItem;

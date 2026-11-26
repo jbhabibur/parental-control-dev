@@ -1,8 +1,99 @@
 import { prisma } from "../config/database.js";
 import { getIO, broadcastUpdatedDevicePolicies } from "../config/socket.js";
-import { computeEffectiveAppLists } from "../utils/app-policy.helper.js";
+import {
+  computeEffectiveAppLists,
+  isExemptSystemOrDialerApp,
+} from "../utils/app-policy.helper.js";
+import { invalidateDevicePolicyCache } from "../utils/policy-cache.util.js";
+import { pruneRestrictedPackagesFromLimitRules } from "./app-management.controller.js";
 
-// @desc    Create a permission request from Child device and alert Parent
+const VALID_TEMPORARY_DURATIONS = new Set([15, 30, 60, 120]);
+
+/**
+ * Sweep and expire any temporary app access unlocks whose temporaryUnlockUntil timestamp has passed.
+ * Automatically restores the previous BLOCK policy in the database and notifies Child & Parent.
+ */
+export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
+  try {
+    const now = new Date();
+    const expiredApps = await prisma.childApp.findMany({
+      where: {
+        temporaryUnlockUntil: {
+          not: null,
+          lte: now,
+        },
+      },
+      select: {
+        id: true,
+        childDeviceId: true,
+        packageName: true,
+        appName: true,
+        childDevice: {
+          select: {
+            id: true,
+            hardwareId: true,
+            parentId: true,
+          },
+        },
+      },
+    });
+
+    if (expiredApps.length === 0) return [];
+
+    const expiredIds = expiredApps.map((a) => a.id);
+    await prisma.childApp.updateMany({
+      where: { id: { in: expiredIds } },
+      data: {
+        isBlocked: true,
+        isAlwaysAllowed: false,
+        temporaryUnlockUntil: null,
+      },
+    });
+
+    const devicesMap = new Map();
+    for (const app of expiredApps) {
+      if (!app.childDevice) continue;
+      const devId = app.childDevice.id;
+      if (!devicesMap.has(devId)) {
+        devicesMap.set(devId, {
+          device: app.childDevice,
+          packages: [],
+        });
+      }
+      devicesMap.get(devId).packages.push(app.packageName);
+    }
+
+    const io = ioInstance || (() => {
+      try {
+        return getIO();
+      } catch {
+        return null;
+      }
+    })();
+
+    if (io) {
+      for (const { device, packages } of devicesMap.values()) {
+        await broadcastUpdatedDevicePolicies(
+          io,
+          device.id,
+          device.parentId,
+          device.hardwareId,
+          {
+            type: "TEMPORARY_ACCESS_EXPIRED",
+            expiredPackages: packages,
+          },
+        );
+      }
+    }
+
+    return expiredApps;
+  } catch (err) {
+    console.warn("[expireTemporaryAppUnlocks WARN]:", err.message);
+    return [];
+  }
+};
+
+// @desc    Create an App Access / Permission request from Child device and alert Parent in real time
 // @route   POST /api/device/permission-request
 export const createPermissionRequest = async (req, res, next) => {
   try {
@@ -10,21 +101,20 @@ export const createPermissionRequest = async (req, res, next) => {
       childDeviceId,
       hardwareId,
       sessionToken,
-      type,
+      type = "APP_ACCESS",
       packageName,
       appName,
       reason,
     } = req.body;
 
-    if (!type || (!childDeviceId && !hardwareId)) {
+    if (!childDeviceId && !hardwareId) {
       return res.status(400).json({
         success: false,
-        message: "type and either childDeviceId or hardwareId are required.",
+        message: "Either childDeviceId or hardwareId is required.",
       });
     }
 
     const validTypes = ["APP_INSTALL", "APP_UNINSTALL", "APP_ACCESS"];
-
     if (!validTypes.includes(type)) {
       return res.status(400).json({
         success: false,
@@ -39,6 +129,7 @@ export const createPermissionRequest = async (req, res, next) => {
         hardwareId: true,
         sessionToken: true,
         deviceName: true,
+        deviceModel: true,
         parentId: true,
       },
     });
@@ -61,6 +152,8 @@ export const createPermissionRequest = async (req, res, next) => {
       });
     }
 
+    let resolvedAppName = appName || packageName || null;
+
     if (type === "APP_ACCESS") {
       if (!packageName) {
         return res.status(400).json({
@@ -78,17 +171,26 @@ export const createPermissionRequest = async (req, res, next) => {
         select: {
           id: true,
           packageName: true,
+          appName: true,
+          isSystemApp: true,
+          isEmergencyApp: true,
+          isAlwaysAllowed: true,
+          isBlocked: true,
         },
       });
 
-      if (!childApp) {
-        return res.status(404).json({
-          success: false,
-          message: "The requested app is not installed on this device.",
-        });
+      if (childApp) {
+        resolvedAppName = childApp.appName || resolvedAppName;
+        if (isExemptSystemOrDialerApp(childApp) || childApp.isAlwaysAllowed) {
+          return res.status(400).json({
+            success: false,
+            message: "This app is already allowed and does not require a request.",
+          });
+        }
       }
     }
 
+    // Prevent duplicate pending requests for the same app and device
     const existingPending = await prisma.permissionRequest.findFirst({
       where: {
         childDeviceId: childDevice.id,
@@ -101,36 +203,63 @@ export const createPermissionRequest = async (req, res, next) => {
       },
     });
 
-    const permissionRequest = existingPending
-      ? await prisma.permissionRequest.update({
-          where: {
-            id: existingPending.id,
+    if (existingPending) {
+      try {
+        const io = req.app?.get("io") || getIO();
+        const alertPayload = {
+          request: existingPending,
+          device: {
+            id: childDevice.id,
+            hardwareId: childDevice.hardwareId,
+            deviceName: childDevice.deviceName,
+            deviceModel: childDevice.deviceModel,
           },
-          data: {
-            appName: appName || existingPending.appName,
-            reason: reason || existingPending.reason,
-          },
-        })
-      : await prisma.permissionRequest.create({
-          data: {
-            childDeviceId: childDevice.id,
-            type,
-            packageName: packageName || null,
-            appName: appName || null,
-            reason: reason || null,
-            status: "PENDING",
-          },
-        });
+        };
+        io.to(`parent_${childDevice.parentId}`).emit(
+          "parent:permission_request",
+          alertPayload,
+        );
+        io.to(`parent:${childDevice.parentId}`).emit(
+          "parent:permission_request",
+          alertPayload,
+        );
+      } catch {}
+
+      return res.status(200).json({
+        success: true,
+        alreadyPending: true,
+        message: "A request for this app is already pending parent approval.",
+        request: existingPending,
+      });
+    }
+
+    // Note: Creating a PENDING request never modifies the effective app policy
+    const permissionRequest = await prisma.permissionRequest.create({
+      data: {
+        childDeviceId: childDevice.id,
+        type,
+        packageName: packageName || null,
+        appName: resolvedAppName,
+        reason:
+          reason ||
+          (resolvedAppName
+            ? `Child requested permission to access ${resolvedAppName}.`
+            : "Child requested app access."),
+        status: "PENDING",
+      },
+    });
+
+    await invalidateDevicePolicyCache(childDevice.id, childDevice.hardwareId);
 
     try {
-      const io = req.app.get("io") || getIO();
-
+      const io = req.app?.get("io") || getIO();
       const alertPayload = {
         request: permissionRequest,
         device: {
           id: childDevice.id,
           hardwareId: childDevice.hardwareId,
           deviceName: childDevice.deviceName,
+          deviceModel: childDevice.deviceModel,
         },
       };
 
@@ -149,11 +278,10 @@ export const createPermissionRequest = async (req, res, next) => {
       );
     }
 
-    return res.status(existingPending ? 200 : 201).json({
+    return res.status(201).json({
       success: true,
-      message: existingPending
-        ? "Existing pending request updated."
-        : "Permission request sent to parent.",
+      alreadyPending: false,
+      message: "Permission request sent to parent.",
       request: permissionRequest,
     });
   } catch (error) {
@@ -161,14 +289,20 @@ export const createPermissionRequest = async (req, res, next) => {
   }
 };
 
-// @desc    Parent responds to a permission request and pushes updated policy to Child
+// @desc    Parent responds to a permission request (Approve Temporary / Approve Permanent / Reject)
 // @route   POST /api/device/permission-request/:id/respond
 export const respondToPermissionRequest = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { status, unlockDurationMinutes } = req.body;
+    const {
+      status,
+      approvalType = "TEMPORARY",
+      durationMinutes,
+      unlockDurationMinutes,
+    } = req.body;
 
-    const parentId = req.user?.id || req.parent?.id;
+    const parentId =
+      req.user?.id || req.parent?.id || req.userId || req.parentId;
 
     if (!parentId) {
       return res.status(401).json({
@@ -184,6 +318,26 @@ export const respondToPermissionRequest = async (req, res, next) => {
       });
     }
 
+    const normalizedApprovalType =
+      status === "APPROVED"
+        ? String(approvalType || "TEMPORARY").toUpperCase()
+        : null;
+
+    if (
+      status === "APPROVED" &&
+      !["TEMPORARY", "PERMANENT"].includes(normalizedApprovalType)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "approvalType must be either TEMPORARY or PERMANENT.",
+      });
+    }
+
+    const rawDuration = Number(durationMinutes ?? unlockDurationMinutes ?? 15);
+    const resolvedDurationMinutes = VALID_TEMPORARY_DURATIONS.has(rawDuration)
+      ? rawDuration
+      : 15;
+
     const existingRequest = await prisma.permissionRequest.findUnique({
       where: { id },
       include: {
@@ -191,6 +345,7 @@ export const respondToPermissionRequest = async (req, res, next) => {
           select: {
             id: true,
             hardwareId: true,
+            deviceName: true,
             parentId: true,
             isLocked: true,
             allowAppInstall: true,
@@ -235,11 +390,51 @@ export const respondToPermissionRequest = async (req, res, next) => {
       });
     }
 
+    const now = new Date();
+    const expiresAt =
+      status === "APPROVED" && normalizedApprovalType === "TEMPORARY"
+        ? new Date(now.getTime() + resolvedDurationMinutes * 60 * 1000)
+        : null;
+
     const result = await prisma.$transaction(async (tx) => {
       const updatedRequest = await tx.permissionRequest.update({
         where: { id },
-        data: { status },
+        data: {
+          status,
+          approvalType:
+            status === "APPROVED" ? normalizedApprovalType : null,
+          approvedDurationMinutes:
+            status === "APPROVED" && normalizedApprovalType === "TEMPORARY"
+              ? resolvedDurationMinutes
+              : null,
+          expiresAt,
+          respondedAt: now,
+        },
       });
+
+      // Also resolve any other duplicate PENDING requests for the same app on this device
+      if (existingRequest.packageName) {
+        await tx.permissionRequest.updateMany({
+          where: {
+            childDeviceId: childDevice.id,
+            type: existingRequest.type,
+            packageName: existingRequest.packageName,
+            status: "PENDING",
+            id: { not: id },
+          },
+          data: {
+            status,
+            approvalType:
+              status === "APPROVED" ? normalizedApprovalType : null,
+            approvedDurationMinutes:
+              status === "APPROVED" && normalizedApprovalType === "TEMPORARY"
+                ? resolvedDurationMinutes
+                : null,
+            expiresAt,
+            respondedAt: now,
+          },
+        });
+      }
 
       let updatedDevice = null;
 
@@ -248,31 +443,46 @@ export const respondToPermissionRequest = async (req, res, next) => {
           existingRequest.type === "APP_ACCESS" &&
           existingRequest.packageName
         ) {
-          const appUpdate = await tx.childApp.updateMany({
-            where: {
-              childDeviceId: childDevice.id,
-              packageName: existingRequest.packageName,
-              isInstalled: true,
-            },
-            data: {
-              isBlocked: false,
-            },
-          });
+          if (normalizedApprovalType === "PERMANENT") {
+            // Option B: Permanent Access -> Remove BLOCK, add to Always Allowed, prune from AppLimitRules
+            await tx.childApp.updateMany({
+              where: {
+                childDeviceId: childDevice.id,
+                packageName: existingRequest.packageName,
+              },
+              data: {
+                isBlocked: false,
+                isAlwaysAllowed: true,
+                temporaryUnlockUntil: null,
+              },
+            });
 
-          if (appUpdate.count === 0) {
-            throw new Error(
-              "The requested app is no longer installed on the child device.",
+            await pruneRestrictedPackagesFromLimitRules(
+              tx,
+              childDevice.id,
+              new Set([existingRequest.packageName]),
             );
+          } else {
+            // Option A: Temporary Access -> Keep underlying BLOCK policy (isBlocked: true, isAlwaysAllowed: false)
+            // and set temporaryUnlockUntil so it automatically restores BLOCK when expired
+            await tx.childApp.updateMany({
+              where: {
+                childDeviceId: childDevice.id,
+                packageName: existingRequest.packageName,
+              },
+              data: {
+                isBlocked: true,
+                isAlwaysAllowed: false,
+                temporaryUnlockUntil: expiresAt,
+              },
+            });
           }
         }
 
         if (existingRequest.type === "APP_INSTALL") {
-          const duration = Math.min(
-            Math.max(Number(unlockDurationMinutes) || 15, 1),
-            1440,
-          );
-
-          const unlockUntil = new Date(Date.now() + duration * 60 * 1000);
+          const unlockUntil =
+            expiresAt ||
+            new Date(now.getTime() + resolvedDurationMinutes * 60 * 1000);
 
           updatedDevice = await tx.childDevice.update({
             where: { id: childDevice.id },
@@ -289,18 +499,6 @@ export const respondToPermissionRequest = async (req, res, next) => {
               installUnlockUntil: true,
             },
           });
-
-          if (existingRequest.packageName) {
-            await tx.childApp.updateMany({
-              where: {
-                childDeviceId: childDevice.id,
-                packageName: existingRequest.packageName,
-              },
-              data: {
-                isBlocked: false,
-              },
-            });
-          }
         }
 
         if (existingRequest.type === "APP_UNINSTALL") {
@@ -320,30 +518,41 @@ export const respondToPermissionRequest = async (req, res, next) => {
           });
         }
       }
+      // When status === "REJECTED": do NOT modify ChildApp at all (existing BLOCK policy stays intact)
 
-      const latestApps = await tx.childApp.findMany({
-        where: {
-          childDeviceId: childDevice.id,
-          isInstalled: true,
-        },
-        select: {
-          packageName: true,
-          isSystemApp: true,
-          isEmergencyApp: true,
-          isBlocked: true,
-          isAlwaysAllowed: true,
-        },
-      });
+      const [latestApps, activeRules] = await Promise.all([
+        tx.childApp.findMany({
+          where: {
+            childDeviceId: childDevice.id,
+            isInstalled: true,
+          },
+        }),
+        tx.appLimitRule.findMany({
+          where: {
+            childDeviceId: childDevice.id,
+            isActive: true,
+          },
+        }),
+      ]);
 
       return {
         updatedRequest,
         updatedDevice,
         latestApps,
+        activeRules,
       };
     });
 
-    const { blockedPackages, allowedPackages, alwaysAllowedPackages } =
-      computeEffectiveAppLists(result.latestApps);
+    const {
+      systemProtectedPackages,
+      blockedPackages,
+      allowedPackages,
+      alwaysAllowedPackages,
+      limitedPackages,
+      temporarilyUnlockedPackages,
+      temporaryUnlocks,
+      enrichedApps,
+    } = computeEffectiveAppLists(result.latestApps, result.activeRules);
 
     const activeDeviceState = result.updatedDevice || childDevice;
 
@@ -352,7 +561,13 @@ export const respondToPermissionRequest = async (req, res, next) => {
       type: "PERMISSION_RESPONSE",
       requestType: result.updatedRequest.type,
       packageName: result.updatedRequest.packageName,
+      appName: result.updatedRequest.appName,
       status: result.updatedRequest.status,
+      approvalType: result.updatedRequest.approvalType,
+      approvedDurationMinutes: result.updatedRequest.approvedDurationMinutes,
+      expiresAt: result.updatedRequest.expiresAt
+        ? result.updatedRequest.expiresAt.toISOString()
+        : null,
 
       deviceId: childDevice.id,
       hardwareId: childDevice.hardwareId,
@@ -362,18 +577,37 @@ export const respondToPermissionRequest = async (req, res, next) => {
       allowUninstall: Boolean(activeDeviceState.allowUninstall),
       installUnlockUntil: activeDeviceState.installUnlockUntil || null,
 
+      apps: enrichedApps,
+      systemProtectedPackages,
       blockedPackages,
       allowedPackages,
       alwaysAllowedPackages,
+      limitedPackages,
+      temporarilyUnlockedPackages,
+      temporaryUnlocks,
+      appLimitRules: result.activeRules,
     };
 
     try {
-      const io = req.app.get("io") || getIO();
+      const io = req.app?.get("io") || getIO();
 
+      io.to(`device:${childDevice.id}`).emit(
+        "child:permission_response",
+        policyPayload,
+      );
       io.to(`child_${childDevice.hardwareId}`).emit(
         "child:permission_response",
         policyPayload,
       );
+
+      io.to(`parent:${parentId}`).emit("parent:permission_request_updated", {
+        request: result.updatedRequest,
+        deviceId: childDevice.id,
+      });
+      io.to(`parent_${parentId}`).emit("parent:permission_request_updated", {
+        request: result.updatedRequest,
+        deviceId: childDevice.id,
+      });
 
       await broadcastUpdatedDevicePolicies(
         io,
@@ -386,6 +620,12 @@ export const respondToPermissionRequest = async (req, res, next) => {
           requestType: result.updatedRequest.type,
           packageName: result.updatedRequest.packageName,
           status: result.updatedRequest.status,
+          approvalType: result.updatedRequest.approvalType,
+          approvedDurationMinutes:
+            result.updatedRequest.approvedDurationMinutes,
+          expiresAt: result.updatedRequest.expiresAt
+            ? result.updatedRequest.expiresAt.toISOString()
+            : null,
         },
       );
     } catch (socketError) {
@@ -395,9 +635,26 @@ export const respondToPermissionRequest = async (req, res, next) => {
       );
     }
 
+    // Schedule an exact timeout in addition to the periodic sweep when temporary access is granted
+    if (
+      status === "APPROVED" &&
+      normalizedApprovalType === "TEMPORARY" &&
+      expiresAt
+    ) {
+      const delayMs = Math.max(1000, expiresAt.getTime() - Date.now() + 250);
+      setTimeout(() => {
+        expireTemporaryAppUnlocks().catch(() => null);
+      }, delayMs);
+    }
+
     return res.status(200).json({
       success: true,
-      message: `Permission request ${status.toLowerCase()}.`,
+      message:
+        status === "REJECTED"
+          ? "Request rejected. Block policy remains active."
+          : normalizedApprovalType === "PERMANENT"
+            ? "Permanently approved and added to Always Allowed."
+            : `Temporarily approved for ${resolvedDurationMinutes} minutes.`,
       request: result.updatedRequest,
       devicePolicy: result.updatedDevice,
       policy: policyPayload,
@@ -407,14 +664,17 @@ export const respondToPermissionRequest = async (req, res, next) => {
   }
 };
 
-// @desc    Get pending and historical permission requests for a child device
+// @desc    Get pending and historical permission requests for a child device (or all parent devices)
 // @route   GET /api/device/permission-requests/:childDeviceId
 export const getPermissionRequests = async (req, res, next) => {
   try {
+    await expireTemporaryAppUnlocks();
+
     const { childDeviceId } = req.params;
     const { status } = req.query;
 
-    const parentId = req.user?.id || req.parent?.id;
+    const parentId =
+      req.user?.id || req.parent?.id || req.userId || req.parentId;
 
     if (!parentId) {
       return res.status(401).json({
@@ -434,6 +694,8 @@ export const getPermissionRequests = async (req, res, next) => {
       where: { id: childDeviceId },
       select: {
         id: true,
+        deviceName: true,
+        deviceModel: true,
         parentId: true,
       },
     });

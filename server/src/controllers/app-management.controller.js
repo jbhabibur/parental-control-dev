@@ -12,6 +12,7 @@ import {
   getCachedPolicyByDeviceId,
   getCachedPolicyByHardwareId,
 } from "../utils/policy-cache.util.js";
+import { expireTemporaryAppUnlocks } from "./permission-request.controller.js";
 
 /**
  * Helper: Safely extract authenticated Parent ID regardless of middleware property name.
@@ -100,6 +101,8 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
         .json({ success: false, message: "hardwareId is required" });
     }
 
+    await expireTemporaryAppUnlocks();
+
     const cached = await getCachedPolicyByHardwareId(hardwareId);
     if (cached) {
       return res.status(200).json({
@@ -127,7 +130,7 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
         .json({ success: false, message: "Child device not found" });
     }
 
-    const [apps, appLimitRules] = await Promise.all([
+    const [apps, appLimitRules, recentReqs] = await Promise.all([
       prisma.childApp.findMany({
         where: { childDeviceId: device.id, isInstalled: true },
         orderBy: { appName: "asc" },
@@ -136,7 +139,35 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
         where: { childDeviceId: device.id, isActive: true },
         orderBy: { createdAt: "desc" },
       }),
+      prisma.permissionRequest.findMany({
+        where: {
+          childDeviceId: device.id,
+          type: "APP_ACCESS",
+        },
+        orderBy: { createdAt: "desc" },
+        take: 40,
+        select: {
+          packageName: true,
+          status: true,
+          respondedAt: true,
+          createdAt: true,
+        },
+      }),
     ]);
+
+    const latestStatusByPkg = new Map();
+    for (const r of recentReqs) {
+      if (r.packageName && !latestStatusByPkg.has(r.packageName)) {
+        latestStatusByPkg.set(r.packageName, r.status);
+      }
+    }
+
+    const pendingRequestPackages = [];
+    const rejectedRequestPackages = [];
+    for (const [pkg, st] of latestStatusByPkg.entries()) {
+      if (st === "PENDING") pendingRequestPackages.push(pkg);
+      else if (st === "REJECTED") rejectedRequestPackages.push(pkg);
+    }
 
     const {
       systemProtectedPackages,
@@ -144,6 +175,8 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       allowedPackages,
       alwaysAllowedPackages,
       limitedPackages,
+      temporarilyUnlockedPackages,
+      temporaryUnlocks,
       enrichedApps,
     } = computeEffectiveAppLists(apps, appLimitRules);
 
@@ -159,6 +192,10 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       allowedPackages,
       alwaysAllowedPackages,
       limitedPackages,
+      temporarilyUnlockedPackages,
+      temporaryUnlocks,
+      pendingRequestPackages,
+      rejectedRequestPackages,
       appLimitRules,
       updatedAt: new Date().toISOString(),
     };
@@ -198,6 +235,8 @@ export const getDeviceAppManagement = async (req, res, next) => {
         .json({ success: false, message: "Child device not found" });
     }
 
+    await expireTemporaryAppUnlocks();
+
     const cached = await getCachedPolicyByDeviceId(device.id);
     if (cached && Array.isArray(cached.apps)) {
       return res.status(200).json({
@@ -224,6 +263,8 @@ export const getDeviceAppManagement = async (req, res, next) => {
       allowedPackages,
       alwaysAllowedPackages,
       limitedPackages,
+      temporarilyUnlockedPackages,
+      temporaryUnlocks,
       enrichedApps,
     } = computeEffectiveAppLists(apps, appLimitRules);
 
@@ -239,6 +280,8 @@ export const getDeviceAppManagement = async (req, res, next) => {
       allowedPackages,
       alwaysAllowedPackages,
       limitedPackages,
+      temporarilyUnlockedPackages,
+      temporaryUnlocks,
       appLimitRules,
       updatedAt: new Date().toISOString(),
     };
@@ -560,6 +603,7 @@ export const updateBlockedApps = async (req, res, next) => {
           },
           data: {
             isBlocked: true,
+            temporaryUnlockUntil: null,
           },
         });
       }
@@ -978,7 +1022,11 @@ export const updateSingleAppPolicy = async (req, res, next) => {
       if (action === "ADD_ALWAYS_ALLOWED") {
         await tx.childApp.update({
           where: { id: targetApp.id },
-          data: { isAlwaysAllowed: true, isBlocked: false },
+          data: {
+            isAlwaysAllowed: true,
+            isBlocked: false,
+            temporaryUnlockUntil: null,
+          },
         });
         await pruneRestrictedPackagesFromLimitRules(
           tx,
@@ -988,12 +1036,20 @@ export const updateSingleAppPolicy = async (req, res, next) => {
       } else if (action === "REMOVE_ALWAYS_ALLOWED") {
         await tx.childApp.update({
           where: { id: targetApp.id },
-          data: { isAlwaysAllowed: false, isBlocked: false },
+          data: {
+            isAlwaysAllowed: false,
+            isBlocked: false,
+            temporaryUnlockUntil: null,
+          },
         });
       } else if (action === "REMOVE_ALWAYS_ALLOWED_AND_BLOCK") {
         await tx.childApp.update({
           where: { id: targetApp.id },
-          data: { isAlwaysAllowed: false, isBlocked: true },
+          data: {
+            isAlwaysAllowed: false,
+            isBlocked: true,
+            temporaryUnlockUntil: null,
+          },
         });
         await pruneRestrictedPackagesFromLimitRules(
           tx,
@@ -1003,7 +1059,11 @@ export const updateSingleAppPolicy = async (req, res, next) => {
       } else if (action === "BLOCK") {
         await tx.childApp.update({
           where: { id: targetApp.id },
-          data: { isBlocked: true, isAlwaysAllowed: false },
+          data: {
+            isBlocked: true,
+            isAlwaysAllowed: false,
+            temporaryUnlockUntil: null,
+          },
         });
         await pruneRestrictedPackagesFromLimitRules(
           tx,
@@ -1013,7 +1073,10 @@ export const updateSingleAppPolicy = async (req, res, next) => {
       } else if (action === "UNBLOCK") {
         await tx.childApp.update({
           where: { id: targetApp.id },
-          data: { isBlocked: false },
+          data: {
+            isBlocked: false,
+            temporaryUnlockUntil: null,
+          },
         });
       }
     });

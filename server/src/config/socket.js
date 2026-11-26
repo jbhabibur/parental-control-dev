@@ -53,7 +53,6 @@ const formatDevicePayload = (device) => {
   const {
     apps: _omitted,
     usageSessions: _omittedUsage,
-    permissionRequests: _omittedReqs,
     ...deviceMeta
   } = device;
 
@@ -63,16 +62,21 @@ const formatDevicePayload = (device) => {
     allowedPackages = [],
     alwaysAllowedPackages = [],
     limitedPackages = [],
+    temporarilyUnlockedPackages = [],
+    temporaryUnlocks = {},
     enrichedApps = installedApps,
   } = computeEffectiveAppLists(installedApps, device.appLimitRules || []) || {};
 
-  const pendingRequestsCount = Array.isArray(device.permissionRequests)
-    ? device.permissionRequests.length
-    : 0;
+  const allReqs = Array.isArray(device.permissionRequests)
+    ? device.permissionRequests
+    : [];
+  const pendingReqs = allReqs.filter((r) => r.status === "PENDING");
+  const pendingRequestsCount = pendingReqs.length;
   const deviceOnCount = device.isActive ? 1 : 0;
 
   return {
     ...deviceMeta,
+    permissionRequests: allReqs,
     appSummary: {
       total: apps.length,
       installed: enrichedApps.length,
@@ -80,6 +84,7 @@ const formatDevicePayload = (device) => {
       blocked: blockedPackages.length,
       alwaysAllowed: alwaysAllowedPackages.length,
       limited: limitedPackages.length,
+      temporarilyUnlocked: temporarilyUnlockedPackages.length,
     },
     alertSummary: {
       unreadCount: pendingRequestsCount + deviceOnCount,
@@ -94,6 +99,8 @@ const formatDevicePayload = (device) => {
     allowedPackages,
     alwaysAllowedPackages,
     limitedPackages,
+    temporarilyUnlockedPackages,
+    temporaryUnlocks,
     todayUsageByPackage,
   };
 };
@@ -108,7 +115,7 @@ export const broadcastUpdatedDevicePolicies = async (
   hardwareId,
   eventMeta = {},
 ) => {
-  const [allApps, activeRules, deviceState] = await Promise.all([
+  const [allApps, activeRules, deviceState, pendingReqs] = await Promise.all([
     prisma.childApp.findMany({
       where: { childDeviceId: deviceId },
       select: {
@@ -120,6 +127,7 @@ export const broadcastUpdatedDevicePolicies = async (
         isInstalled: true,
         isBlocked: true,
         isAlwaysAllowed: true,
+        temporaryUnlockUntil: true,
         installedAt: true,
         uninstalledAt: true,
       },
@@ -137,12 +145,33 @@ export const broadcastUpdatedDevicePolicies = async (
         allowUninstall: true,
       },
     }),
+    prisma.permissionRequest.findMany({
+      where: {
+        childDeviceId: deviceId,
+        type: "APP_ACCESS",
+      },
+      orderBy: { createdAt: "desc" },
+      take: 40,
+      select: { packageName: true, status: true },
+    }),
   ]);
 
   const installed = allApps.filter((app) => app.isInstalled);
   const uninstalled = allApps.filter(
     (app) => !app.isInstalled && !app.isSystemApp,
   );
+  const latestStatusByPkg = new Map();
+  for (const r of pendingReqs) {
+    if (r.packageName && !latestStatusByPkg.has(r.packageName)) {
+      latestStatusByPkg.set(r.packageName, r.status);
+    }
+  }
+  const pendingRequestPackages = [];
+  const rejectedRequestPackages = [];
+  for (const [pkg, st] of latestStatusByPkg.entries()) {
+    if (st === "PENDING") pendingRequestPackages.push(pkg);
+    else if (st === "REJECTED") rejectedRequestPackages.push(pkg);
+  }
 
   const {
     systemProtectedPackages,
@@ -150,6 +179,8 @@ export const broadcastUpdatedDevicePolicies = async (
     allowedPackages,
     alwaysAllowedPackages,
     limitedPackages,
+    temporarilyUnlockedPackages,
+    temporaryUnlocks,
     enrichedApps,
   } = computeEffectiveAppLists(installed, activeRules);
 
@@ -165,6 +196,10 @@ export const broadcastUpdatedDevicePolicies = async (
     allowedPackages,
     alwaysAllowedPackages,
     limitedPackages,
+    temporarilyUnlockedPackages,
+    temporaryUnlocks,
+    pendingRequestPackages,
+    rejectedRequestPackages,
     appLimitRules: activeRules,
     updatedAt: new Date().toISOString(),
   };
@@ -195,6 +230,7 @@ export const broadcastUpdatedDevicePolicies = async (
       blocked: blockedPackages.length,
       alwaysAllowed: alwaysAllowedPackages.length,
       limited: limitedPackages.length,
+      temporarilyUnlocked: temporarilyUnlockedPackages.length,
     },
     installedApps: enrichedApps,
     uninstalledApps: uninstalled,
@@ -203,6 +239,9 @@ export const broadcastUpdatedDevicePolicies = async (
     allowedPackages,
     alwaysAllowedPackages,
     limitedPackages,
+    temporarilyUnlockedPackages,
+    temporaryUnlocks,
+    pendingRequestPackages,
     appLimitRules: activeRules,
   };
 
@@ -370,6 +409,7 @@ const initializeSocket = (httpServer) => {
                 isInstalled: true,
                 isBlocked: true,
                 isAlwaysAllowed: true,
+                temporaryUnlockUntil: true,
                 installedAt: true,
                 uninstalledAt: true,
               },
@@ -387,8 +427,22 @@ const initializeSocket = (httpServer) => {
               },
             },
             permissionRequests: {
-              where: { status: "PENDING" },
-              select: { id: true },
+              orderBy: { createdAt: "desc" },
+              take: 30,
+              select: {
+                id: true,
+                childDeviceId: true,
+                type: true,
+                packageName: true,
+                appName: true,
+                reason: true,
+                status: true,
+                approvalType: true,
+                approvedDurationMinutes: true,
+                expiresAt: true,
+                respondedAt: true,
+                createdAt: true,
+              },
             },
           },
         });
