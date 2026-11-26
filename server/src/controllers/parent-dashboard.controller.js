@@ -1,5 +1,14 @@
 import { prisma } from "../config/database.js";
 import { computeEffectiveAppLists } from "../utils/app-policy.helper.js";
+import { cacheDevicePolicy } from "../utils/policy-cache.util.js";
+
+const getTodayIsoDate = () => {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+};
 
 export const getParentDashboard = async (req, res) => {
   try {
@@ -12,11 +21,14 @@ export const getParentDashboard = async (req, res) => {
       });
     }
 
+    const todayDate = getTodayIsoDate();
+
     const parent = await prisma.parent.findUnique({
       where: { id: parentId },
       select: {
         id: true,
         email: true,
+        name: true,
         devices: {
           orderBy: {
             createdAt: "desc",
@@ -26,8 +38,13 @@ export const getParentDashboard = async (req, res) => {
             hardwareId: true,
             deviceName: true,
             deviceModel: true,
+            osVersion: true,
             isActive: true,
             isLocked: true,
+            allowAppInstall: true,
+            allowUninstall: true,
+            installUnlockUntil: true,
+            lastSyncedAt: true,
             createdAt: true,
             apps: {
               select: {
@@ -46,6 +63,27 @@ export const getParentDashboard = async (req, res) => {
                 appName: "asc",
               },
             },
+            appLimitRules: {
+              where: { isActive: true },
+              orderBy: { createdAt: "desc" },
+            },
+            usageSessions: {
+              where: { date: todayDate },
+              select: {
+                packageName: true,
+                durationMinutes: true,
+              },
+            },
+            permissionRequests: {
+              where: { status: "PENDING" },
+              select: {
+                id: true,
+                type: true,
+                packageName: true,
+                appName: true,
+                createdAt: true,
+              },
+            },
           },
         },
       },
@@ -58,34 +96,95 @@ export const getParentDashboard = async (req, res) => {
       });
     }
 
-    const devices = (parent.devices || []).map((device) => {
-      const allApps = Array.isArray(device.apps) ? device.apps : [];
-      const installedApps = allApps.filter((app) => Boolean(app.isInstalled));
-      const uninstalledApps = allApps.filter((app) => !app.isInstalled);
+    const devices = await Promise.all(
+      (parent.devices || []).map(async (device) => {
+        const allApps = Array.isArray(device.apps) ? device.apps : [];
+        const installedApps = allApps.filter((app) => Boolean(app.isInstalled));
+        const uninstalledApps = allApps
+          .filter((app) => !app.isInstalled && !app.isSystemApp)
+          .sort((a, b) => {
+            const timeA = a.uninstalledAt
+              ? new Date(a.uninstalledAt).getTime()
+              : 0;
+            const timeB = b.uninstalledAt
+              ? new Date(b.uninstalledAt).getTime()
+              : 0;
+            return timeB - timeA;
+          });
 
-      const {
-        blockedPackages = [],
-        allowedPackages = [],
-        alwaysAllowedPackages = [],
-      } = computeEffectiveAppLists(installedApps) || {};
+        const {
+          blockedPackages = [],
+          allowedPackages = [],
+          alwaysAllowedPackages = [],
+        } = computeEffectiveAppLists(installedApps) || {};
 
-      return {
-        ...device,
-        apps: undefined,
-        appSummary: {
-          total: allApps.length,
-          installed: installedApps.length,
-          uninstalled: uninstalledApps.length,
-          blocked: blockedPackages.length,
-          alwaysAllowed: alwaysAllowedPackages.length,
-        },
-        installedApps,
-        uninstalledApps,
-        blockedPackages,
-        allowedPackages,
-        alwaysAllowedPackages,
-      };
-    });
+        const todayUsageByPackage = {};
+        if (Array.isArray(device.usageSessions)) {
+          for (const session of device.usageSessions) {
+            todayUsageByPackage[session.packageName] =
+              (todayUsageByPackage[session.packageName] || 0) +
+              session.durationMinutes;
+          }
+        }
+
+        const pendingRequestsCount = Array.isArray(device.permissionRequests)
+          ? device.permissionRequests.length
+          : 0;
+        const deviceOnCount = device.isActive ? 1 : 0;
+
+        // Warm L1/Redis policy cache for this device
+        await cacheDevicePolicy(device.id, device.hardwareId, {
+          deviceId: device.id,
+          hardwareId: device.hardwareId,
+          isLocked: Boolean(device.isLocked),
+          allowAppInstall: Boolean(device.allowAppInstall),
+          allowUninstall: Boolean(device.allowUninstall),
+          apps: installedApps,
+          blockedPackages,
+          allowedPackages,
+          alwaysAllowedPackages,
+          appLimitRules: device.appLimitRules || [],
+          updatedAt: new Date().toISOString(),
+        });
+
+        const {
+          apps: _omittedApps,
+          usageSessions: _omittedUsage,
+          permissionRequests: _omittedReqs,
+          ...deviceMeta
+        } = device;
+
+        return {
+          ...deviceMeta,
+          appSummary: {
+            total: allApps.length,
+            installed: installedApps.length,
+            uninstalled: uninstalledApps.length,
+            blocked: blockedPackages.length,
+            alwaysAllowed: alwaysAllowedPackages.length,
+          },
+          alertSummary: {
+            unreadCount: pendingRequestsCount + deviceOnCount,
+            pendingRequestsCount,
+            deviceOnCount,
+            missingPermissionsCount: 0,
+            lastTurnedOnText: device.lastSyncedAt
+              ? `Last active ${new Date(device.lastSyncedAt).toLocaleTimeString(
+                  [],
+                  { hour: "2-digit", minute: "2-digit" },
+                )}`
+              : `Device ${device.deviceName} is linked`,
+          },
+          installedApps,
+          uninstalledApps,
+          blockedPackages,
+          allowedPackages,
+          alwaysAllowedPackages,
+          appLimitRules: device.appLimitRules || [],
+          todayUsageByPackage,
+        };
+      }),
+    );
 
     return res.status(200).json({
       success: true,
@@ -94,6 +193,7 @@ export const getParentDashboard = async (req, res) => {
         parent: {
           id: parent.id,
           email: parent.email,
+          name: parent.name || null,
         },
         summary: {
           totalDevices: devices.length,

@@ -57,6 +57,8 @@ export type RootStackParamList = {
   AppLimits: {
     device: ChildDevice | ChildDeviceItem;
     existingRule?: AppLimitRulePayload;
+    blockedPackages?: string[];
+    alwaysAllowedPackages?: string[];
     onSaveRule?: (rule: AppLimitRulePayload) => void;
   };
   AppDetailUsage: {

@@ -9,6 +9,7 @@ import {
   Modal,
   FlatList,
   StyleSheet,
+  Alert,
   useWindowDimensions,
   PixelRatio,
 } from 'react-native';
@@ -103,6 +104,34 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
     [device?.installedApps],
   );
 
+  const blockedPackagesSet = useMemo(() => {
+    if (Array.isArray(route.params?.blockedPackages)) {
+      return new Set(route.params.blockedPackages);
+    }
+    return new Set(
+      userApps
+        .filter(app => app.isBlocked && !app.isAlwaysAllowed)
+        .map(app => app.packageName),
+    );
+  }, [route.params?.blockedPackages, userApps]);
+
+  const alwaysAllowedPackagesSet = useMemo(() => {
+    if (Array.isArray(route.params?.alwaysAllowedPackages)) {
+      return new Set(route.params.alwaysAllowedPackages);
+    }
+    return new Set(
+      userApps.filter(app => app.isAlwaysAllowed).map(app => app.packageName),
+    );
+  }, [route.params?.alwaysAllowedPackages, userApps]);
+
+  // Condition 3: Only apps that are NEITHER in Always Allowed NOR in Blocked Apps can receive App Limits
+  const isAppEligibleForLimit = (packageName: string): boolean => {
+    return (
+      !alwaysAllowedPackagesSet.has(packageName) &&
+      !blockedPackagesSet.has(packageName)
+    );
+  };
+
   // 1. Remark
   const [remark, setRemark] = useState(existingRule?.remark || '');
 
@@ -174,19 +203,39 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const openAddAppsModal = () => {
-    setDraftPackages(selectedApps.map(a => a.packageName));
+    setDraftPackages(
+      selectedApps
+        .map(a => a.packageName)
+        .filter(pkg => isAppEligibleForLimit(pkg)),
+    );
     setIsAddAppsVisible(true);
   };
 
   const toggleDraftPackage = (pkg: string) => {
+    if (alwaysAllowedPackagesSet.has(pkg)) {
+      Alert.alert(
+        'Always Allowed App',
+        'App Limits cannot be set on Always Allowed apps. Remove it from Always Allowed first.',
+      );
+      return;
+    }
+    if (blockedPackagesSet.has(pkg)) {
+      Alert.alert(
+        'Blocked App',
+        'App Limits cannot be set on Blocked apps. Unblock the app first to set a time limit.',
+      );
+      return;
+    }
     setDraftPackages(prev =>
       prev.includes(pkg) ? prev.filter(p => p !== pkg) : [...prev, pkg],
     );
   };
 
   const confirmAddApps = () => {
-    const updatedApps = userApps.filter(app =>
-      draftPackages.includes(app.packageName),
+    const updatedApps = userApps.filter(
+      app =>
+        draftPackages.includes(app.packageName) &&
+        isAppEligibleForLimit(app.packageName),
     );
     setSelectedApps(updatedApps);
 
@@ -211,7 +260,17 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const handleDone = async () => {
-    const targetPackages = selectedApps.map(a => a.packageName);
+    const eligibleSelectedApps = selectedApps.filter(a =>
+      isAppEligibleForLimit(a.packageName),
+    );
+    if (eligibleSelectedApps.length === 0) {
+      Alert.alert(
+        'Select Eligible Apps',
+        'Please select at least one app that is neither in Always Allowed nor in Blocked Apps.',
+      );
+      return;
+    }
+    const targetPackages = eligibleSelectedApps.map(a => a.packageName);
     const rulePayload: AppLimitRulePayload = {
       id: existingRule?.id || `limit_${Date.now()}`,
       remark: remark.trim(),
@@ -225,21 +284,35 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
       geofenceEnabled,
       geofenceName: geofenceName.trim() || 'Geofence Zone',
       geofenceRadiusMeters,
-      apps: selectedApps,
+      apps: eligibleSelectedApps,
       targetPackages,
       isActive: true,
     };
 
     if (device?.id) {
-      if (socket.connected) {
-        socket.emit('parent:save_app_limits', {
-          deviceId: device.id,
-          rule: rulePayload,
-        });
-      } else {
-        await apiClient
-          .post(`/app-management/${device.id}/limits`, rulePayload)
-          .catch(() => null);
+      try {
+        const res = await apiClient.post(
+          `/app-management/${device.id}/limits`,
+          rulePayload,
+        );
+        if (res.data?.data?.id) {
+          rulePayload.id = res.data.data.id;
+        }
+      } catch (err: any) {
+        if (err?.response?.data?.code === 'INVALID_LIMIT_TARGET_APPS') {
+          Alert.alert(
+            'Cannot Set Limit',
+            err.response.data.message ||
+              'Limits can only be set on apps not in Always Allowed or Blocked Apps.',
+          );
+          return;
+        }
+        if (socket.connected) {
+          socket.emit('parent:save_app_limits', {
+            deviceId: device.id,
+            rule: rulePayload,
+          });
+        }
       }
     }
 
@@ -999,10 +1072,19 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 keyExtractor={item => item.packageName}
                 showsVerticalScrollIndicator={false}
                 renderItem={({ item }) => {
-                  const checked = draftPackages.includes(item.packageName);
+                  const isAlways = alwaysAllowedPackagesSet.has(
+                    item.packageName,
+                  );
+                  const isBlocked = blockedPackagesSet.has(item.packageName);
+                  const isRestricted = isAlways || isBlocked;
+                  const checked =
+                    !isRestricted && draftPackages.includes(item.packageName);
                   return (
                     <TouchableOpacity
-                      style={styles.modalAppRow}
+                      style={[
+                        styles.modalAppRow,
+                        isRestricted && { opacity: 0.5 },
+                      ]}
                       onPress={() => toggleDraftPackage(item.packageName)}
                     >
                       <View
@@ -1046,15 +1128,39 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                           {item.appName.charAt(0).toUpperCase()}
                         </Text>
                       </View>
-                      <Text
-                        style={[
-                          styles.modalAppName,
-                          { fontSize: rFont(15, screenWidth) },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {item.appName}
-                      </Text>
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={[
+                            styles.modalAppName,
+                            { fontSize: rFont(15, screenWidth) },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {item.appName}
+                        </Text>
+                        {isAlways && (
+                          <Text
+                            style={{
+                              fontSize: rFont(11, screenWidth),
+                              color: '#059669',
+                              fontWeight: '600',
+                            }}
+                          >
+                            In Always Allowed (Exempt)
+                          </Text>
+                        )}
+                        {!isAlways && isBlocked && (
+                          <Text
+                            style={{
+                              fontSize: rFont(11, screenWidth),
+                              color: '#DC2626',
+                              fontWeight: '600',
+                            }}
+                          >
+                            In Blocked Apps (Unblock first)
+                          </Text>
+                        )}
+                      </View>
                     </TouchableOpacity>
                   );
                 }}

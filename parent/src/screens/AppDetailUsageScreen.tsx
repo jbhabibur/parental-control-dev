@@ -225,13 +225,21 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
         }
 
         if (mgmtRes?.data?.success && mgmtRes?.data?.data) {
-          const { blockedPackages, allowedPackages, appLimitRules } =
-            mgmtRes.data.data;
+          const {
+            blockedPackages,
+            alwaysAllowedPackages,
+            allowedPackages,
+            appLimitRules,
+          } = mgmtRes.data.data;
+
+          const effectiveAlwaysList = Array.isArray(alwaysAllowedPackages)
+            ? alwaysAllowedPackages
+            : Array.isArray(allowedPackages)
+            ? allowedPackages
+            : [];
 
           const allowedNow =
-            isSystemOrDialer ||
-            (Array.isArray(allowedPackages) &&
-              allowedPackages.includes(app.packageName));
+            isSystemOrDialer || effectiveAlwaysList.includes(app.packageName);
 
           setIsAlwaysAllowed(allowedNow);
 

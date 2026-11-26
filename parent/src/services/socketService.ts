@@ -26,10 +26,18 @@ socket.on('connect_error', err => {
   console.warn('[SOCKET] Parent connection error:', err.message);
 });
 
+let currentParentToken: string | null = null;
+
 export const connectParentSocket = async (): Promise<void> => {
   const credentials = await Keychain.getGenericPassword();
   const token = credentials ? credentials.password : '';
+  if (!token) return;
 
+  if (socket.connected && currentParentToken === token) {
+    return;
+  }
+
+  currentParentToken = token;
   socket.auth = {
     role: 'PARENT',
     token,
@@ -43,6 +51,7 @@ export const connectParentSocket = async (): Promise<void> => {
 };
 
 export const disconnectParentSocket = (): void => {
+  currentParentToken = null;
   if (socket.connected) {
     socket.disconnect();
   }

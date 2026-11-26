@@ -217,9 +217,9 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
           );
         }
 
-        if (Array.isArray(data.allowedPackages)) {
+        if (Array.isArray(data.alwaysAllowedPackages)) {
           setAllowedPackages(
-            data.allowedPackages.filter(
+            data.alwaysAllowedPackages.filter(
               (pkg: string) => !protectedSet.has(pkg),
             ),
           );
@@ -271,9 +271,13 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     const handleAppsUpdated = (payload: {
       deviceId: string;
       installedApps: ChildAppItem[];
+      appLimitRules?: any[];
     }) => {
       if (payload.deviceId === initialDevice?.id) {
-        applyAppStateFromServer(payload.installedApps || []);
+        applyAppStateFromServer(
+          payload.installedApps || [],
+          payload.appLimitRules,
+        );
       }
     };
 
@@ -322,14 +326,41 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
             isAlwaysAllowed: isNowBlocked ? false : app.isAlwaysAllowed,
           };
         } else {
+          const wasAllowed = app.isAlwaysAllowed;
           const isNowAllowed = updatedPackages.includes(app.packageName);
           return {
             ...app,
             isAlwaysAllowed: isNowAllowed,
-            isBlocked: isNowAllowed ? false : app.isBlocked,
+            // When added to AlwaysAllowed OR just removed from AlwaysAllowed, keep isBlocked false
+            // so a removed app becomes Standard Access and can then be blocked or time-limited
+            isBlocked: isNowAllowed || wasAllowed ? false : app.isBlocked,
           };
         }
       }),
+    );
+
+    // Condition 3: Automatically prune any app now in Blocked or Always Allowed from local limit rules
+    const restrictedNow = new Set(
+      type === 'BLOCKED'
+        ? [...updatedPackages, ...allowedPackages]
+        : [...blockedPackages, ...updatedPackages],
+    );
+    setSavedLimitRules(prev =>
+      prev
+        .map(rule => {
+          const nextApps = (rule.apps || []).filter(
+            a => !restrictedNow.has(a.packageName),
+          );
+          const nextTargets = (rule.targetPackages || []).filter(
+            pkg => !restrictedNow.has(pkg),
+          );
+          return {
+            ...rule,
+            apps: nextApps,
+            targetPackages: nextTargets,
+          };
+        })
+        .filter(rule => rule.apps.length > 0),
     );
 
     try {
@@ -524,6 +555,8 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
         installedApps,
       },
       existingRule,
+      blockedPackages,
+      alwaysAllowedPackages: allowedPackages,
       onSaveRule: (savedRule: AppLimitRulePayload) => {
         setSavedLimitRules(prev => {
           const exists = prev.some(r => r.id === savedRule.id);
@@ -683,12 +716,23 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
       </View>
 
       {/* Permission Warning Banner */}
-      <TouchableOpacity style={styles.warningBanner} activeOpacity={0.8}>
+      <TouchableOpacity
+        style={styles.warningBanner}
+        activeOpacity={0.8}
+        onPress={() =>
+          navigation.navigate('RequiredPermissions', {
+            device: initialDevice,
+            missingPermissionsCount:
+              (initialDevice as any)?.alertSummary?.missingPermissionsCount ??
+              0,
+          })
+        }
+      >
         <View style={styles.warningBadge}>
           <Text style={styles.warningBadgeText}>i</Text>
         </View>
         <Text style={styles.warningBannerText} numberOfLines={1}>
-          Please grant permissions on the child's device
+          Check required permissions on the child's device
         </Text>
         <Text style={styles.warningChevron}>›</Text>
       </TouchableOpacity>

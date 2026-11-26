@@ -1,118 +1,50 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Internet & Network -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-
-    <!-- Installed Apps & Usage Tracking -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
-
-    <!-- Overlay & Battery Optimization -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-
-    <!-- Keep Process Alive (Foreground Service + Notification + Boot) -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
-      android:name=".MainApplication"
-      android:label="@string/app_name"
-      android:icon="@mipmap/ic_launcher"
-      android:roundIcon="@mipmap/ic_launcher_round"
-      android:allowBackup="false"
-      android:manageSpaceActivity=".ManageSpaceActivity"
-      android:theme="@style/AppTheme"
-      android:usesCleartextTraffic="${usesCleartextTraffic}"
-      android:supportsRtl="true">
-
-      <!-- Main React Native Activity -->
-      <activity
-        android:name=".MainActivity"
+        android:name=".MainApplication"
         android:label="@string/app_name"
-        android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
-        android:launchMode="singleTask"
-        android:windowSoftInputMode="adjustResize"
-        android:exported="true">
-        <intent-filter>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent-filter>
-      </activity>
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:allowBackup="false"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="${usesCleartextTraffic}"
+        android:supportsRtl="true">
 
-      <!-- Layer 1: Blocks "Clear Storage / Clear Data" button in Android Settings -->
-      <activity
-        android:name=".ManageSpaceActivity"
-        android:exported="true"
-        android:excludeFromRecents="true"
-        android:theme="@style/AppTheme" />
+        <activity
+            android:name=".MainActivity"
+            android:label="@string/app_name"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
 
-      <!-- Layer 2: Device Admin Receiver to disable "Uninstall" button -->
-      <receiver
-        android:name=".MyDeviceAdminReceiver"
-        android:label="@string/app_name"
-        android:description="@string/device_admin_description"
-        android:permission="android.permission.BIND_DEVICE_ADMIN"
-        android:exported="true">
-        <meta-data
-          android:name="android.app.device_admin"
-          android:resource="@xml/device_admin_policies" />
-        <intent-filter>
-          <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-          <action android:name="android.app.action.DEVICE_ADMIN_DISABLE_REQUESTED" />
-        </intent-filter>
-      </receiver>
-
-      <!-- Layer 3: Accessibility Service (Protected against task kill & reboot) -->
-      <service
-        android:name=".AppBlockerAccessibilityService"
-        android:label="@string/app_name"
-        android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
-        android:exported="true"
-        android:directBootAware="true"
-        android:stopWithTask="false">
-        <intent-filter>
-          <action android:name="android.accessibilityservice.AccessibilityService" />
-        </intent-filter>
-        <meta-data
-          android:name="android.accessibilityservice"
-          android:resource="@xml/accessibility_service_config" />
-      </service>
-
-      <!-- Layer 4: Foreground Service to prevent OS / MIUI from killing the process -->
-      <service
-        android:name=".MonitorForegroundService"
-        android:enabled="true"
-        android:exported="false"
-        android:stopWithTask="false"
-        android:foregroundServiceType="specialUse">
-        <property
-          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-          android:value="Parental control real-time protection and app supervision" />
-      </service>
-
-      <!-- Layer 5: Boot Receiver to restart protection after phone reboot -->
-      <receiver
-        android:name=".BootReceiver"
-        android:enabled="true"
-        android:exported="true"
-        android:directBootAware="true">
-        <intent-filter>
-          <action android:name="android.intent.action.BOOT_COMPLETED" />
-          <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
-          <action android:name="android.intent.action.QUICKBOOT_POWERON" />
-          <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-        </intent-filter>
-      </receiver>
+        <service
+            android:name=".AppBlockerAccessibilityService"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
 
     </application>
 </manifest>

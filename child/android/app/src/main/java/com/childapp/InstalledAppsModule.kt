@@ -1,46 +1,450 @@
-package com.childapp // Defines the app's package namespace
+package com.childapp
 
+import android.app.AppOpsManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.os.Process
+import android.provider.Settings
+import android.util.Base64
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
+import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.bridge.WritableArray
+import com.facebook.react.bridge.WritableMap
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
-class InstalledAppsModule(reactContext: ReactApplicationContext) :
+class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
+
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    // High-speed in-memory caches so repeated calls to getInstalledApps finish in <10ms
+    private val iconBase64Cache = ConcurrentHashMap<String, String>()
+    private val appLabelCache = ConcurrentHashMap<String, String>()
 
     override fun getName(): String = "InstalledAppsModule"
 
+    private fun drawableToBase64(drawable: Drawable): String {
+        val targetSize = 64
+        val bitmap: Bitmap = if (drawable is BitmapDrawable && drawable.bitmap != null) {
+            Bitmap.createScaledBitmap(drawable.bitmap, targetSize, targetSize, true)
+        } else {
+            val bmp = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            drawable.setBounds(0, 0, canvas.width, canvas.height)
+            drawable.draw(canvas)
+            bmp
+        }
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 70, out)
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun isAccessibilityEnabled(): Boolean {
+        val expectedFull = ComponentName(
+            reactContext,
+            AppBlockerAccessibilityService::class.java
+        ).flattenToString()
+
+        val expectedShort = ComponentName(
+            reactContext,
+            AppBlockerAccessibilityService::class.java
+        ).flattenToShortString()
+
+        val enabledServices = Settings.Secure.getString(
+            reactContext.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+
+        return enabledServices.split(':').any { service ->
+            service.equals(expectedFull, ignoreCase = true) ||
+                service.equals(expectedShort, ignoreCase = true) ||
+                service.endsWith("/${AppBlockerAccessibilityService::class.java.name}", ignoreCase = true) ||
+                service.endsWith("/.${AppBlockerAccessibilityService::class.java.simpleName}", ignoreCase = true)
+        }
+    }
+
+    private fun hasUsageStatsPermission(): Boolean {
+        return try {
+            val appOps = reactContext.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                reactContext.packageName
+            )
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isPackageBlockedByCachedRules(packageName: String): Boolean {
+        if (CrashSafeAppFilter.isCrashSafeApp(reactContext, packageName)) {
+            return false
+        }
+
+        val prefs = reactContext.getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
+        val hasServerPolicy = prefs.getBoolean("hasServerPolicy", false)
+        if (!hasServerPolicy) {
+            return true
+        }
+
+        val alwaysAllowed = prefs.getStringSet("alwaysAllowedPackages", emptySet()) ?: emptySet()
+        if (alwaysAllowed.contains(packageName)) {
+            return false
+        }
+
+        val isDeviceLocked = prefs.getBoolean("isDeviceLocked", false)
+        if (isDeviceLocked) {
+            return true
+        }
+
+        val blockedPackages = prefs.getStringSet("blockedPackages", emptySet()) ?: emptySet()
+        if (blockedPackages.contains(packageName)) {
+            return true
+        }
+
+        val allowedPackages = prefs.getStringSet("allowedPackages", emptySet()) ?: emptySet()
+        if (allowedPackages.contains(packageName)) {
+            return false
+        }
+
+        return true
+    }
+
     @ReactMethod
-    fun getInstalledApps(promise: Promise) {
-        try {
-            val pm: PackageManager = reactApplicationContext.packageManager
-            val packages = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            val appList = Arguments.createArray()
+    fun getInstalledApps(includeSystemApps: Boolean = true, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val pm: PackageManager = reactContext.packageManager
+                val packages: List<ApplicationInfo> =
+                    pm.getInstalledApplications(0)
+                val appsArray: WritableArray = Arguments.createArray()
 
-            for (appInfo in packages) {
-                // Filter out pure system background services; keep user-installed & launchable apps
-                val isSystemApp = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                val launchIntent = pm.getLaunchIntentForPackage(appInfo.packageName)
+                // Identify launchable apps so we only decode bitmap icons for real user/system apps
+                // and skip slow MIUI IconCustomizer calls on 300+ headless internal OS overlays
+                val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val launchablePackages = pm.queryIntentActivities(launchIntent, 0)
+                    .mapNotNull { it.activityInfo?.packageName }
+                    .toSet()
 
-                // Include all user-downloaded apps + launchable system apps (like YouTube, Chrome)
-                if (!isSystemApp || launchIntent != null) {
-                    val appMap = Arguments.createMap()
-                    val appName = pm.getApplicationLabel(appInfo).toString()
+                val prefs = reactContext.getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
+                val alwaysAllowedSet = prefs.getStringSet("alwaysAllowedPackages", emptySet()) ?: emptySet()
 
-                    appMap.putString("packageName", appInfo.packageName)
+                for (appInfo in packages) {
+                    val packageName = appInfo.packageName
+                    if (packageName == reactContext.packageName) continue
+
+                    val isSystemApp = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                        (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+                    if (!includeSystemApps && isSystemApp) continue
+
+                    val isCrashSafe = CrashSafeAppFilter.isCrashSafeApp(reactContext, packageName)
+                    val isAlwaysAllowed = !isCrashSafe && alwaysAllowedSet.contains(packageName)
+                    val isBlocked = isPackageBlockedByCachedRules(packageName)
+
+                    val appName = appLabelCache.getOrPut(packageName) {
+                        val rawLabel = try {
+                            pm.getApplicationLabel(appInfo).toString().trim()
+                        } catch (_: Exception) {
+                            packageName
+                        }
+                        if (rawLabel.isNotEmpty()) rawLabel else packageName
+                    }
+
+                    val appMap: WritableMap = Arguments.createMap()
                     appMap.putString("appName", appName)
+                    appMap.putString("packageName", packageName)
                     appMap.putBoolean("isSystemApp", isSystemApp)
+                    appMap.putBoolean("isCrashSafe", isCrashSafe)
+                    appMap.putBoolean("isAlwaysAllowed", isAlwaysAllowed)
+                    appMap.putBoolean("isBlocked", isBlocked)
 
-                    appList.pushMap(appMap)
+                    val cachedIcon = iconBase64Cache[packageName]
+                    if (cachedIcon != null) {
+                        appMap.putString("iconBase64", cachedIcon)
+                    } else if (!isSystemApp || launchablePackages.contains(packageName)) {
+                        try {
+                            val encoded = drawableToBase64(pm.getApplicationIcon(appInfo))
+                            iconBase64Cache[packageName] = encoded
+                            appMap.putString("iconBase64", encoded)
+                        } catch (_: Exception) {
+                            appMap.putNull("iconBase64")
+                        }
+                    } else {
+                        appMap.putNull("iconBase64")
+                    }
+
+                    appsArray.pushMap(appMap)
+                }
+
+                promise.resolve(appsArray)
+            } catch (e: Exception) {
+                promise.reject("GET_APPS_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun syncPolicyCache(policyMap: ReadableMap, promise: Promise) {
+        try {
+            val alwaysAllowedSet = mutableSetOf<String>()
+            if (policyMap.hasKey("alwaysAllowedPackages") && !policyMap.isNull("alwaysAllowedPackages")) {
+                val arr: ReadableArray? = policyMap.getArray("alwaysAllowedPackages")
+                if (arr != null) {
+                    for (i in 0 until arr.size()) {
+                        arr.getString(i)?.takeIf { it.isNotBlank() }?.let { alwaysAllowedSet.add(it) }
+                    }
                 }
             }
 
-            promise.resolve(appList)
+            val blockedSet = mutableSetOf<String>()
+            if (policyMap.hasKey("blockedPackages") && !policyMap.isNull("blockedPackages")) {
+                val arr: ReadableArray? = policyMap.getArray("blockedPackages")
+                if (arr != null) {
+                    for (i in 0 until arr.size()) {
+                        val pkg = arr.getString(i)
+                        if (!pkg.isNullOrBlank() && !alwaysAllowedSet.contains(pkg)) {
+                            blockedSet.add(pkg)
+                        }
+                    }
+                }
+            }
+
+            val allowedSet = mutableSetOf<String>()
+            if (policyMap.hasKey("allowedPackages") && !policyMap.isNull("allowedPackages")) {
+                val arr: ReadableArray? = policyMap.getArray("allowedPackages")
+                if (arr != null) {
+                    for (i in 0 until arr.size()) {
+                        val pkg = arr.getString(i)
+                        if (!pkg.isNullOrBlank() && !blockedSet.contains(pkg)) {
+                            allowedSet.add(pkg)
+                        }
+                    }
+                }
+            }
+            allowedSet.addAll(alwaysAllowedSet)
+
+            val isLocked = if (policyMap.hasKey("isLocked") && !policyMap.isNull("isLocked")) {
+                policyMap.getBoolean("isLocked")
+            } else {
+                false
+            }
+
+            val allowAppInstall = if (policyMap.hasKey("allowAppInstall") && !policyMap.isNull("allowAppInstall")) {
+                policyMap.getBoolean("allowAppInstall")
+            } else {
+                false
+            }
+
+            val allowUninstall = if (policyMap.hasKey("allowUninstall") && !policyMap.isNull("allowUninstall")) {
+                policyMap.getBoolean("allowUninstall")
+            } else {
+                false
+            }
+
+            val rulesJson = if (policyMap.hasKey("appLimitRulesJson") && !policyMap.isNull("appLimitRulesJson")) {
+                policyMap.getString("appLimitRulesJson") ?: "[]"
+            } else {
+                "[]"
+            }
+
+            val prefs = reactContext.getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean("hasServerPolicy", true)
+                .putStringSet("alwaysAllowedPackages", alwaysAllowedSet)
+                .putStringSet("blockedPackages", blockedSet)
+                .putStringSet("allowedPackages", allowedSet)
+                .putBoolean("isDeviceLocked", isLocked)
+                .putBoolean("allowAppInstall", allowAppInstall)
+                .putBoolean("allowUninstall", allowUninstall)
+                .putString("appLimitRulesJson", rulesJson)
+                .putLong("updatedAtMs", System.currentTimeMillis())
+                .apply()
+
+            AppBlockerAccessibilityService.instance?.reevaluateActiveForegroundApp()
+
+            promise.resolve(true)
         } catch (e: Exception) {
-            promise.reject("FETCH_APPS_ERROR", e.message, e)
+            promise.reject("SYNC_CACHE_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun getCachedPolicy(promise: Promise) {
+        try {
+            val prefs = reactContext.getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
+            val hasServerPolicy = prefs.getBoolean("hasServerPolicy", false)
+            if (!hasServerPolicy) {
+                promise.resolve(null)
+                return
+            }
+
+            val alwaysArr = Arguments.createArray()
+            (prefs.getStringSet("alwaysAllowedPackages", emptySet()) ?: emptySet()).forEach {
+                alwaysArr.pushString(it)
+            }
+
+            val blockedArr = Arguments.createArray()
+            (prefs.getStringSet("blockedPackages", emptySet()) ?: emptySet()).forEach {
+                blockedArr.pushString(it)
+            }
+
+            val allowedArr = Arguments.createArray()
+            (prefs.getStringSet("allowedPackages", emptySet()) ?: emptySet()).forEach {
+                allowedArr.pushString(it)
+            }
+
+            val map = Arguments.createMap().apply {
+                putBoolean("isLocked", prefs.getBoolean("isDeviceLocked", false))
+                putBoolean("allowAppInstall", prefs.getBoolean("allowAppInstall", false))
+                putBoolean("allowUninstall", prefs.getBoolean("allowUninstall", false))
+                putArray("alwaysAllowedPackages", alwaysArr)
+                putArray("blockedPackages", blockedArr)
+                putArray("allowedPackages", allowedArr)
+                putString("appLimitRulesJson", prefs.getString("appLimitRulesJson", "[]"))
+            }
+            promise.resolve(map)
+        } catch (e: Exception) {
+            promise.reject("GET_CACHED_POLICY_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun getTodayUsageSessions(promise: Promise) {
+        ioExecutor.execute {
+            try {
+                if (!hasUsageStatsPermission()) {
+                    promise.resolve(Arguments.createArray())
+                    return@execute
+                }
+
+                val usm = reactContext.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+                val cal = Calendar.getInstance()
+                val endTime = cal.timeInMillis
+                cal.set(Calendar.HOUR_OF_DAY, 0)
+                cal.set(Calendar.MINUTE, 0)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                val startTime = cal.timeInMillis
+
+                val events = usm.queryEvents(startTime, endTime)
+                val event = UsageEvents.Event()
+                val activeStartMap = mutableMapOf<String, Long>()
+                val sessionsArray = Arguments.createArray()
+                val usageMinutesByPkg = mutableMapOf<String, Int>()
+
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(event)
+                    val pkg = event.packageName ?: continue
+                    if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                        activeStartMap[pkg] = event.timeStamp
+                    } else if (
+                        event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
+                        event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
+                    ) {
+                        val started = activeStartMap.remove(pkg)
+                        if (started != null && event.timeStamp > started) {
+                            val durMs = event.timeStamp - started
+                            if (durMs >= 15_000L) {
+                                val mins = Math.max(1, Math.round(durMs / 60_000f))
+                                usageMinutesByPkg[pkg] = (usageMinutesByPkg[pkg] ?: 0) + mins
+
+                                val sMap = Arguments.createMap().apply {
+                                    putString("packageName", pkg)
+                                    putDouble("startTime", started.toDouble())
+                                    putDouble("endTime", event.timeStamp.toDouble())
+                                    putInt("durationMinutes", mins)
+                                }
+                                sessionsArray.pushMap(sMap)
+                            }
+                        }
+                    }
+                }
+
+                val usageJson = JSONObject()
+                for ((pkg, mins) in usageMinutesByPkg) {
+                    usageJson.put(pkg, mins)
+                }
+                reactContext.getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("todayUsageByPackageJson", usageJson.toString())
+                    .apply()
+
+                promise.resolve(sessionsArray)
+            } catch (_: Exception) {
+                promise.resolve(Arguments.createArray())
+            }
+        }
+    }
+
+    @ReactMethod
+    fun checkPermissions(promise: Promise) {
+        try {
+            val map = Arguments.createMap().apply {
+                putBoolean("canDrawOverlays", Settings.canDrawOverlays(reactContext))
+                putBoolean("canAccessibility", isAccessibilityEnabled())
+                putBoolean("canUsageStats", hasUsageStatsPermission())
+            }
+            promise.resolve(map)
+        } catch (e: Exception) {
+            promise.reject("CHECK_PERMS_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun openOverlaySettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${reactContext.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(intent)
+        } catch (_: Exception) {
+            val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(fallback)
+        }
+    }
+
+    @ReactMethod
+    fun openAccessibilitySettings() {
+        try {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(intent)
+        } catch (_: Exception) {
+            val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(fallback)
+        }
+    }
+
+    @ReactMethod
+    fun openUsageAccessSettings() {
+        try {
+            val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(intent)
+        } catch (_: Exception) {
+            val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(fallback)
         }
     }
 }

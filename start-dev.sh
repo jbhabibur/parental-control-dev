@@ -26,6 +26,7 @@ trap cleanup SIGINT SIGTERM
 
 # Free previously occupied ports if any
 echo "0. Cleaning up old processes on ports $BACKEND_PORT, $CHILD_PORT, $PARENT_PORT..."
+pkill -f "nodemon src/server.js" 2>/dev/null || true
 fuser -k "$BACKEND_PORT/tcp" "$CHILD_PORT/tcp" "$PARENT_PORT/tcp" 2>/dev/null || true
 sleep 1
 

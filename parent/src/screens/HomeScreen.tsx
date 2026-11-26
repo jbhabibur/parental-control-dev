@@ -32,13 +32,17 @@ export interface AppItem {
   packageName: string;
   appName: string;
   isSystemApp: boolean;
+  isEmergencyApp?: boolean;
   isInstalled: boolean;
+  isBlocked?: boolean;
+  isAlwaysAllowed?: boolean;
   installedAt: string;
   uninstalledAt: string | null;
 }
 
 export interface DeviceAlertSummary {
   unreadCount?: number;
+  pendingRequestsCount?: number;
   deviceOnCount?: number;
   missingPermissionsCount?: number;
   lastTurnedOnText?: string;
@@ -50,14 +54,24 @@ export interface ChildDevice {
   deviceName: string;
   deviceModel: string | null;
   isActive: boolean;
+  isLocked?: boolean;
+  allowAppInstall?: boolean;
+  allowUninstall?: boolean;
   createdAt?: string;
   appSummary?: {
     total: number;
     installed: number;
     uninstalled: number;
+    blocked?: number;
+    alwaysAllowed?: number;
   };
   installedApps?: AppItem[];
   uninstalledApps?: AppItem[];
+  blockedPackages?: string[];
+  allowedPackages?: string[];
+  alwaysAllowedPackages?: string[];
+  appLimitRules?: any[];
+  todayUsageByPackage?: Record<string, number>;
   alertSummary?: DeviceAlertSummary;
 }
 
@@ -190,27 +204,14 @@ const loadSelectedThemeService = async (): Promise<ThemeKey | null> => {
 };
 
 const fetchParentDashboardService = async (): Promise<ChildDevice[]> => {
-  const token = await getAuthToken();
-
-  const response = await apiClient.get('/parent/dashboard', {
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-  });
-
+  const response = await apiClient.get('/parent/dashboard');
   return response.data?.data?.devices || [];
 };
 
 const unbindChildDeviceService = async (
   childDeviceId: string,
 ): Promise<void> => {
-  const token = await getAuthToken();
-
-  await apiClient.delete(`/device/${childDeviceId}/unbind`, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-  });
+  await apiClient.delete(`/device/${childDeviceId}/unbind`);
 };
 
 // ==========================================
@@ -314,9 +315,19 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
 
     const handleAppsUpdated = (payload: {
       deviceId: string;
-      appSummary: { total: number; installed: number; uninstalled: number };
+      appSummary: {
+        total: number;
+        installed: number;
+        uninstalled: number;
+        blocked?: number;
+        alwaysAllowed?: number;
+      };
       installedApps: AppItem[];
       uninstalledApps: AppItem[];
+      blockedPackages?: string[];
+      allowedPackages?: string[];
+      alwaysAllowedPackages?: string[];
+      appLimitRules?: any[];
     }) => {
       setDevices(prev =>
         prev.map(device =>
@@ -326,9 +337,65 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 appSummary: payload.appSummary,
                 installedApps: payload.installedApps,
                 uninstalledApps: payload.uninstalledApps,
+                blockedPackages:
+                  payload.blockedPackages ?? device.blockedPackages,
+                allowedPackages:
+                  payload.allowedPackages ?? device.allowedPackages,
+                alwaysAllowedPackages:
+                  payload.alwaysAllowedPackages ?? device.alwaysAllowedPackages,
+                appLimitRules: payload.appLimitRules ?? device.appLimitRules,
               }
             : device,
         ),
+      );
+    };
+
+    const handleUsageSynced = (payload: {
+      deviceId?: string;
+      todayUsageByPackage?: Record<string, number>;
+    }) => {
+      if (!payload?.deviceId || !payload.todayUsageByPackage) return;
+      setDevices(prev =>
+        prev.map(device =>
+          device.id === payload.deviceId
+            ? {
+                ...device,
+                todayUsageByPackage: {
+                  ...(device.todayUsageByPackage || {}),
+                  ...payload.todayUsageByPackage,
+                },
+              }
+            : device,
+        ),
+      );
+    };
+
+    const handleDeviceBound = (payload: {
+      deviceId?: string;
+      device?: ChildDevice;
+    }) => {
+      loadDashboard(false);
+    };
+
+    const handlePermissionRequest = (payload: {
+      device?: { id?: string };
+    }) => {
+      const targetId = payload?.device?.id;
+      if (!targetId) return;
+      setDevices(prev =>
+        prev.map(device => {
+          if (device.id !== targetId) return device;
+          const prevUnread = device.alertSummary?.unreadCount ?? 0;
+          const prevPending = device.alertSummary?.pendingRequestsCount ?? 0;
+          return {
+            ...device,
+            alertSummary: {
+              ...device.alertSummary,
+              unreadCount: prevUnread + 1,
+              pendingRequestsCount: prevPending + 1,
+            },
+          };
+        }),
       );
     };
 
@@ -359,8 +426,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
           }
 
           const prevUnread = device.alertSummary?.unreadCount ?? 0;
-          const prevMissing = device.alertSummary?.missingPermissionsCount ?? 7;
-          const prevDeviceOn = device.alertSummary?.deviceOnCount ?? 1;
+          const prevMissing = device.alertSummary?.missingPermissionsCount ?? 0;
+          const prevDeviceOn =
+            device.alertSummary?.deviceOnCount ?? (device.isActive ? 1 : 0);
 
           return {
             ...device,
@@ -395,6 +463,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
 
     socket.on('family:sync', handleFamilySync);
     socket.on('parent:apps_updated', handleAppsUpdated);
+    socket.on('parent:usage_synced', handleUsageSynced);
+    socket.on('parent:device_bound', handleDeviceBound);
+    socket.on('parent:permission_request', handlePermissionRequest);
+    socket.on('parent:permission_off', handleDeviceAlert);
     socket.on('device:status', handleDeviceStatus);
     socket.on('device:alert', handleDeviceAlert);
     socket.on('parent:device_alert', handleDeviceAlert);
@@ -403,12 +475,16 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     return () => {
       socket.off('family:sync', handleFamilySync);
       socket.off('parent:apps_updated', handleAppsUpdated);
+      socket.off('parent:usage_synced', handleUsageSynced);
+      socket.off('parent:device_bound', handleDeviceBound);
+      socket.off('parent:permission_request', handlePermissionRequest);
+      socket.off('parent:permission_off', handleDeviceAlert);
       socket.off('device:status', handleDeviceStatus);
       socket.off('device:alert', handleDeviceAlert);
       socket.off('parent:device_alert', handleDeviceAlert);
       socket.off('parent:device_unbound', handleDeviceUnbound);
     };
-  }, []);
+  }, [loadDashboard]);
 
   const executeUnbindChild = async (child: ChildDevice): Promise<void> => {
     try {
@@ -451,16 +527,21 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const deviceOnCount = selectedChild
-    ? selectedChild.alertSummary?.deviceOnCount ?? 1
+    ? selectedChild.alertSummary?.deviceOnCount ??
+      (selectedChild.isActive ? 1 : 0)
     : 0;
 
   const missingPermissionsCount = selectedChild
-    ? selectedChild.alertSummary?.missingPermissionsCount ?? 7
+    ? selectedChild.alertSummary?.missingPermissionsCount ?? 0
+    : 0;
+
+  const pendingRequestsCount = selectedChild
+    ? selectedChild.alertSummary?.pendingRequestsCount ?? 0
     : 0;
 
   const totalAlertCount = selectedChild
     ? selectedChild.alertSummary?.unreadCount ??
-      deviceOnCount + missingPermissionsCount
+      deviceOnCount + missingPermissionsCount + pendingRequestsCount
     : 0;
 
   const handleOpenDeviceAlerts = () => {

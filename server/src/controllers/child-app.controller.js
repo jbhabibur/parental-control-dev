@@ -1,7 +1,12 @@
 import { prisma } from "../config/database.js";
+import {
+  getIO,
+  broadcastUpdatedDevicePolicies,
+} from "../config/socket.js";
+import { isExemptSystemOrDialerApp } from "../utils/app-policy.helper.js";
 
 // ==========================================
-// 1. SYNC INSTALLED APPS (Called by Child App)
+// 1. SYNC INSTALLED APPS (Called by Child App via REST)
 // ==========================================
 export const syncChildApps = async (req, res) => {
   try {
@@ -16,6 +21,12 @@ export const syncChildApps = async (req, res) => {
 
     const childDevice = await prisma.childDevice.findUnique({
       where: { hardwareId },
+      select: {
+        id: true,
+        hardwareId: true,
+        parentId: true,
+        deviceName: true,
+      },
     });
 
     if (!childDevice) {
@@ -25,54 +36,88 @@ export const syncChildApps = async (req, res) => {
       });
     }
 
-    const activePackageNames = installedApps.map((app) => app.packageName);
+    const uniqueAppsMap = new Map();
+    for (const app of installedApps) {
+      if (app?.packageName && app?.appName) {
+        const pkg = String(app.packageName);
+        const isExempt = isExemptSystemOrDialerApp(app);
 
-    await prisma.$transaction(async (tx) => {
-      // Mark apps that were previously installed but are now missing as uninstalled
-      await tx.childApp.updateMany({
-        where: {
+        uniqueAppsMap.set(pkg, {
           childDeviceId: childDevice.id,
+          packageName: pkg,
+          appName: String(app.appName),
+          isSystemApp: Boolean(app.isSystemApp),
+          isEmergencyApp: isExempt,
           isInstalled: true,
-          packageName: {
-            notIn: activePackageNames,
-          },
-        },
-        data: {
-          isInstalled: false,
-          uninstalledAt: new Date(),
-        },
-      });
+          isBlocked: !isExempt,
+          isAlwaysAllowed: false,
+        });
+      }
+    }
 
-      // Upsert all currently installed apps
-      for (const app of installedApps) {
-        await tx.childApp.upsert({
+    const sanitizedApps = Array.from(uniqueAppsMap.values());
+    const activePackageNames = sanitizedApps.map((app) => app.packageName);
+
+    await prisma.$transaction(
+      async (tx) => {
+        await tx.childApp.updateMany({
           where: {
-            childDeviceId_packageName: {
-              childDeviceId: childDevice.id,
-              packageName: app.packageName,
+            childDeviceId: childDevice.id,
+            isInstalled: true,
+            packageName: {
+              notIn: activePackageNames,
             },
           },
-          update: {
-            appName: app.appName,
-            isSystemApp: Boolean(app.isSystemApp),
+          data: {
+            isInstalled: false,
+            uninstalledAt: new Date(),
+          },
+        });
+
+        await tx.childApp.updateMany({
+          where: {
+            childDeviceId: childDevice.id,
+            packageName: {
+              in: activePackageNames,
+            },
+            isInstalled: false,
+          },
+          data: {
             isInstalled: true,
             uninstalledAt: null,
           },
-          create: {
-            childDeviceId: childDevice.id,
-            packageName: app.packageName,
-            appName: app.appName,
-            isSystemApp: Boolean(app.isSystemApp),
-            isInstalled: true,
-          },
         });
-      }
-    });
+
+        await tx.childApp.createMany({
+          data: sanitizedApps,
+          skipDuplicates: true,
+        });
+      },
+      {
+        maxWait: 10000,
+        timeout: 20000,
+      },
+    );
+
+    let policyPayload = null;
+    try {
+      const io = req.app.get("io") || getIO();
+      policyPayload = await broadcastUpdatedDevicePolicies(
+        io,
+        childDevice.id,
+        childDevice.parentId,
+        childDevice.hardwareId,
+        { type: "APPS_SYNCED" },
+      );
+    } catch (socketErr) {
+      console.warn("[SOCKET WARN] syncChildApps broadcast:", socketErr.message);
+    }
 
     return res.status(200).json({
       success: true,
       message: "Child apps synced successfully.",
-      totalSynced: installedApps.length,
+      totalSynced: sanitizedApps.length,
+      policy: policyPayload,
     });
   } catch (error) {
     console.error("Error in syncChildApps:", error);
@@ -89,7 +134,7 @@ export const syncChildApps = async (req, res) => {
 export const getChildInstalledApps = async (req, res) => {
   try {
     const { deviceId } = req.params;
-    const parentId = req.user?.id; // Set by your parent auth middleware
+    const parentId = req.user?.id || req.parent?.id;
 
     const device = await prisma.childDevice.findFirst({
       where: {
@@ -135,7 +180,7 @@ export const getChildInstalledApps = async (req, res) => {
 export const getChildUninstalledApps = async (req, res) => {
   try {
     const { deviceId } = req.params;
-    const parentId = req.user?.id;
+    const parentId = req.user?.id || req.parent?.id;
 
     const device = await prisma.childDevice.findFirst({
       where: {

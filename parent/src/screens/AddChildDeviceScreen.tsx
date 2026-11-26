@@ -11,8 +11,8 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import * as Keychain from 'react-native-keychain';
 import apiClient from '../api/client';
+import { socket } from '../services/socketService';
 import { RootStackParamList } from '../navigation/AppNavigator';
 
 // ==========================================
@@ -31,17 +31,9 @@ type Props = NativeStackScreenProps<RootStackParamList, 'AddChildDevice'>;
 // 2. SERVICE (API Logic)
 // ==========================================
 const generateBindingCodeService = async (): Promise<GenerateCodeResponse> => {
-  const credentials = await Keychain.getGenericPassword();
-  const token = credentials ? credentials.password : '';
-
   const response = await apiClient.post<GenerateCodeResponse>(
     '/binding/generate',
     {},
-    {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    },
   );
   return response.data;
 };
@@ -84,6 +76,24 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
   useEffect(() => {
     fetchNewCode();
   }, [fetchNewCode]);
+
+  useEffect(() => {
+    const handleDeviceBound = (payload: {
+      device?: { deviceName?: string };
+    }) => {
+      const boundName = payload?.device?.deviceName || 'Child Device';
+      Alert.alert(
+        'Device Connected ✅',
+        `"${boundName}" has been linked to your family group.`,
+        [{ text: 'Go to Dashboard', onPress: () => navigation.goBack() }],
+      );
+    };
+
+    socket.on('parent:device_bound', handleDeviceBound);
+    return () => {
+      socket.off('parent:device_bound', handleDeviceBound);
+    };
+  }, [navigation]);
 
   useEffect(() => {
     if (!expiresAt) return;

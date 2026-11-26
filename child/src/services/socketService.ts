@@ -24,14 +24,19 @@ socket.on('connect_error', err => {
   console.warn('[CHILD SOCKET] Connection error:', err.message);
 });
 
+let currentAuthHardwareId: string | null = null;
+
 export const connectChildSocket = (hardwareId: string): void => {
   if (!hardwareId) return;
 
-  socket.auth = { role: 'CHILD', hardwareId };
-
-  if (socket.connected) {
-    socket.disconnect();
+  if (socket.connected && currentAuthHardwareId === hardwareId) {
+    return;
   }
 
-  socket.connect();
+  currentAuthHardwareId = hardwareId;
+  socket.auth = { role: 'CHILD', hardwareId };
+
+  if (!socket.connected) {
+    socket.connect();
+  }
 };

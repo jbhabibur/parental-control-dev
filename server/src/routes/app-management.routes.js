@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { protectParent } from "../middlewares/auth.middleware.js";
 import {
+  getChildPolicyByHardwareId,
   getDeviceAppManagement,
   updateBlockedApps,
   updateAlwaysAllowedApps,
@@ -12,7 +13,8 @@ import {
 
 const router = Router();
 
-// Child Device Telemetry Sync Route (uses hardwareId verification inside controller)
+// Child Device Policy & Telemetry Sync Routes (no Parent JWT required)
+router.get("/child-policy/:hardwareId", getChildPolicyByHardwareId);
 router.post("/:deviceId/usage/sync", syncAppUsageSessions);
 
 // All routes below require valid Parent JWT authentication

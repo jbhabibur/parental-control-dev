@@ -7,6 +7,8 @@ import {
   computeEffectiveAppLists,
   isExemptSystemOrDialerApp,
 } from "../utils/app-policy.helper.js";
+import { cacheDevicePolicy } from "../utils/policy-cache.util.js";
+import { pruneRestrictedPackagesFromLimitRules } from "../controllers/app-management.controller.js";
 
 let ioInstance = null;
 
@@ -51,8 +53,20 @@ const formatDevicePayload = (device) => {
   const {
     apps: _omitted,
     usageSessions: _omittedUsage,
+    permissionRequests: _omittedReqs,
     ...deviceMeta
   } = device;
+
+  const {
+    blockedPackages = [],
+    allowedPackages = [],
+    alwaysAllowedPackages = [],
+  } = computeEffectiveAppLists(installedApps) || {};
+
+  const pendingRequestsCount = Array.isArray(device.permissionRequests)
+    ? device.permissionRequests.length
+    : 0;
+  const deviceOnCount = device.isActive ? 1 : 0;
 
   return {
     ...deviceMeta,
@@ -60,9 +74,20 @@ const formatDevicePayload = (device) => {
       total: apps.length,
       installed: installedApps.length,
       uninstalled: uninstalledApps.length,
+      blocked: blockedPackages.length,
+      alwaysAllowed: alwaysAllowedPackages.length,
+    },
+    alertSummary: {
+      unreadCount: pendingRequestsCount + deviceOnCount,
+      pendingRequestsCount,
+      deviceOnCount,
+      missingPermissionsCount: 0,
     },
     installedApps,
     uninstalledApps,
+    blockedPackages,
+    allowedPackages,
+    alwaysAllowedPackages,
     todayUsageByPackage,
   };
 };
@@ -116,17 +141,25 @@ export const broadcastUpdatedDevicePolicies = async (
   const { blockedPackages, allowedPackages, alwaysAllowedPackages } =
     computeEffectiveAppLists(installed);
 
-  const childPolicyPayload = {
-    ...eventMeta,
+  const cacheablePolicy = {
     deviceId,
     hardwareId,
     isLocked: Boolean(deviceState?.isLocked),
     allowAppInstall: Boolean(deviceState?.allowAppInstall),
     allowUninstall: Boolean(deviceState?.allowUninstall),
+    apps: installed,
     blockedPackages,
     allowedPackages,
     alwaysAllowedPackages,
     appLimitRules: activeRules,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await cacheDevicePolicy(deviceId, hardwareId, cacheablePolicy);
+
+  const childPolicyPayload = {
+    ...eventMeta,
+    ...cacheablePolicy,
   };
 
   io.to(`device:${deviceId}`).emit("child:rules_updated", childPolicyPayload);
@@ -145,16 +178,21 @@ export const broadcastUpdatedDevicePolicies = async (
       total: allApps.length,
       installed: installed.length,
       uninstalled: uninstalled.length,
+      blocked: blockedPackages.length,
+      alwaysAllowed: alwaysAllowedPackages.length,
     },
     installedApps: installed,
     uninstalledApps: uninstalled,
     blockedPackages,
     allowedPackages,
     alwaysAllowedPackages,
+    appLimitRules: activeRules,
   };
 
   io.to(`parent:${parentId}`).emit("parent:apps_updated", parentAppsPayload);
   io.to(`parent_${parentId}`).emit("parent:apps_updated", parentAppsPayload);
+
+  return cacheablePolicy;
 };
 
 /**
@@ -331,6 +369,10 @@ const initializeSocket = (httpServer) => {
                 durationMinutes: true,
               },
             },
+            permissionRequests: {
+              where: { status: "PENDING" },
+              select: { id: true },
+            },
           },
         });
 
@@ -435,6 +477,16 @@ const initializeSocket = (httpServer) => {
                   },
                 });
               }
+
+              const restrictedSet = new Set([
+                ...safeBlockedPackages,
+                ...alwaysAllowedSet,
+              ]);
+              await pruneRestrictedPackagesFromLimitRules(
+                tx,
+                ownedDevice.id,
+                restrictedSet,
+              );
             });
 
             if (rejectedAlwaysAllowed.length > 0) {
@@ -492,40 +544,68 @@ const initializeSocket = (httpServer) => {
               where: {
                 childDeviceId: ownedDevice.id,
                 isInstalled: true,
-                packageName: { in: allowedPackages },
               },
-              select: { packageName: true },
+              select: { packageName: true, isAlwaysAllowed: true },
             });
 
-            const validAllowedPackages = validApps.map((a) => a.packageName);
+            const installedSet = new Set(validApps.map((a) => a.packageName));
+            const validAllowedPackages = allowedPackages.filter((pkg) =>
+              installedSet.has(pkg),
+            );
+            const validAllowedSet = new Set(validAllowedPackages);
 
-            await prisma.$transaction([
-              prisma.childApp.updateMany({
+            const previouslyAlwaysAllowed = validApps
+              .filter(
+                (a) =>
+                  a.isAlwaysAllowed && !validAllowedSet.has(a.packageName),
+              )
+              .map((a) => a.packageName);
+
+            await prisma.$transaction(async (tx) => {
+              if (previouslyAlwaysAllowed.length > 0) {
+                await tx.childApp.updateMany({
+                  where: {
+                    childDeviceId: ownedDevice.id,
+                    packageName: { in: previouslyAlwaysAllowed },
+                  },
+                  data: {
+                    isAlwaysAllowed: false,
+                    isBlocked: false,
+                  },
+                });
+              }
+
+              await tx.childApp.updateMany({
                 where: {
                   childDeviceId: ownedDevice.id,
+                  packageName: { notIn: validAllowedPackages },
                 },
                 data: {
                   isAlwaysAllowed: false,
                 },
-              }),
+              });
 
-              ...(validAllowedPackages.length > 0
-                ? [
-                    prisma.childApp.updateMany({
-                      where: {
-                        childDeviceId: ownedDevice.id,
-                        packageName: {
-                          in: validAllowedPackages,
-                        },
-                      },
-                      data: {
-                        isAlwaysAllowed: true,
-                        isBlocked: false,
-                      },
-                    }),
-                  ]
-                : []),
-            ]);
+              if (validAllowedPackages.length > 0) {
+                await tx.childApp.updateMany({
+                  where: {
+                    childDeviceId: ownedDevice.id,
+                    packageName: {
+                      in: validAllowedPackages,
+                    },
+                  },
+                  data: {
+                    isAlwaysAllowed: true,
+                    isBlocked: false,
+                  },
+                });
+              }
+
+              await pruneRestrictedPackagesFromLimitRules(
+                tx,
+                ownedDevice.id,
+                validAllowedSet,
+              );
+            });
 
             await broadcastUpdatedDevicePolicies(
               io,
@@ -565,11 +645,55 @@ const initializeSocket = (httpServer) => {
 
           if (!ownedDevice) return;
 
-          const targetPackages = Array.isArray(rule.targetPackages)
+          const rawTargetPackages = Array.isArray(rule.targetPackages)
             ? rule.targetPackages
             : Array.isArray(rule.apps)
               ? rule.apps.map((app) => app.packageName).filter(Boolean)
               : [];
+
+          const currentApps = await prisma.childApp.findMany({
+            where: {
+              childDeviceId: ownedDevice.id,
+              isInstalled: true,
+            },
+            select: {
+              packageName: true,
+              isSystemApp: true,
+              isEmergencyApp: true,
+              isBlocked: true,
+              isAlwaysAllowed: true,
+            },
+          });
+
+          const { blockedPackages, alwaysAllowedPackages } =
+            computeEffectiveAppLists(currentApps);
+          const restrictedSet = new Set([
+            ...blockedPackages,
+            ...alwaysAllowedPackages,
+          ]);
+
+          const targetPackages = rawTargetPackages.filter(
+            (pkg) => !restrictedSet.has(pkg),
+          );
+
+          if (targetPackages.length === 0) {
+            socket.emit("parent:policy_warning", {
+              deviceId: ownedDevice.id,
+              code: "INVALID_LIMIT_TARGET_APPS",
+              message:
+                "App Time Limits can only be set on apps that are not in Always Allowed or Blocked Apps.",
+            });
+            return;
+          }
+
+          const sanitizedIndividualLimits =
+            rule.individualLimits && typeof rule.individualLimits === "object"
+              ? Object.fromEntries(
+                  Object.entries(rule.individualLimits).filter(([pkg]) =>
+                    targetPackages.includes(pkg),
+                  ),
+                )
+              : {};
 
           const ruleData = {
             childDeviceId: ownedDevice.id,
@@ -578,7 +702,7 @@ const initializeSocket = (httpServer) => {
             dayPreset: rule.dayPreset || "EVERY_DAY",
             customDays: Array.isArray(rule.customDays) ? rule.customDays : [],
             totalMinutes: Number(rule.totalMinutes) || 60,
-            individualLimits: rule.individualLimits || {},
+            individualLimits: sanitizedIndividualLimits,
             downtimeStart: rule.downtimeStart || null,
             downtimeEnd: rule.downtimeEnd || null,
             geofenceEnabled: Boolean(rule.geofenceEnabled),
@@ -588,14 +712,15 @@ const initializeSocket = (httpServer) => {
             isActive: true,
           };
 
-          const existingRule = rule.id
-            ? await prisma.appLimitRule.findFirst({
-                where: {
-                  id: rule.id,
-                  childDeviceId: ownedDevice.id,
-                },
-              })
-            : null;
+          const existingRule =
+            rule.id && !String(rule.id).startsWith("limit_")
+              ? await prisma.appLimitRule.findFirst({
+                  where: {
+                    id: rule.id,
+                    childDeviceId: ownedDevice.id,
+                  },
+                })
+              : null;
 
           const savedRule = existingRule
             ? await prisma.appLimitRule.update({

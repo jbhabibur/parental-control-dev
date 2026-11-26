@@ -1,5 +1,5 @@
 import { prisma } from "../config/database.js";
-import { getIO } from "../config/socket.js";
+import { getIO, broadcastUpdatedDevicePolicies } from "../config/socket.js";
 import { computeEffectiveAppLists } from "../utils/app-policy.helper.js";
 
 // @desc    Create a permission request from Child device and alert Parent
@@ -375,14 +375,18 @@ export const respondToPermissionRequest = async (req, res, next) => {
         policyPayload,
       );
 
-      io.to(`child_${childDevice.hardwareId}`).emit(
-        "child:rules_updated",
-        policyPayload,
-      );
-
-      io.to(`device:${childDevice.id}`).emit(
-        "child:rules_updated",
-        policyPayload,
+      await broadcastUpdatedDevicePolicies(
+        io,
+        childDevice.id,
+        parentId,
+        childDevice.hardwareId,
+        {
+          type: "PERMISSION_RESPONSE",
+          requestId: result.updatedRequest.id,
+          requestType: result.updatedRequest.type,
+          packageName: result.updatedRequest.packageName,
+          status: result.updatedRequest.status,
+        },
       );
     } catch (socketError) {
       console.error(
