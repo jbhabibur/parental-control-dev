@@ -28,6 +28,8 @@ import AppLimitsScreen, {
   AppLimitRulePayload,
 } from '../screens/AppLimitsScreen';
 import AppDetailUsageScreen from '../screens/AppDetailUsageScreen';
+import WebsiteRestrictionsScreen from '../screens/WebsiteRestrictionsScreen';
+import BrowsingHistoryScreen from '../screens/BrowsingHistoryScreen';
 
 // ==========================================
 // 1. NAVIGATION TYPES
@@ -72,6 +74,8 @@ export type RootStackParamList = {
     isAlwaysAllowed?: boolean;
     activeLimitRule?: AppLimitRulePayload;
   };
+  WebsiteRestrictions: { device: ChildDevice | ChildDeviceItem };
+  BrowsingHistory: { device: ChildDevice | ChildDeviceItem };
 };
 
 interface DeviceRoleResponse {
@@ -211,6 +215,14 @@ const AppNavigator: React.FC = () => {
           <Stack.Screen
             name="AppDetailUsage"
             component={AppDetailUsageScreen}
+          />
+          <Stack.Screen
+            name="WebsiteRestrictions"
+            component={WebsiteRestrictionsScreen}
+          />
+          <Stack.Screen
+            name="BrowsingHistory"
+            component={BrowsingHistoryScreen}
           />
         </Stack.Navigator>
       </NavigationContainer>

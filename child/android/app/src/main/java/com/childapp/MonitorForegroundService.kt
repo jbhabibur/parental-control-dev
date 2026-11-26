@@ -108,6 +108,25 @@ class MonitorForegroundService : Service() {
         } catch (_: Exception) {
         }
 
+        // 1b. Fetch latest Safe Browsing & PowerDNS policy
+        try {
+            val sbConn = (URL("$baseUrl/safe-browsing/child-policy/$hwId").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("Accept", "application/json")
+            }
+            if (sbConn.responseCode in 200..299) {
+                val sbBody = sbConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val sbData = JSONObject(sbBody).optJSONObject("data")
+                if (sbData != null) {
+                    PolicyStore.applySafeBrowsingJson(this, sbData)
+                }
+            }
+            sbConn.disconnect()
+        } catch (_: Exception) {
+        }
+
         // 2. Sync today's UsageStats sessions to Parent backend
         if (deviceId.isNotBlank() && UsageSessionCollector.hasUsageStatsPermission(this)) {
             try {

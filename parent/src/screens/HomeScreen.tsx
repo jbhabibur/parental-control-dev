@@ -1940,6 +1940,122 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     </Text>
                   </TouchableOpacity>
                 </View>
+
+                {/* Safe Browsing Section (Matches AirDroid Kids Layout) */}
+                <View style={styles.sectionHeader}>
+                  <View
+                    style={[
+                      styles.themeBar,
+                      { backgroundColor: theme.primary },
+                    ]}
+                  />
+                  <Text
+                    style={[
+                      styles.sectionHeading,
+                      {
+                        color: theme.textPrimary,
+                        fontSize: rFont(15.5, screenWidth),
+                      },
+                    ]}
+                  >
+                    Safe Browsing
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.menuCard,
+                    {
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      paddingHorizontal: rScale(14, screenWidth),
+                    },
+                  ]}
+                >
+                  <TouchableOpacity
+                    style={[
+                      styles.menuRow,
+                      {
+                        paddingVertical: rScale(13, screenWidth),
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.border,
+                      },
+                    ]}
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      navigation.navigate('WebsiteRestrictions', {
+                        device: selectedChild,
+                      })
+                    }
+                  >
+                    <View style={styles.menuLeft}>
+                      <View style={styles.menuIconBox}>
+                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
+                          🛡️
+                        </Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.menuTitle,
+                          {
+                            color: theme.textPrimary,
+                            fontSize: rFont(14.5, screenWidth),
+                          },
+                        ]}
+                      >
+                        Website Restrictions
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.rightChevron,
+                        { fontSize: rFont(21, screenWidth) },
+                      ]}
+                    >
+                      ›
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.menuRow,
+                      { paddingVertical: rScale(13, screenWidth) },
+                    ]}
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      navigation.navigate('BrowsingHistory', {
+                        device: selectedChild,
+                      })
+                    }
+                  >
+                    <View style={styles.menuLeft}>
+                      <View style={styles.menuIconBox}>
+                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
+                          🌐
+                        </Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.menuTitle,
+                          {
+                            color: theme.textPrimary,
+                            fontSize: rFont(14.5, screenWidth),
+                          },
+                        ]}
+                      >
+                        Browsing History
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.rightChevron,
+                        { fontSize: rFont(21, screenWidth) },
+                      ]}
+                    >
+                      ›
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               </>
             )}
           </>

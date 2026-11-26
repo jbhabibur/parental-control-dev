@@ -6,6 +6,10 @@ import {
 } from "../utils/app-policy.helper.js";
 import { invalidateDevicePolicyCache } from "../utils/policy-cache.util.js";
 import { pruneRestrictedPackagesFromLimitRules } from "./app-management.controller.js";
+import {
+  broadcastSafeBrowsingPolicy,
+  normalizeDomain,
+} from "./safe-browsing.controller.js";
 
 const VALID_TEMPORARY_DURATIONS = new Set([10, 15, 30, 60, 120]);
 
@@ -223,7 +227,12 @@ export const createPermissionRequest = async (req, res, next) => {
       });
     }
 
-    const validTypes = ["APP_INSTALL", "APP_UNINSTALL", "APP_ACCESS"];
+    const validTypes = [
+      "APP_INSTALL",
+      "APP_UNINSTALL",
+      "APP_ACCESS",
+      "WEBSITE_ACCESS",
+    ];
     if (!validTypes.includes(type)) {
       return res.status(400).json({
         success: false,
@@ -658,6 +667,33 @@ export const respondToPermissionRequest = async (req, res, next) => {
               },
             });
           }
+        } else if (
+          existingRequest.type === "WEBSITE_ACCESS" &&
+          existingRequest.packageName
+        ) {
+          const cleanDomain = normalizeDomain(existingRequest.packageName);
+          if (cleanDomain) {
+            await tx.websiteRule.upsert({
+              where: {
+                childDeviceId_domain: {
+                  childDeviceId: childDevice.id,
+                  domain: cleanDomain,
+                },
+              },
+              update: {
+                ruleType: "ALLOW",
+                category: "PARENT_APPROVED",
+                isActive: true,
+              },
+              create: {
+                childDeviceId: childDevice.id,
+                domain: cleanDomain,
+                ruleType: "ALLOW",
+                category: "PARENT_APPROVED",
+                isActive: true,
+              },
+            });
+          }
         } else if (isUninstallReq && existingRequest.packageName) {
           // Temporarily unlock uninstallation ONLY for this specific package on this specific device
           // for 10 minutes (expiresAt). Never globally disable uninstall protection!
@@ -781,6 +817,19 @@ export const respondToPermissionRequest = async (req, res, next) => {
         "child:permission_response",
         policyPayload,
       );
+
+      if (existingRequest.type === "WEBSITE_ACCESS") {
+        await broadcastSafeBrowsingPolicy(req, childDevice);
+        const webEvent =
+          status === "APPROVED"
+            ? "WEBSITE_ACCESS_APPROVED"
+            : "WEBSITE_ACCESS_REJECTED";
+        io.to(`child_${childDevice.hardwareId}`).emit(webEvent, policyPayload);
+        io.to(`safebrowser:${childDevice.hardwareId}`).emit(
+          webEvent,
+          policyPayload,
+        );
+      }
 
       if (isUninstallReq) {
         const uninstallEventName =

@@ -105,6 +105,31 @@ object PolicyStore {
     var sessionToken: String = ""
         private set
 
+    // Safe Browsing & PowerDNS state (synced from /api/safe-browsing/child-policy/:hwId)
+    @Volatile
+    var safeBrowsingFilterMode: String = "BLOCKLIST"
+        private set
+
+    @Volatile
+    var externalBrowserProtection: Boolean = true
+        private set
+
+    @Volatile
+    var blockedDomains: Set<String> = emptySet()
+        private set
+
+    @Volatile
+    var allowedDomains: Set<String> = emptySet()
+        private set
+
+    @Volatile
+    var categoryKeywords: Set<String> = emptySet()
+        private set
+
+    @Volatile
+    var dotHostname: String = ""
+        private set
+
     @Synchronized
     fun ensureInitialized(context: Context) {
         if (initialized) return
@@ -145,6 +170,13 @@ object PolicyStore {
         childDeviceId = prefs.getString("childDeviceId", "") ?: ""
         hardwareId = prefs.getString("hardwareId", "") ?: ""
         sessionToken = prefs.getString("sessionToken", "") ?: ""
+
+        safeBrowsingFilterMode = prefs.getString("safeBrowsingFilterMode", "BLOCKLIST") ?: "BLOCKLIST"
+        externalBrowserProtection = prefs.getBoolean("externalBrowserProtection", true)
+        blockedDomains = readSetFromPrefs(prefs, "blockedDomainsJson", "blockedDomains")
+        allowedDomains = readSetFromPrefs(prefs, "allowedDomainsJson", "allowedDomains")
+        categoryKeywords = readSetFromPrefs(prefs, "categoryKeywordsJson", "categoryKeywords")
+        dotHostname = prefs.getString("dotHostname", "") ?: ""
 
         initialized = true
     }
@@ -577,6 +609,85 @@ object PolicyStore {
             .putString("pendingRequestsJson", setToJson(pendingRequestPackages))
             .putString("rejectedRequestsJson", setToJson(rejectedRequestPackages))
             .commit()
+    }
+
+    @Synchronized
+    fun applySafeBrowsingJson(context: Context, data: JSONObject) {
+        val cfg = data.optJSONObject("config")
+        val mode = cfg?.optString("filterMode", "BLOCKLIST") ?: "BLOCKLIST"
+        val extProt = cfg?.optBoolean("externalBrowserProtection", true) ?: true
+        val dotHost = cfg?.optString("dotHostname", "")?.takeIf { it != "null" } ?: ""
+
+        val nextBlocked = jsonArrayToSet(data.optJSONArray("blockedDomains"))
+        val nextAllowed = jsonArrayToSet(data.optJSONArray("allowedDomains"))
+        val nextKeywords = jsonArrayToSet(data.optJSONArray("activeCategoryKeywords"))
+
+        safeBrowsingFilterMode = mode
+        externalBrowserProtection = extProt
+        blockedDomains = nextBlocked
+        allowedDomains = nextAllowed
+        categoryKeywords = nextKeywords
+        dotHostname = dotHost
+
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("safeBrowsingFilterMode", mode)
+            .putBoolean("externalBrowserProtection", extProt)
+            .putString("blockedDomainsJson", setToJson(nextBlocked))
+            .putString("allowedDomainsJson", setToJson(nextAllowed))
+            .putString("categoryKeywordsJson", setToJson(nextKeywords))
+            .putString("dotHostname", dotHost)
+            .apply()
+
+        // Apply system-wide PowerDNS Private DNS (DoT) when provisioned as Device Owner on Android 10+
+        if (dotHost.isNotBlank() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            try {
+                val appCtx = context.applicationContext
+                val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+                if (dpm.isDeviceOwnerApp(appCtx.packageName)) {
+                    val admin = ChildDeviceAdminReceiver.getComponentName(appCtx)
+                    @Suppress("DEPRECATION")
+                    dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, dotHost)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun normalizeDomain(rawInput: String): String {
+        val cleaned = rawInput.trim().lowercase()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .substringBefore("/")
+            .substringBefore("?")
+            .substringBefore(":")
+        return cleaned
+    }
+
+    fun evaluateWebsiteUrl(rawUrlOrDomain: String): String? {
+        val domain = normalizeDomain(rawUrlOrDomain)
+        if (domain.isBlank() || !domain.contains(".")) return null
+
+        // Never block localhost / backend API
+        if (domain == "localhost" || domain.startsWith("127.0.0.1") || domain.startsWith("10.0.2.2")) {
+            return null
+        }
+
+        if (allowedDomains.any { domain == it || domain.endsWith(".$it") }) {
+            return null
+        }
+        if (blockedDomains.any { domain == it || domain.endsWith(".$it") }) {
+            return "This website ($domain) is blocked by Parent Website Restrictions."
+        }
+        if (safeBrowsingFilterMode == "WHITELIST_ONLY") {
+            return "Only Parent-approved websites are allowed ($domain)."
+        }
+        val lowerFull = rawUrlOrDomain.lowercase()
+        if (categoryKeywords.any { domain.contains(it) || lowerFull.contains(it) }) {
+            return "Prohibited website category detected ($domain)."
+        }
+        return null
     }
 
     @Synchronized

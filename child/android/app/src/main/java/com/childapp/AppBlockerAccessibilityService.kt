@@ -489,6 +489,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             return
         }
 
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (PolicyStore.externalBrowserProtection && isExternalBrowserPackage(pkg)) {
+                inspectExternalBrowserUrlBar(pkg)
+            }
+            return
+        }
+
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val cls = event.className?.toString() ?: ""
 
@@ -572,6 +579,108 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
     private fun isInstallerOrStorePackage(pkg: String): Boolean {
         return isStorePackage(pkg) || isInstallerPackage(pkg)
+    }
+
+    private var lastInspectedBrowserUrl: String = ""
+    private var lastInspectedBrowserMs: Long = 0L
+
+    private fun isExternalBrowserPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower == "com.android.chrome" ||
+            lower == "com.google.android.apps.chrome" ||
+            lower == "org.mozilla.firefox" ||
+            lower == "com.opera.browser" ||
+            lower == "com.opera.mini.native" ||
+            lower == "com.microsoft.emmx" ||
+            lower == "com.brave.browser" ||
+            lower == "com.mi.globalbrowser" ||
+            lower == "com.sec.android.app.sbrowser" ||
+            lower == "com.android.browser"
+    }
+
+    private fun inspectExternalBrowserUrlBar(browserPkg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastInspectedBrowserMs < 400L) return
+        lastInspectedBrowserMs = now
+
+        try {
+            val root = rootInActiveWindow ?: return
+            val urlText = findUrlBarText(root) ?: return
+            val domain = PolicyStore.normalizeDomain(urlText)
+            if (domain.isBlank() || !domain.contains(".") || domain.contains(" ")) return
+
+            val reason = PolicyStore.evaluateWebsiteUrl(urlText)
+            if (reason != null) {
+                try {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                } catch (_: Exception) {}
+                showOrUpdateOverlay(domain, domain, reason)
+                if (urlText != lastInspectedBrowserUrl) {
+                    lastInspectedBrowserUrl = urlText
+                    logExternalBrowserAttempt(browserPkg, urlText, "BLOCKED")
+                }
+            } else if (urlText != lastInspectedBrowserUrl) {
+                lastInspectedBrowserUrl = urlText
+                logExternalBrowserAttempt(browserPkg, urlText, "ALLOWED")
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun findUrlBarText(node: android.view.accessibility.AccessibilityNodeInfo?): String? {
+        if (node == null) return null
+        val viewId = node.viewIdResourceName?.lowercase() ?: ""
+        val text = node.text?.toString()?.trim() ?: ""
+        if (
+            text.isNotBlank() &&
+            (viewId.contains("url_bar") ||
+                viewId.contains("location_bar") ||
+                viewId.contains("url_field") ||
+                viewId.contains("mozac_browser_toolbar_url_view") ||
+                viewId.contains("address_bar"))
+        ) {
+            return text
+        }
+        for (i in 0 until node.childCount) {
+            val childRes = findUrlBarText(node.getChild(i))
+            if (!childRes.isNullOrBlank()) return childRes
+        }
+        return null
+    }
+
+    private fun logExternalBrowserAttempt(browserPkg: String, urlText: String, action: String) {
+        networkExecutor.execute {
+            try {
+                PolicyStore.ensureInitialized(this)
+                val baseUrl = PolicyStore.serverBaseUrl.ifBlank { "http://localhost:5000/api" }
+                val rawAndroidId = try {
+                    Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+                } catch (_: Exception) { "" }
+                val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
+                if (hwId.isBlank()) return@execute
+
+                val fullUrl = if (urlText.startsWith("http")) urlText else "https://$urlText"
+                val payload = JSONObject().apply {
+                    put("hardwareId", hwId)
+                    put("url", fullUrl)
+                    put("browserApp", browserPkg)
+                    put("action", action)
+                }
+                val conn = (URL("$baseUrl/safe-browsing/history").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { w ->
+                    w.write(payload.toString())
+                    w.flush()
+                }
+                conn.responseCode
+                conn.disconnect()
+            } catch (_: Exception) {}
+        }
     }
 
     private fun isBrowserOrFileManagerPackage(pkg: String): Boolean {
@@ -785,11 +894,16 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 val devId = PolicyStore.childDeviceId
                 val token = PolicyStore.sessionToken
 
-                val requestType = if (isInstallerOrStorePackage(pkg)) "APP_INSTALL" else "APP_ACCESS"
-                val defaultReason = if (requestType == "APP_INSTALL") {
-                    "Child requested permission to install or access apps from $appName."
-                } else {
-                    "Child requested permission to open $appName."
+                val isWebsiteDomain = PolicyStore.evaluateWebsiteUrl(pkg) != null
+                val requestType = when {
+                    isWebsiteDomain -> "WEBSITE_ACCESS"
+                    isInstallerOrStorePackage(pkg) -> "APP_INSTALL"
+                    else -> "APP_ACCESS"
+                }
+                val defaultReason = when (requestType) {
+                    "WEBSITE_ACCESS" -> "Child requested permission to visit website $appName."
+                    "APP_INSTALL" -> "Child requested permission to install or access apps from $appName."
+                    else -> "Child requested permission to open $appName."
                 }
 
                 val payload = JSONObject().apply {

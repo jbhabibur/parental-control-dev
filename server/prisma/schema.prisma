@@ -32,6 +32,23 @@ enum RequestType {
   APP_INSTALL
   APP_UNINSTALL
   APP_ACCESS
+  WEBSITE_ACCESS
+}
+
+enum SafeBrowsingAction {
+  ALLOWED
+  BLOCKED
+  FLAGGED
+}
+
+enum WebsiteRuleType {
+  BLOCK
+  ALLOW
+}
+
+enum SafeBrowsingFilterMode {
+  BLOCKLIST
+  WHITELIST_ONLY
 }
 
 enum RequestStatus {
@@ -106,6 +123,9 @@ model ChildDevice {
   appLimitRules      AppLimitRule[]
   usageSessions      AppUsageSession[]
   permissionRequests PermissionRequest[]
+  safeBrowsingConfig SafeBrowsingConfig?
+  websiteRules       WebsiteRule[]
+  browsingHistory    BrowsingHistory[]
 
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
@@ -193,4 +213,54 @@ model PermissionRequest {
 
   @@index([childDeviceId, status])
   @@index([childDeviceId, packageName, status])
+}
+
+model SafeBrowsingConfig {
+  id                        String                 @id @default(uuid())
+  childDeviceId             String                 @unique
+  childDevice               ChildDevice            @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  filterMode                SafeBrowsingFilterMode @default(BLOCKLIST)
+  safeSearchEnabled         Boolean                @default(true)
+  blockAdult                Boolean                @default(true)
+  blockGambling             Boolean                @default(true)
+  blockMalware              Boolean                @default(true)
+  blockPhishing             Boolean                @default(true)
+  blockSocialMedia          Boolean                @default(false)
+  externalBrowserProtection Boolean                @default(true)
+  dnsProvider               String                 @default("POWERDNS_DOH")
+  dohEndpoint               String?                // ISP PowerDNS DoH endpoint (e.g. https://dns.isp.local/dns-query)
+  dotHostname               String?                // PowerDNS DoT hostname for Android Private DNS
+  createdAt                 DateTime               @default(now())
+  updatedAt                 DateTime               @updatedAt
+}
+
+model WebsiteRule {
+  id            String          @id @default(uuid())
+  childDeviceId String
+  childDevice   ChildDevice     @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  domain        String
+  ruleType      WebsiteRuleType @default(BLOCK)
+  category      String?         @default("CUSTOM")
+  isActive      Boolean         @default(true)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  @@unique([childDeviceId, domain])
+  @@index([childDeviceId, ruleType, isActive])
+}
+
+model BrowsingHistory {
+  id            String             @id @default(uuid())
+  childDeviceId String
+  childDevice   ChildDevice        @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  url           String
+  domain        String
+  title         String?
+  browserApp    String             @default("com.safebrowser")
+  action        SafeBrowsingAction @default(ALLOWED)
+  category      String?
+  visitedAt     DateTime           @default(now())
+
+  @@index([childDeviceId, visitedAt])
+  @@index([childDeviceId, action])
 }
