@@ -48,6 +48,11 @@ export interface DeviceAlertSummary {
   lastTurnedOnText?: string;
 }
 
+export type AppManagementMode =
+  | 'ALLOW_ALL'
+  | 'APPROVAL_REQUIRED'
+  | 'BLOCK_ALL';
+
 export interface PermissionRequestItem {
   id: string;
   childDeviceId: string;
@@ -55,7 +60,7 @@ export interface PermissionRequestItem {
   packageName: string | null;
   appName: string | null;
   reason: string | null;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'COMPLETED';
   approvalType?: 'TEMPORARY' | 'PERMANENT' | null;
   approvedDurationMinutes?: number | null;
   expiresAt?: string | null;
@@ -72,6 +77,9 @@ export interface ChildDevice {
   isLocked?: boolean;
   allowAppInstall?: boolean;
   allowUninstall?: boolean;
+  installMode?: AppManagementMode;
+  uninstallMode?: AppManagementMode;
+  isDeviceOwner?: boolean;
   createdAt?: string;
   appSummary?: {
     total: number;
@@ -81,6 +89,7 @@ export interface ChildDevice {
     alwaysAllowed?: number;
     limited?: number;
     temporarilyUnlocked?: number;
+    uninstallUnlocked?: number;
   };
   installedApps?: AppItem[];
   uninstalledApps?: AppItem[];
@@ -89,6 +98,8 @@ export interface ChildDevice {
   alwaysAllowedPackages?: string[];
   temporarilyUnlockedPackages?: string[];
   temporaryUnlocks?: Record<string, number>;
+  uninstallUnlockedPackages?: string[];
+  uninstallUnlocks?: Record<string, number>;
   permissionRequests?: PermissionRequestItem[];
   appLimitRules?: any[];
   todayUsageByPackage?: Record<string, number>;
@@ -1422,6 +1433,25 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         ]}
                       >
                         Uninstalled: {selectedChild.appSummary.uninstalled}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.chipBlue,
+                          {
+                            backgroundColor:
+                              selectedChild.uninstallMode === 'ALLOW_ALL'
+                                ? '#D1FAE5'
+                                : '#FEF3C7',
+                            color:
+                              selectedChild.uninstallMode === 'ALLOW_ALL'
+                                ? '#059669'
+                                : '#B45309',
+                            fontSize: rFont(11, screenWidth),
+                          },
+                        ]}
+                      >
+                        🛡 Uninstall:{' '}
+                        {selectedChild.uninstallMode || 'APPROVAL_REQUIRED'}
                       </Text>
                     </View>
                   )}

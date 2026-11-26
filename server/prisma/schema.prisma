@@ -38,11 +38,19 @@ enum RequestStatus {
   PENDING
   APPROVED
   REJECTED
+  EXPIRED
+  COMPLETED
 }
 
 enum ApprovalType {
   TEMPORARY
   PERMANENT
+}
+
+enum AppManagementMode {
+  ALLOW_ALL
+  APPROVAL_REQUIRED
+  BLOCK_ALL
 }
 
 // ==================== MODELS ====================
@@ -84,6 +92,9 @@ model ChildDevice {
   isLocked           Boolean             @default(false) // Instant remote lock/unlock feature
   allowAppInstall    Boolean             @default(false) // Controls whether child can install new apps
   allowUninstall     Boolean             @default(false) // Controls whether child can uninstall apps
+  installMode        AppManagementMode   @default(BLOCK_ALL)
+  uninstallMode      AppManagementMode   @default(BLOCK_ALL)
+  isDeviceOwner      Boolean             @default(false) // True when provisioned via DevicePolicyManager
   installUnlockUntil DateTime?           // Temporary window until app installation is allowed
   batteryLevel       Int?                // Track child's battery percentage
   lastLatitude       Float?              // Last known GPS latitude
@@ -116,6 +127,7 @@ model ChildApp {
   isBlocked            Boolean     @default(true)  // Default blocked for non-exempt apps
   isAlwaysAllowed      Boolean     @default(false) // Always allowed even during lock/downtime
   temporaryUnlockUntil DateTime?   // Temporary access expiration timestamp; restores BLOCK when expired
+  uninstallUnlockUntil DateTime?   // Temporary 10-min window when Parent approves APP_UNINSTALL for this package
   installedAt          DateTime    @default(now())
   uninstalledAt   DateTime?
   updatedAt       DateTime    @updatedAt

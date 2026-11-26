@@ -9,6 +9,7 @@ import {
   createPermissionRequest,
   respondToPermissionRequest,
   getPermissionRequests,
+  reportUninstallCompleted,
 } from "../controllers/permission-request.controller.js";
 import { protectParent } from "../middlewares/auth.middleware.js";
 
@@ -27,11 +28,17 @@ deviceRouter.delete("/:childDeviceId/unbind", protectParent, unbindChildDevice);
 deviceRouter.post("/permission-status", reportMissingPermissions);
 
 // ==========================================
-// PERMISSION REQUESTS (Child <-> Parent)
+// PERMISSION & UNINSTALL REQUESTS (Child <-> Parent)
 // ==========================================
 
-// Child sends permission request -> saves to DB + alerts parent_${parentId}
+// Child sends permission / uninstall request -> saves to DB + alerts parent_${parentId}
 deviceRouter.post("/permission-request", createPermissionRequest);
+
+// Child native PackageAndBootReceiver confirms package removal -> marks request COMPLETED
+deviceRouter.post("/uninstall-complete", reportUninstallCompleted);
+
+// Child fetches its own request history by hardwareId or childDeviceId
+deviceRouter.get("/child-requests/:childDeviceId", getPermissionRequests);
 
 // Parent responds (APPROVED / REJECTED) -> updates DB + pushes policy to child_${hardwareId}
 deviceRouter.post(
@@ -40,7 +47,7 @@ deviceRouter.post(
   respondToPermissionRequest,
 );
 
-// Get pending & historical permission requests for a child device
+// Get pending & historical permission requests for a child device (Parent authenticated)
 deviceRouter.get(
   "/permission-requests/:childDeviceId",
   protectParent,

@@ -12,9 +12,9 @@ import DeviceInfo from 'react-native-device-info';
 import apiClient from '../api/client';
 import { getChildSession, saveChildSession } from '../utils/childSession';
 import JoinFamilyScreen from '../screens/JoinFamilyScreen';
-import ChildPermissionsScreen, {
+import PermissionScreen, {
   PermissionStatusMap,
-} from '../screens/ChildPermissionsScreen';
+} from '../screens/PermissionScreen';
 import ChildHomeScreen from '../screens/ChildHomeScreen';
 
 const { UsageTrackerModule } = NativeModules;
@@ -220,7 +220,7 @@ const AppNavigator: React.FC = () => {
         <Stack.Screen name="JoinFamily" component={JoinFamilyScreen} />
         <Stack.Screen
           name="ChildPermissions"
-          component={ChildPermissionsScreen}
+          component={PermissionScreen}
           initialParams={
             existingChild
               ? {

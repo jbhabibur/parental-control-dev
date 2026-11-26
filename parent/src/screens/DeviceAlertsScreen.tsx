@@ -30,7 +30,12 @@ export type AppPermissionRequestType =
   | 'APP_UNINSTALL'
   | 'APP_ACCESS';
 
-export type PermissionRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+export type PermissionRequestStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'EXPIRED'
+  | 'COMPLETED';
 
 export interface BackendPermissionRequest {
   id: string;
@@ -763,9 +768,19 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
                 activeOpacity={0.8}
                 disabled={isBusy}
                 onPress={() => {
-                  setApprovalModalReqId(item.requestId!);
-                  setSelectedApprovalType('TEMPORARY');
-                  setSelectedDurationMinutes(15);
+                  if (item.requestType === 'APP_UNINSTALL') {
+                    // For APP_UNINSTALL, directly grant the 10-minute temporary package uninstall window
+                    handleRespondToRequest(
+                      item.requestId!,
+                      'APPROVED',
+                      'TEMPORARY',
+                      10,
+                    );
+                  } else {
+                    setApprovalModalReqId(item.requestId!);
+                    setSelectedApprovalType('TEMPORARY');
+                    setSelectedDurationMinutes(15);
+                  }
                 }}
                 style={[
                   styles.approveButton,

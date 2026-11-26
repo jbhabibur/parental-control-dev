@@ -128,6 +128,7 @@ export const broadcastUpdatedDevicePolicies = async (
         isBlocked: true,
         isAlwaysAllowed: true,
         temporaryUnlockUntil: true,
+        uninstallUnlockUntil: true,
         installedAt: true,
         uninstalledAt: true,
       },
@@ -143,16 +144,19 @@ export const broadcastUpdatedDevicePolicies = async (
         isLocked: true,
         allowAppInstall: true,
         allowUninstall: true,
+        installMode: true,
+        uninstallMode: true,
+        isDeviceOwner: true,
       },
     }),
     prisma.permissionRequest.findMany({
       where: {
         childDeviceId: deviceId,
-        type: "APP_ACCESS",
+        type: { in: ["APP_ACCESS", "APP_UNINSTALL"] },
       },
       orderBy: { createdAt: "desc" },
-      take: 40,
-      select: { packageName: true, status: true },
+      take: 60,
+      select: { type: true, packageName: true, status: true },
     }),
   ]);
 
@@ -161,9 +165,16 @@ export const broadcastUpdatedDevicePolicies = async (
     (app) => !app.isInstalled && !app.isSystemApp,
   );
   const latestStatusByPkg = new Map();
+  const uninstallRequestStatusByPkg = {};
   for (const r of pendingReqs) {
-    if (r.packageName && !latestStatusByPkg.has(r.packageName)) {
+    if (!r.packageName) continue;
+    if (r.type === "APP_ACCESS" && !latestStatusByPkg.has(r.packageName)) {
       latestStatusByPkg.set(r.packageName, r.status);
+    } else if (
+      r.type === "APP_UNINSTALL" &&
+      !uninstallRequestStatusByPkg[r.packageName]
+    ) {
+      uninstallRequestStatusByPkg[r.packageName] = r.status;
     }
   }
   const pendingRequestPackages = [];
@@ -181,6 +192,8 @@ export const broadcastUpdatedDevicePolicies = async (
     limitedPackages,
     temporarilyUnlockedPackages,
     temporaryUnlocks,
+    uninstallUnlockedPackages,
+    uninstallUnlocks,
     enrichedApps,
   } = computeEffectiveAppLists(installed, activeRules);
 
@@ -190,6 +203,9 @@ export const broadcastUpdatedDevicePolicies = async (
     isLocked: Boolean(deviceState?.isLocked),
     allowAppInstall: Boolean(deviceState?.allowAppInstall),
     allowUninstall: Boolean(deviceState?.allowUninstall),
+    installMode: deviceState?.installMode || "BLOCK_ALL",
+    uninstallMode: deviceState?.uninstallMode || "BLOCK_ALL",
+    isDeviceOwner: Boolean(deviceState?.isDeviceOwner),
     apps: enrichedApps,
     systemProtectedPackages,
     blockedPackages,
@@ -198,6 +214,9 @@ export const broadcastUpdatedDevicePolicies = async (
     limitedPackages,
     temporarilyUnlockedPackages,
     temporaryUnlocks,
+    uninstallUnlockedPackages,
+    uninstallUnlocks,
+    uninstallRequestStatusByPkg,
     pendingRequestPackages,
     rejectedRequestPackages,
     appLimitRules: activeRules,
@@ -223,6 +242,9 @@ export const broadcastUpdatedDevicePolicies = async (
   const parentAppsPayload = {
     deviceId,
     hardwareId,
+    installMode: deviceState?.installMode || "BLOCK_ALL",
+    uninstallMode: deviceState?.uninstallMode || "BLOCK_ALL",
+    isDeviceOwner: Boolean(deviceState?.isDeviceOwner),
     appSummary: {
       total: allApps.length,
       installed: enrichedApps.length,
@@ -231,6 +253,7 @@ export const broadcastUpdatedDevicePolicies = async (
       alwaysAllowed: alwaysAllowedPackages.length,
       limited: limitedPackages.length,
       temporarilyUnlocked: temporarilyUnlockedPackages.length,
+      uninstallUnlocked: uninstallUnlockedPackages.length,
     },
     installedApps: enrichedApps,
     uninstalledApps: uninstalled,
@@ -241,6 +264,9 @@ export const broadcastUpdatedDevicePolicies = async (
     limitedPackages,
     temporarilyUnlockedPackages,
     temporaryUnlocks,
+    uninstallUnlockedPackages,
+    uninstallUnlocks,
+    uninstallRequestStatusByPkg,
     pendingRequestPackages,
     appLimitRules: activeRules,
   };

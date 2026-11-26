@@ -15,10 +15,6 @@ export const EMERGENCY_AND_DIALER_PACKAGES = new Set([
 
 /**
  * Policy Priority Levels (1 = Highest, 4 = Lowest, 5 = No Policy / Unrestricted)
- * Note: An App Access Request is NOT a new policy category.
- * Temporary approval temporarily lifts an active BLOCK until temporaryUnlockUntil expires,
- * after which the app automatically reverts to BLOCKED.
- * Permanent approval explicitly moves the app to ALWAYS_ALLOWED (Priority 2).
  */
 export const POLICY_CATEGORIES = {
   SYSTEM_PROTECTED: "SYSTEM_PROTECTED", // Priority 1: System Protected + Emergency Apps
@@ -61,16 +57,7 @@ export const extractLimitedPackagesSet = (activeRules = []) => {
 };
 
 /**
- * Computes effective 5-level policy lists and single effectivePolicy per app.
- *
- * Strict Priority & Mutual Exclusion:
- * 1. SYSTEM_PROTECTED (Highest priority · Always allowed · Never blocked/limited)
- * 2. ALWAYS_ALLOWED   (Parent controlled · Always allowed · Cannot be blocked/limited while here)
- * 3. BLOCKED          (Parent blocked · Cannot have app limit while blocked.
- *                      If temporaryUnlockUntil > now, temporarily allowed in native overlay until timestamp expires,
- *                      then automatically restores BLOCKED)
- * 4. APP_LIMIT        (Lowest priority · Only applies to apps NOT in 1, 2, or 3)
- * 5. UNRESTRICTED     (No active restriction)
+ * Computes effective 5-level policy lists, temporary access unlocks, and per-package uninstall unlocks.
  */
 export const computeEffectiveAppLists = (
   installedApps = [],
@@ -85,14 +72,29 @@ export const computeEffectiveAppLists = (
   const limitedPackages = [];
   const allowedPackages = [];
   const temporarilyUnlockedPackages = [];
-  // Map of packageName -> expiration epoch ms for offline-capable native Child expiration
   const temporaryUnlocks = {};
+  const uninstallUnlockedPackages = [];
+  // Map of packageName -> expiration epoch ms for 10-minute approved APP_UNINSTALL window
+  const uninstallUnlocks = {};
   const enrichedApps = [];
 
   for (const app of installedApps) {
     if (!app || !app.packageName) continue;
     const pkg = app.packageName;
     const isSystemProtected = isExemptSystemOrDialerApp(app);
+
+    const uninstallUntilMs = app.uninstallUnlockUntil
+      ? new Date(app.uninstallUnlockUntil).getTime()
+      : 0;
+    const isUninstallUnlockedNow =
+      !isSystemProtected &&
+      Number.isFinite(uninstallUntilMs) &&
+      uninstallUntilMs > nowMs;
+
+    if (isUninstallUnlockedNow) {
+      uninstallUnlockedPackages.push(pkg);
+      uninstallUnlocks[pkg] = uninstallUntilMs;
+    }
 
     // Priority 1: System Protected Apps + Emergency Apps
     if (isSystemProtected) {
@@ -103,6 +105,7 @@ export const computeEffectiveAppLists = (
         isBlocked: false,
         isAlwaysAllowed: false,
         isTemporarilyUnlocked: false,
+        isUninstallUnlocked: false,
         effectivePolicy: POLICY_CATEGORIES.SYSTEM_PROTECTED,
         policyPriority: 1,
       });
@@ -118,6 +121,10 @@ export const computeEffectiveAppLists = (
         isBlocked: false,
         isAlwaysAllowed: true,
         isTemporarilyUnlocked: false,
+        isUninstallUnlocked: isUninstallUnlockedNow,
+        uninstallUnlockUntil: isUninstallUnlockedNow
+          ? new Date(uninstallUntilMs).toISOString()
+          : null,
         effectivePolicy: POLICY_CATEGORIES.ALWAYS_ALLOWED,
         policyPriority: 2,
       });
@@ -133,16 +140,19 @@ export const computeEffectiveAppLists = (
         Number.isFinite(unlockUntilMs) && unlockUntilMs > nowMs;
 
       if (isTempUnlockedNow) {
-        // Temporarily unlocked: allow on child until unlockUntilMs, then auto-restore BLOCK
         temporarilyUnlockedPackages.push(pkg);
         temporaryUnlocks[pkg] = unlockUntilMs;
         allowedPackages.push(pkg);
         enrichedApps.push({
           ...app,
-          isBlocked: true, // Underlying policy remains BLOCKED
+          isBlocked: true,
           isAlwaysAllowed: false,
           isTemporarilyUnlocked: true,
           temporaryUnlockUntil: new Date(unlockUntilMs).toISOString(),
+          isUninstallUnlocked: isUninstallUnlockedNow,
+          uninstallUnlockUntil: isUninstallUnlockedNow
+            ? new Date(uninstallUntilMs).toISOString()
+            : null,
           effectivePolicy: POLICY_CATEGORIES.BLOCKED,
           policyPriority: 3,
         });
@@ -154,6 +164,10 @@ export const computeEffectiveAppLists = (
           isAlwaysAllowed: false,
           isTemporarilyUnlocked: false,
           temporaryUnlockUntil: null,
+          isUninstallUnlocked: isUninstallUnlockedNow,
+          uninstallUnlockUntil: isUninstallUnlockedNow
+            ? new Date(uninstallUntilMs).toISOString()
+            : null,
           effectivePolicy: POLICY_CATEGORIES.BLOCKED,
           policyPriority: 3,
         });
@@ -161,7 +175,7 @@ export const computeEffectiveAppLists = (
       continue;
     }
 
-    // Priority 4: App Limit Policies (only for apps NOT in Priority 1, 2, or 3)
+    // Priority 4: App Limit Policies
     if (rawLimitedSet.has(pkg)) {
       limitedPackages.push(pkg);
       allowedPackages.push(pkg);
@@ -170,6 +184,10 @@ export const computeEffectiveAppLists = (
         isBlocked: false,
         isAlwaysAllowed: false,
         isTemporarilyUnlocked: false,
+        isUninstallUnlocked: isUninstallUnlockedNow,
+        uninstallUnlockUntil: isUninstallUnlockedNow
+          ? new Date(uninstallUntilMs).toISOString()
+          : null,
         effectivePolicy: POLICY_CATEGORIES.APP_LIMIT,
         policyPriority: 4,
       });
@@ -183,6 +201,10 @@ export const computeEffectiveAppLists = (
       isBlocked: false,
       isAlwaysAllowed: false,
       isTemporarilyUnlocked: false,
+      isUninstallUnlocked: isUninstallUnlockedNow,
+      uninstallUnlockUntil: isUninstallUnlockedNow
+        ? new Date(uninstallUntilMs).toISOString()
+        : null,
       effectivePolicy: POLICY_CATEGORIES.UNRESTRICTED,
       policyPriority: 5,
     });
@@ -196,6 +218,8 @@ export const computeEffectiveAppLists = (
     allowedPackages,
     temporarilyUnlockedPackages,
     temporaryUnlocks,
+    uninstallUnlockedPackages,
+    uninstallUnlocks,
     enrichedApps,
   };
 };

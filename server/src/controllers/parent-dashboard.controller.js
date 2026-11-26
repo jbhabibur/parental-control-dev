@@ -46,6 +46,9 @@ export const getParentDashboard = async (req, res) => {
             isLocked: true,
             allowAppInstall: true,
             allowUninstall: true,
+            installMode: true,
+            uninstallMode: true,
+            isDeviceOwner: true,
             installUnlockUntil: true,
             lastLatitude: true,
             lastLongitude: true,
@@ -62,6 +65,7 @@ export const getParentDashboard = async (req, res) => {
                 isBlocked: true,
                 isAlwaysAllowed: true,
                 temporaryUnlockUntil: true,
+                uninstallUnlockUntil: true,
                 installedAt: true,
                 uninstalledAt: true,
               },
@@ -134,6 +138,8 @@ export const getParentDashboard = async (req, res) => {
           limitedPackages = [],
           temporarilyUnlockedPackages = [],
           temporaryUnlocks = {},
+          uninstallUnlockedPackages = [],
+          uninstallUnlocks = {},
           enrichedApps = installedApps,
         } = computeEffectiveAppLists(
           installedApps,
@@ -165,6 +171,9 @@ export const getParentDashboard = async (req, res) => {
           isLocked: Boolean(device.isLocked),
           allowAppInstall: Boolean(device.allowAppInstall),
           allowUninstall: Boolean(device.allowUninstall),
+          installMode: device.installMode || "BLOCK_ALL",
+          uninstallMode: device.uninstallMode || "BLOCK_ALL",
+          isDeviceOwner: Boolean(device.isDeviceOwner),
           apps: enrichedApps,
           systemProtectedPackages,
           blockedPackages,
@@ -173,6 +182,8 @@ export const getParentDashboard = async (req, res) => {
           limitedPackages,
           temporarilyUnlockedPackages,
           temporaryUnlocks,
+          uninstallUnlockedPackages,
+          uninstallUnlocks,
           pendingRequestPackages: pendingRequests
             .map((r) => r.packageName)
             .filter(Boolean),
@@ -188,6 +199,9 @@ export const getParentDashboard = async (req, res) => {
 
         return {
           ...deviceMeta,
+          installMode: device.installMode || "BLOCK_ALL",
+          uninstallMode: device.uninstallMode || "BLOCK_ALL",
+          isDeviceOwner: Boolean(device.isDeviceOwner),
           permissionRequests: allRequests,
           appSummary: {
             total: allApps.length,
@@ -197,6 +211,7 @@ export const getParentDashboard = async (req, res) => {
             alwaysAllowed: alwaysAllowedPackages.length,
             limited: limitedPackages.length,
             temporarilyUnlocked: temporarilyUnlockedPackages.length,
+            uninstallUnlocked: uninstallUnlockedPackages.length,
           },
           alertSummary: {
             unreadCount: pendingRequestsCount + deviceOnCount,
@@ -219,6 +234,8 @@ export const getParentDashboard = async (req, res) => {
           limitedPackages,
           temporarilyUnlockedPackages,
           temporaryUnlocks,
+          uninstallUnlockedPackages,
+          uninstallUnlocks,
           appLimitRules: device.appLimitRules || [],
           todayUsageByPackage,
         };

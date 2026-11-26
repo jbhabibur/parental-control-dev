@@ -38,7 +38,10 @@ export type RootStackParamList = {
   VerifyOtp: { email: string };
   Home: { parent: any };
   AddChildDevice: undefined;
-  ChildDeviceDetails: { device: ChildDevice };
+  ChildDeviceDetails: {
+    device: ChildDevice;
+    initialTab?: 'INSTALLED' | 'UNINSTALLED' | 'UNINSTALL_REQUESTS';
+  };
   DeviceAlerts: {
     device: ChildDevice | ChildDeviceItem;
     missingPermissionsCount?: number;

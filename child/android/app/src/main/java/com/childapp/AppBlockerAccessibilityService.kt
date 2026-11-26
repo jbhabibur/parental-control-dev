@@ -100,9 +100,11 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     // poll the server policy directly from native every 2 seconds so that even if Android
                     // throttles the background React Native JS thread, Approve/Reject updates in real time!
                     val now = System.currentTimeMillis()
+                    PolicyStore.checkAndExpireLocalUninstallUnlocks(this@AppBlockerAccessibilityService)
                     val shouldPollFast = overlayView != null ||
                         PolicyStore.pendingRequestPackages.isNotEmpty() ||
-                        PolicyStore.temporaryUnlocks.isNotEmpty()
+                        PolicyStore.temporaryUnlocks.isNotEmpty() ||
+                        PolicyStore.uninstallUnlocks.isNotEmpty()
                     val pollInterval = if (shouldPollFast) 2000L else 5000L
                     if (now - lastPolicyPollMs >= pollInterval) {
                         pollServerPolicyFromNative()
@@ -296,6 +298,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             return null
         }
 
+        // Universal App Installer & App Store Interception when installMode != "ALLOW_ALL"
+        // (Only blocks if the store/installer is NOT explicitly in alwaysAllowedPackages)
+        val isInstallerPackage = isInstallerOrStorePackage(pkg)
+        if (isInstallerPackage && PolicyStore.installMode != "ALLOW_ALL") {
+            return "App installation is currently blocked by your Parent."
+        }
+
         if (PolicyStore.isDeviceLocked) {
             return "This device is currently locked by your Parent."
         }
@@ -440,9 +449,47 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event == null) return
+
         val pkg = event.packageName?.toString()
         if (pkg.isNullOrEmpty()) return
+
+        // Intercept "Install" / "Update" / "Get" button clicks inside any App Store, Browser, or File Manager
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            if (PolicyStore.installMode != "ALLOW_ALL") {
+                val nodeText = event.text?.joinToString(" ")?.lowercase() ?: ""
+                val contentDesc = event.contentDescription?.toString()?.lowercase() ?: ""
+                val combined = "$nodeText $contentDesc"
+                if (
+                    combined.contains("install") ||
+                    combined.contains("get") ||
+                    combined.contains("download") ||
+                    combined.contains("update") ||
+                    combined.contains("ইনস্টল") ||
+                    combined.contains("ডাউনলোড")
+                ) {
+                    val isAppStore = isStorePackage(pkg)
+                    val isPackageInst = isInstallerPackage(pkg)
+                    val isBrowserOrFileManager = isBrowserOrFileManagerPackage(pkg)
+                    if (isAppStore || isPackageInst || isBrowserOrFileManager) {
+                        mainHandler.post {
+                            Toast.makeText(
+                                this,
+                                "🚫 App installation is blocked by Parent.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                        try {
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                        } catch (_: Exception) {}
+                        return
+                    }
+                }
+            }
+            return
+        }
+
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val cls = event.className?.toString() ?: ""
 
         if (pkg == packageName) {
@@ -474,6 +521,15 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Hard source-level install blocking: immediately dismiss package installers or app stores
+        // to Android Home screen so no background installation can be triggered.
+        if (isInstallerOrStorePackage(pkg) && PolicyStore.installMode != "ALLOW_ALL") {
+            try {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            } catch (_: Exception) {
+            }
+        }
+
         if (overlayView != null && currentBlockedPackage == pkg) {
             updateRequestButtonStateOnMain(pkg)
             return
@@ -481,6 +537,62 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
         val label = resolveAppLabel(pkg)
         showOrUpdateOverlay(label, pkg, blockReason)
+    }
+
+    private fun isStorePackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower == "com.android.vending" ||
+            lower == "com.xiaomi.mipicks" ||
+            lower == "com.sec.android.app.samsungapps" ||
+            lower == "com.oppo.market" ||
+            lower == "com.heytap.market" ||
+            lower == "com.vivo.appstore" ||
+            lower == "com.huawei.appmarket" ||
+            lower == "com.amazon.venezia" ||
+            lower == "com.aurora.store" ||
+            lower == "org.fdroid.fdroid" ||
+            lower == "com.apkpure.aegon" ||
+            lower == "com.uptodown" ||
+            lower == "com.mi.globalminusscreen" ||
+            lower.contains("appmarket") ||
+            lower.contains("market")
+    }
+
+    private fun isInstallerPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower == "com.android.packageinstaller" ||
+            lower == "com.google.android.packageinstaller" ||
+            lower == "com.miui.packageinstaller" ||
+            lower == "com.samsung.android.packageinstaller" ||
+            lower == "com.coloros.packageinstaller" ||
+            lower == "com.oppo.packageinstaller" ||
+            lower == "com.vivo.packageinstaller" ||
+            lower.contains("packageinstaller")
+    }
+
+    private fun isInstallerOrStorePackage(pkg: String): Boolean {
+        return isStorePackage(pkg) || isInstallerPackage(pkg)
+    }
+
+    private fun isBrowserOrFileManagerPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower == "com.android.chrome" ||
+            lower == "com.google.android.apps.chrome" ||
+            lower == "org.mozilla.firefox" ||
+            lower == "com.opera.browser" ||
+            lower == "com.opera.mini.native" ||
+            lower == "com.microsoft.emmx" ||
+            lower == "com.brave.browser" ||
+            lower == "com.mi.globalbrowser" ||
+            lower == "com.sec.android.app.sbrowser" ||
+            lower == "com.android.browser" ||
+            lower == "com.mi.android.globalfileexplorer" ||
+            lower == "com.google.android.documentsui" ||
+            lower == "com.android.documentsui" ||
+            lower == "com.sec.android.app.myfiles" ||
+            lower.contains("fileexplorer") ||
+            lower.contains("filemanager") ||
+            lower.contains("browser")
     }
 
     private fun resolveAppLabel(pkg: String): String {
@@ -673,14 +785,21 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 val devId = PolicyStore.childDeviceId
                 val token = PolicyStore.sessionToken
 
+                val requestType = if (isInstallerOrStorePackage(pkg)) "APP_INSTALL" else "APP_ACCESS"
+                val defaultReason = if (requestType == "APP_INSTALL") {
+                    "Child requested permission to install or access apps from $appName."
+                } else {
+                    "Child requested permission to open $appName."
+                }
+
                 val payload = JSONObject().apply {
                     if (devId.isNotBlank()) put("childDeviceId", devId)
                     if (hwId.isNotBlank()) put("hardwareId", hwId)
                     if (token.isNotBlank()) put("sessionToken", token)
-                    put("type", "APP_ACCESS")
+                    put("type", requestType)
                     put("packageName", pkg)
                     put("appName", appName)
-                    put("reason", "Child requested permission to open $appName.")
+                    put("reason", defaultReason)
                 }
 
                 val url = URL("$baseUrl/device/permission-request")

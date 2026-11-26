@@ -82,8 +82,8 @@ class MonitorForegroundService : Service() {
             }
 
             val notification = builder
-                .setContentTitle("Child Protection Active")
-                .setContentText("Real-time parental control policies are enforced")
+                .setContentTitle("Child Device Protected")
+                .setContentText("This device is monitored by parent")
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setContentIntent(pendingIntent)
                 .setOngoing(true)

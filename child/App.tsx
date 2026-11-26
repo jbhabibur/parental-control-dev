@@ -28,6 +28,18 @@ import { getDevicePayload } from './src/utils/deviceInfo';
 import { getChildSession, saveChildSession } from './src/utils/childSession';
 import { ChildDeviceData } from './src/navigation/AppNavigator';
 
+export type AppManagementMode =
+  | 'ALLOW_ALL'
+  | 'APPROVAL_REQUIRED'
+  | 'BLOCK_ALL';
+
+export type UninstallRequestStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'EXPIRED'
+  | 'COMPLETED';
+
 export interface InstalledAppItem {
   appName: string;
   packageName: string;
@@ -35,6 +47,10 @@ export interface InstalledAppItem {
   isCrashSafe?: boolean;
   isAlwaysAllowed?: boolean;
   isBlocked: boolean;
+  isUninstallProtected?: boolean;
+  isUninstallUnlocked?: boolean;
+  uninstallUnlockUntilMs?: number;
+  uninstallRequestStatus?: UninstallRequestStatus | null;
   iconBase64: string | null;
 }
 
@@ -43,18 +59,25 @@ interface PermissionStatus {
   canAccessibility: boolean;
   isAccessibilityCrashed?: boolean;
   canUsageStats?: boolean;
+  isDeviceOwner?: boolean;
+  isDeviceAdmin?: boolean;
 }
 
 interface CachedPolicyData {
   isLocked?: boolean;
   allowAppInstall?: boolean;
   allowUninstall?: boolean;
+  installMode?: AppManagementMode;
+  uninstallMode?: AppManagementMode;
+  isDeviceOwner?: boolean;
   alwaysAllowedPackages?: string[];
   blockedPackages?: string[];
   allowedPackages?: string[];
   appLimitRules?: any[];
   appLimitRulesJson?: string;
   temporaryUnlocksJson?: string;
+  uninstallUnlocksJson?: string;
+  uninstallRequestStatusJson?: string;
 }
 
 interface InstalledAppsNativeModule {
@@ -63,16 +86,23 @@ interface InstalledAppsNativeModule {
   openOverlaySettings(): void;
   openAccessibilitySettings(): void;
   openUsageAccessSettings?(): void;
+  requestSystemUninstall?(packageName: string): Promise<boolean>;
+  verifyPackageInstalled?(packageName: string): Promise<boolean>;
   syncPolicyCache(policy: {
     isLocked: boolean;
     allowAppInstall: boolean;
     allowUninstall: boolean;
+    installMode?: AppManagementMode;
+    uninstallMode?: AppManagementMode;
     alwaysAllowedPackages: string[];
     blockedPackages: string[];
     allowedPackages: string[];
     appLimitRulesJson: string;
     temporaryUnlocksJson?: string;
+    uninstallUnlocksJson?: string;
+    uninstallRequestStatusJson?: string;
     pendingRequestPackages?: string[];
+    rejectedRequestPackages?: string[];
     serverBaseUrl?: string;
     childDeviceId?: string;
     hardwareId?: string;
@@ -121,6 +151,32 @@ function ChildHomeContent(): React.JSX.Element {
   const [temporaryUnlocks, setTemporaryUnlocks] = useState<
     Record<string, number>
   >({});
+  const [installMode, setInstallMode] =
+    useState<AppManagementMode>('APPROVAL_REQUIRED');
+  const [uninstallMode, setUninstallMode] =
+    useState<AppManagementMode>('APPROVAL_REQUIRED');
+  const [uninstallUnlocks, setUninstallUnlocks] = useState<
+    Record<string, number>
+  >({});
+  const [uninstallStatusByPkg, setUninstallStatusByPkg] = useState<
+    Record<string, UninstallRequestStatus>
+  >({});
+  const [uninstallConfirmTarget, setUninstallConfirmTarget] =
+    useState<InstalledAppItem | null>(null);
+  const [submittingUninstallPkg, setSubmittingUninstallPkg] = useState<
+    string | null
+  >(null);
+  const [activeUninstallingPkg, setActiveUninstallingPkg] = useState<
+    string | null
+  >(null);
+  const [nowEpochMs, setNowEpochMs] = useState<number>(Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowEpochMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   const appsRef = useRef<InstalledAppItem[]>([]);
   appsRef.current = apps;
@@ -230,13 +286,58 @@ function ChildHomeContent(): React.JSX.Element {
         }
       });
 
+      const nextInstallMode: AppManagementMode =
+        policy.installMode === 'ALLOW_ALL' ||
+        policy.installMode === 'BLOCK_ALL' ||
+        policy.installMode === 'APPROVAL_REQUIRED'
+          ? policy.installMode
+          : nextAllowInstall
+          ? 'ALLOW_ALL'
+          : 'APPROVAL_REQUIRED';
+
+      const nextUninstallMode: AppManagementMode =
+        policy.uninstallMode === 'ALLOW_ALL' ||
+        policy.uninstallMode === 'BLOCK_ALL' ||
+        policy.uninstallMode === 'APPROVAL_REQUIRED'
+          ? policy.uninstallMode
+          : nextAllowUninstall
+          ? 'ALLOW_ALL'
+          : 'APPROVAL_REQUIRED';
+
+      const rawUninstallUnlocks: Record<string, number> =
+        policy.uninstallUnlocks && typeof policy.uninstallUnlocks === 'object'
+          ? policy.uninstallUnlocks
+          : {};
+      const activeUninstallUnlocks: Record<string, number> = {};
+      Object.entries(rawUninstallUnlocks).forEach(([pkg, untilMs]) => {
+        const num = Number(untilMs);
+        if (pkg && Number.isFinite(num) && num > nowMs) {
+          activeUninstallUnlocks[pkg] = num;
+        }
+      });
+
+      const nextUninstallStatuses: Record<string, UninstallRequestStatus> =
+        policy.uninstallRequestStatusByPkg &&
+        typeof policy.uninstallRequestStatusByPkg === 'object'
+          ? { ...policy.uninstallRequestStatusByPkg }
+          : {};
+
       setHasServerPolicy(true);
       setIsDeviceLocked(nextLocked);
+      setInstallMode(nextInstallMode);
+      setUninstallMode(nextUninstallMode);
       setAlwaysAllowedPackages(nextAlwaysAllowed);
       setBlockedPackages(nextBlocked);
       setAllowedPackages(nextAllowed);
       setAppLimitRules(sanitizedRules);
       setTemporaryUnlocks(activeTempUnlocks);
+      setUninstallUnlocks(activeUninstallUnlocks);
+      if (Object.keys(nextUninstallStatuses).length > 0) {
+        setUninstallStatusByPkg(prev => ({
+          ...prev,
+          ...nextUninstallStatuses,
+        }));
+      }
 
       if (InstalledAppsModule?.syncPolicyCache) {
         try {
@@ -244,11 +345,15 @@ function ChildHomeContent(): React.JSX.Element {
             isLocked: nextLocked,
             allowAppInstall: nextAllowInstall,
             allowUninstall: nextAllowUninstall,
+            installMode: nextInstallMode,
+            uninstallMode: nextUninstallMode,
             alwaysAllowedPackages: nextAlwaysAllowed,
             blockedPackages: nextBlocked,
             allowedPackages: nextAllowed,
             appLimitRulesJson: JSON.stringify(sanitizedRules),
             temporaryUnlocksJson: JSON.stringify(activeTempUnlocks),
+            uninstallUnlocksJson: JSON.stringify(activeUninstallUnlocks),
+            uninstallRequestStatusJson: JSON.stringify(nextUninstallStatuses),
             serverBaseUrl: 'http://localhost:5000/api',
             childDeviceId:
               policy.deviceId || boundChildRef.current?.id || '',
@@ -444,6 +549,32 @@ function ChildHomeContent(): React.JSX.Element {
     const sub = AppState.addEventListener('change', async state => {
       if (state === 'active') {
         await refreshPermissions();
+        if (
+          activeUninstallingPkg &&
+          InstalledAppsModule?.verifyPackageInstalled
+        ) {
+          try {
+            const stillInstalled =
+              await InstalledAppsModule.verifyPackageInstalled(
+                activeUninstallingPkg,
+              );
+            if (!stillInstalled && boundChildRef.current) {
+              setUninstallStatusByPkg(prev => ({
+                ...prev,
+                [activeUninstallingPkg]: 'COMPLETED',
+              }));
+              await apiClient
+                .post('/device/uninstall-complete', {
+                  childDeviceId: boundChildRef.current.id,
+                  hardwareId: boundChildRef.current.hardwareId,
+                  packageName: activeUninstallingPkg,
+                  verifiedRemoved: true,
+                })
+                .catch(() => null);
+              setActiveUninstallingPkg(null);
+            }
+          } catch {}
+        }
         const latestApps = await fetchApps();
         if (boundChildRef.current) {
           await syncAppsToBackend(boundChildRef.current, latestApps);
@@ -477,21 +608,145 @@ function ChildHomeContent(): React.JSX.Element {
     };
 
     const handleRulesUpdated = async (payload: any) => {
+      if (
+        payload?.requestType === 'APP_UNINSTALL' &&
+        payload?.packageName &&
+        payload?.status
+      ) {
+        setUninstallStatusByPkg(prev => ({
+          ...prev,
+          [payload.packageName]: payload.status,
+        }));
+      }
       await applyAndCacheServerPolicy(payload);
+    };
+
+    const handleUninstallExpired = (payload: {
+      packageName?: string;
+      status?: UninstallRequestStatus;
+    }) => {
+      if (payload?.packageName) {
+        setUninstallStatusByPkg(prev => ({
+          ...prev,
+          [payload.packageName!]: 'EXPIRED',
+        }));
+        setUninstallUnlocks(prev => {
+          const next = { ...prev };
+          delete next[payload.packageName!];
+          return next;
+        });
+      }
+    };
+
+    const handleUninstallCompleted = async (payload: {
+      packageName?: string;
+    }) => {
+      if (payload?.packageName) {
+        setUninstallStatusByPkg(prev => ({
+          ...prev,
+          [payload.packageName!]: 'COMPLETED',
+        }));
+      }
+      await fetchApps();
     };
 
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
     socket.on('child:rules_updated', handleRulesUpdated);
     socket.on('child:permission_response', handleRulesUpdated);
+    socket.on('APP_MANAGEMENT_POLICY_UPDATED', handleRulesUpdated);
+    socket.on('APP_UNINSTALL_REQUEST_APPROVED', handleRulesUpdated);
+    socket.on('APP_UNINSTALL_REQUEST_REJECTED', handleRulesUpdated);
+    socket.on('APP_UNINSTALL_APPROVAL_EXPIRED', handleUninstallExpired);
+    socket.on('APP_UNINSTALL_COMPLETED', handleUninstallCompleted);
 
     return () => {
       socket.off('connect', handleConnect);
       socket.off('disconnect', handleDisconnect);
       socket.off('child:rules_updated', handleRulesUpdated);
       socket.off('child:permission_response', handleRulesUpdated);
+      socket.off('APP_MANAGEMENT_POLICY_UPDATED', handleRulesUpdated);
+      socket.off('APP_UNINSTALL_REQUEST_APPROVED', handleRulesUpdated);
+      socket.off('APP_UNINSTALL_REQUEST_REJECTED', handleRulesUpdated);
+      socket.off('APP_UNINSTALL_APPROVAL_EXPIRED', handleUninstallExpired);
+      socket.off('APP_UNINSTALL_COMPLETED', handleUninstallCompleted);
     };
-  }, [boundChild, applyAndCacheServerPolicy, syncAppsToBackend]);
+  }, [boundChild, applyAndCacheServerPolicy, syncAppsToBackend, fetchApps]);
+
+  // Report native Device Owner status to backend whenever permissions or boundChild updates
+  useEffect(() => {
+    if (!boundChild?.hardwareId) return;
+    apiClient
+      .post('/app-management/device-owner-status', {
+        childDeviceId: boundChild.id,
+        hardwareId: boundChild.hardwareId,
+        isDeviceOwner: Boolean(perms.isDeviceOwner),
+      })
+      .catch(() => null);
+  }, [boundChild?.id, boundChild?.hardwareId, perms.isDeviceOwner]);
+
+  const handleRequestUninstallSubmit = async (targetApp: InstalledAppItem) => {
+    if (!targetApp) return;
+    if (uninstallMode === 'BLOCK_ALL') {
+      Alert.alert(
+        'Uninstallation Blocked',
+        'Your Parent has set App Uninstallation to BLOCK_ALL.',
+      );
+      return;
+    }
+
+    setSubmittingUninstallPkg(targetApp.packageName);
+    setUninstallConfirmTarget(null);
+    try {
+      const { hardwareId } = await getDevicePayload();
+      const localSession = await getChildSession();
+      const res = await apiClient.post('/device/permission-request', {
+        childDeviceId: boundChild?.id || localSession?.child?.id || undefined,
+        hardwareId: boundChild?.hardwareId || hardwareId,
+        sessionToken: localSession?.sessionToken || undefined,
+        type: 'APP_UNINSTALL',
+        packageName: targetApp.packageName,
+        appName: targetApp.appName,
+        reason: `Child requested permission to uninstall ${targetApp.appName}.`,
+      });
+
+      if (res.data?.success) {
+        setUninstallStatusByPkg(prev => ({
+          ...prev,
+          [targetApp.packageName]: 'PENDING',
+        }));
+        Alert.alert(
+          res.data?.alreadyPending
+            ? 'Request Already Pending'
+            : 'Uninstall Request Sent ✅',
+          `Your request to uninstall "${targetApp.appName}" has been sent to your Parent. Status: PENDING.`,
+        );
+      }
+    } catch (err: any) {
+      Alert.alert(
+        'Request Failed',
+        err?.response?.data?.message ||
+          'Could not submit uninstall request. Make sure device is paired with Parent.',
+      );
+    } finally {
+      setSubmittingUninstallPkg(null);
+    }
+  };
+
+  const handleExecuteApprovedUninstall = async (item: InstalledAppItem) => {
+    if (!InstalledAppsModule?.requestSystemUninstall) return;
+    try {
+      setActiveUninstallingPkg(item.packageName);
+      await InstalledAppsModule.requestSystemUninstall(item.packageName);
+    } catch (err: any) {
+      setActiveUninstallingPkg(null);
+      Alert.alert(
+        'Cannot Uninstall',
+        err?.message ||
+          'Parent approval is required before uninstalling this application.',
+      );
+    }
+  };
 
   const handleBindWithCode = async () => {
     const clean = bindingCode.replace(/[^0-9]/g, '');
@@ -840,6 +1095,49 @@ function ChildHomeContent(): React.JSX.Element {
         }
         renderItem={({ item }) => {
           const st = getAppEffectiveState(item);
+          const isCore = Boolean(item.isCrashSafe || item.isSystemApp);
+          const unlockUntilMs =
+            uninstallUnlocks[item.packageName] ||
+            item.uninstallUnlockUntilMs ||
+            0;
+          const isUninstallApprovedNow =
+            !isCore &&
+            (uninstallMode === 'ALLOW_ALL' ||
+              (uninstallMode === 'APPROVAL_REQUIRED' &&
+                unlockUntilMs > nowEpochMs));
+          const remainingUninstallSecs =
+            unlockUntilMs > nowEpochMs
+              ? Math.max(0, Math.floor((unlockUntilMs - nowEpochMs) / 1000))
+              : 0;
+          const remM = Math.floor(remainingUninstallSecs / 60);
+          const remS = remainingUninstallSecs % 60;
+          const countdownLabel = `${String(remM).padStart(2, '0')}:${String(
+            remS,
+          ).padStart(2, '0')}`;
+
+          const rawReqStatus: UninstallRequestStatus | undefined =
+            uninstallStatusByPkg[item.packageName] ||
+            (item.uninstallRequestStatus as
+              | UninstallRequestStatus
+              | undefined) ||
+            undefined;
+
+          const effectiveUninstallStatus:
+            | UninstallRequestStatus
+            | 'PROTECTED'
+            | 'ALLOWED'
+            | 'BLOCKED_ALL' = isUninstallApprovedNow
+            ? uninstallMode === 'ALLOW_ALL'
+              ? 'ALLOWED'
+              : 'APPROVED'
+            : uninstallMode === 'BLOCK_ALL'
+            ? 'BLOCKED_ALL'
+            : rawReqStatus === 'APPROVED' && unlockUntilMs <= nowEpochMs
+            ? 'EXPIRED'
+            : rawReqStatus || 'PROTECTED';
+
+          const isSubmittingThis = submittingUninstallPkg === item.packageName;
+
           return (
             <View style={styles.row}>
               {item.iconBase64 ? (
@@ -861,46 +1159,218 @@ function ChildHomeContent(): React.JSX.Element {
                 <Text style={styles.pkg} numberOfLines={1}>
                   {item.packageName}
                 </Text>
+                {!isCore && (
+                  <Text
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: '700',
+                      marginTop: 3,
+                      color:
+                        effectiveUninstallStatus === 'APPROVED' ||
+                        effectiveUninstallStatus === 'ALLOWED'
+                          ? '#059669'
+                          : effectiveUninstallStatus === 'PENDING'
+                          ? '#D97706'
+                          : effectiveUninstallStatus === 'REJECTED' ||
+                            effectiveUninstallStatus === 'EXPIRED' ||
+                            effectiveUninstallStatus === 'BLOCKED_ALL'
+                          ? '#DC2626'
+                          : '#475569',
+                    }}
+                  >
+                    {effectiveUninstallStatus === 'APPROVED'
+                      ? `🔓 Uninstall Approved (${countdownLabel} left)`
+                      : effectiveUninstallStatus === 'ALLOWED'
+                      ? '🔓 Uninstall Allowed'
+                      : effectiveUninstallStatus === 'PENDING'
+                      ? '⏳ Uninstall Request: PENDING'
+                      : effectiveUninstallStatus === 'REJECTED'
+                      ? '❌ Uninstall Request: REJECTED'
+                      : effectiveUninstallStatus === 'EXPIRED'
+                      ? '⌛ Uninstall Approval: EXPIRED'
+                      : effectiveUninstallStatus === 'COMPLETED'
+                      ? '✅ Uninstall: COMPLETED'
+                      : effectiveUninstallStatus === 'BLOCKED_ALL'
+                      ? '🚫 Uninstall Blocked (BLOCK_ALL)'
+                      : '🔒 Uninstall Protected'}
+                  </Text>
+                )}
               </View>
-              <View
-                style={[
-                  styles.statusBadge,
-                  st === 'BLOCKED'
-                    ? styles.blockedBadge
-                    : st === 'ALWAYS_ALLOWED'
-                    ? styles.alwaysBadge
-                    : st === 'LIMITED'
-                    ? styles.limitedBadge
-                    : styles.safeBadge,
-                ]}
-              >
-                <Text
+
+              <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                <View
                   style={[
-                    styles.statusBadgeText,
+                    styles.statusBadge,
                     st === 'BLOCKED'
-                      ? styles.blockedBadgeText
+                      ? styles.blockedBadge
                       : st === 'ALWAYS_ALLOWED'
-                      ? styles.alwaysBadgeText
+                      ? styles.alwaysBadge
                       : st === 'LIMITED'
-                      ? styles.limitedBadgeText
-                      : styles.safeBadgeText,
+                      ? styles.limitedBadge
+                      : styles.safeBadge,
                   ]}
                 >
-                  {st === 'BLOCKED'
-                    ? '🚫 P3 • Blocked'
-                    : st === 'ALWAYS_ALLOWED'
-                    ? '∞ P2 • Always'
-                    : st === 'LIMITED'
-                    ? '⏱ P4 • Limit'
-                    : st === 'ALLOWED'
-                    ? '✓ Free'
-                    : '🛡 P1 • Core'}
-                </Text>
+                  <Text
+                    style={[
+                      styles.statusBadgeText,
+                      st === 'BLOCKED'
+                        ? styles.blockedBadgeText
+                        : st === 'ALWAYS_ALLOWED'
+                        ? styles.alwaysBadgeText
+                        : st === 'LIMITED'
+                        ? styles.limitedBadgeText
+                        : styles.safeBadgeText,
+                    ]}
+                  >
+                    {st === 'BLOCKED'
+                      ? '🚫 P3 • Blocked'
+                      : st === 'ALWAYS_ALLOWED'
+                      ? '∞ P2 • Always'
+                      : st === 'LIMITED'
+                      ? '⏱ P4 • Limit'
+                      : st === 'ALLOWED'
+                      ? '✓ Free'
+                      : '🛡 P1 • Core'}
+                  </Text>
+                </View>
+
+                {!isCore && (
+                  <>
+                    {effectiveUninstallStatus === 'APPROVED' ||
+                    effectiveUninstallStatus === 'ALLOWED' ? (
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => handleExecuteApprovedUninstall(item)}
+                        style={{
+                          backgroundColor: '#059669',
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 7,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: '#FFFFFF',
+                            fontSize: 10.5,
+                            fontWeight: '800',
+                          }}
+                        >
+                          🗑 Uninstall Now
+                        </Text>
+                      </TouchableOpacity>
+                    ) : effectiveUninstallStatus === 'PENDING' ? (
+                      <View
+                        style={{
+                          backgroundColor: '#FEF3C7',
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 7,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: '#B45309',
+                            fontSize: 10.5,
+                            fontWeight: '800',
+                          }}
+                        >
+                          ⏳ Pending
+                        </Text>
+                      </View>
+                    ) : effectiveUninstallStatus === 'BLOCKED_ALL' ? (
+                      <View
+                        style={{
+                          backgroundColor: '#F3F4F6',
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 7,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: '#9CA3AF',
+                            fontSize: 10.5,
+                            fontWeight: '700',
+                          }}
+                        >
+                          🔒 Locked
+                        </Text>
+                      </View>
+                    ) : (
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        disabled={isSubmittingThis}
+                        onPress={() => setUninstallConfirmTarget(item)}
+                        style={{
+                          backgroundColor: '#EFF6FF',
+                          borderWidth: 1,
+                          borderColor: '#BFDBFE',
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 7,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: '#1D4ED8',
+                            fontSize: 10.5,
+                            fontWeight: '800',
+                          }}
+                        >
+                          {isSubmittingThis
+                            ? 'Sending...'
+                            : effectiveUninstallStatus === 'REJECTED' ||
+                              effectiveUninstallStatus === 'EXPIRED'
+                            ? '🗑 Request Again'
+                            : '🗑 Request Uninstall'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </>
+                )}
               </View>
             </View>
           );
         }}
       />
+
+      {/* Uninstall Request Confirmation Modal */}
+      <Modal
+        visible={Boolean(uninstallConfirmTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setUninstallConfirmTarget(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Request Uninstall Approval?</Text>
+            <Text style={styles.modalSubtitle}>
+              "{uninstallConfirmTarget?.appName}" (
+              {uninstallConfirmTarget?.packageName}) is protected against
+              uninstallation. Send a request to your Parent for a temporary
+              10-minute uninstall window?
+            </Text>
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => setUninstallConfirmTarget(null)}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.modalBindBtn}
+                onPress={() => {
+                  if (uninstallConfirmTarget) {
+                    handleRequestUninstallSubmit(uninstallConfirmTarget);
+                  }
+                }}
+              >
+                <Text style={styles.modalBindText}>Send Request</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Pairing Modal to link or switch Parent account via 9-digit Binding Code */}
       <Modal

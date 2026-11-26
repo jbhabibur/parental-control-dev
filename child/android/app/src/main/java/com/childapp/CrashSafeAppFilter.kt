@@ -25,10 +25,6 @@ object CrashSafeAppFilter {
         "com.samsung.android.incallui",
         "com.android.emergency",
         "com.google.android.apps.safetyhub",
-        "com.android.packageinstaller",
-        "com.google.android.packageinstaller",
-        "com.miui.packageinstaller",
-        "com.samsung.android.packageinstaller",
         "com.google.android.permissioncontroller",
         "com.android.permissioncontroller",
         "com.miui.securitycenter",
@@ -161,7 +157,6 @@ object CrashSafeAppFilter {
             lower.contains("emergency") ||
             lower.contains("inputmethod") ||
             lower.contains("keyboard") ||
-            lower.contains("packageinstaller") ||
             lower.contains("permissioncontroller") ||
             lower.contains("cellbroadcastreceiver") ||
             lower.contains("ext.services") ||

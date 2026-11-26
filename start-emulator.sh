@@ -1,6 +1,6 @@
+
 #!/usr/bin/env bash
 
-# Exit immediately if a command exits with a non-zero status
 set -e
 
 PROJECT_ROOT="$HOME/projects/parental-control-dev"
@@ -8,94 +8,98 @@ PARENT_DIR="$PROJECT_ROOT/parent"
 CHILD_DIR="$PROJECT_ROOT/child"
 SERVER_DIR="$PROJECT_ROOT/server"
 
-PARENT_DEVICE="emulator-5554"
-CHILD_DEVICE="9a8a11cb"
+# Device assignment
+PARENT_DEVICE="9a8a11cb"       # Physical Android
+CHILD_DEVICE="emulator-5554"   # Android Emulator
 
 PARENT_PORT=8082
 CHILD_PORT=8081
 BACKEND_PORT=5000
 
-# Cleanup background processes when script exits (Ctrl+C)
 cleanup() {
   echo ""
   echo "Stopping Backend Server and Metro Bundlers..."
-  kill $SERVER_PID $PARENT_METRO_PID $CHILD_METRO_PID 2>/dev/null || true
+  kill "${SERVER_PID:-}" "${PARENT_METRO_PID:-}" "${CHILD_METRO_PID:-}" 2>/dev/null || true
   exit 0
 }
 trap cleanup SIGINT SIGTERM
 
-# Free previously occupied ports if any
-echo "0. Cleaning up old processes on ports $BACKEND_PORT, $CHILD_PORT, $PARENT_PORT..."
+echo "0. Cleaning up old processes..."
 pkill -f "nodemon src/server.js" 2>/dev/null || true
 fuser -k "$BACKEND_PORT/tcp" "$CHILD_PORT/tcp" "$PARENT_PORT/tcp" 2>/dev/null || true
 sleep 1
 
 echo "1. Checking connected ADB devices..."
-CONNECTED_DEVICES=$(adb devices | grep -v "List" | awk 'NF && $2=="device" {print $1}')
+CONNECTED_DEVICES=$(adb devices | awk 'NR>1 && $2=="device" {print $1}')
 echo "$CONNECTED_DEVICES"
 
 echo "2. Setting up ADB reverse port forwarding..."
+
+# Parent - Physical Android
 if echo "$CONNECTED_DEVICES" | grep -qx "$PARENT_DEVICE"; then
-  adb -s "$PARENT_DEVICE" reverse tcp:$PARENT_PORT tcp:$PARENT_PORT || true
-  adb -s "$PARENT_DEVICE" reverse tcp:$BACKEND_PORT tcp:$BACKEND_PORT || true
+  adb -s "$PARENT_DEVICE" reverse tcp:$PARENT_PORT tcp:$PARENT_PORT
+  adb -s "$PARENT_DEVICE" reverse tcp:$BACKEND_PORT tcp:$BACKEND_PORT
 else
-  echo "Warning: Parent device ($PARENT_DEVICE) not connected."
+  echo "WARNING: Parent Android ($PARENT_DEVICE) not connected."
 fi
 
+# Child - Emulator
 if echo "$CONNECTED_DEVICES" | grep -qx "$CHILD_DEVICE"; then
-  adb -s "$CHILD_DEVICE" reverse tcp:$CHILD_PORT tcp:$CHILD_PORT || true
-  adb -s "$CHILD_DEVICE" reverse tcp:$BACKEND_PORT tcp:$BACKEND_PORT || true
+  adb -s "$CHILD_DEVICE" reverse tcp:$CHILD_PORT tcp:$CHILD_PORT
+  adb -s "$CHILD_DEVICE" reverse tcp:$BACKEND_PORT tcp:$BACKEND_PORT
 else
-  echo "Warning: Child device ($CHILD_DEVICE) not connected!"
+  echo "WARNING: Child Emulator ($CHILD_DEVICE) not running."
 fi
 
-echo "3. Starting Backend Server (Logs: server.log)..."
+echo "3. Starting Backend Server..."
 cd "$SERVER_DIR"
 npm run dev > "$PROJECT_ROOT/server.log" 2>&1 &
 SERVER_PID=$!
 
-echo "4. Starting Parent Metro Bundler on port $PARENT_PORT (Logs: metro-parent.log)..."
+echo "4. Starting Parent Metro Bundler (Port $PARENT_PORT)..."
 cd "$PARENT_DIR"
 npx react-native start --reset-cache --port=$PARENT_PORT > "$PROJECT_ROOT/metro-parent.log" 2>&1 &
 PARENT_METRO_PID=$!
 
-echo "5. Starting Child Metro Bundler on port $CHILD_PORT (Logs: metro-child.log)..."
+echo "5. Starting Child Metro Bundler (Port $CHILD_PORT)..."
 cd "$CHILD_DIR"
 npx react-native start --reset-cache --port=$CHILD_PORT > "$PROJECT_ROOT/metro-child.log" 2>&1 &
 CHILD_METRO_PID=$!
 
-# Give Metro bundlers a few seconds to initialize
-sleep 5
+sleep 8
 
+# Install Parent on Physical Android
 if echo "$CONNECTED_DEVICES" | grep -qx "$PARENT_DEVICE"; then
-  echo "6. Building & installing Parent App on $PARENT_DEVICE..."
+  echo "6. Building & installing Parent App on Physical Android..."
   cd "$PARENT_DIR"
   npx react-native run-android --device="$PARENT_DEVICE" --port=$PARENT_PORT
 else
-  echo "6. Skipping Parent App install ($PARENT_DEVICE not connected)."
+  echo "6. Skipping Parent installation."
 fi
 
+# Install Child on Emulator
 if echo "$CONNECTED_DEVICES" | grep -qx "$CHILD_DEVICE"; then
-  echo "7. Building & installing Child App on $CHILD_DEVICE..."
+  echo "7. Building & installing Child App on Android Emulator..."
   cd "$CHILD_DIR"
   npx react-native run-android --device="$CHILD_DEVICE" --port=$CHILD_PORT
-  echo "   Granting self-heal Accessibility permission & binding AppBlockerAccessibilityService on $CHILD_DEVICE..."
-  adb -s "$CHILD_DEVICE" shell pm grant com.childapp android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true
-  adb -s "$CHILD_DEVICE" shell settings put secure enabled_accessibility_services com.android.settings/com.android.settings.accessibility.accessibilitymenu.AccessibilityMenuService 2>/dev/null || true
-  adb -s "$CHILD_DEVICE" shell settings put secure enabled_accessibility_services com.childapp/com.childapp.AppBlockerAccessibilityService 2>/dev/null || true
-  adb -s "$CHILD_DEVICE" shell settings put secure accessibility_enabled 1 2>/dev/null || true
 else
-  echo "7. Cannot install Child App: device $CHILD_DEVICE is not connected!"
-  echo "   Please plug in the Child phone, allow USB debugging, and verify with 'adb devices'."
+  echo "7. Cannot install Child: Emulator not connected!"
 fi
 
 echo "=========================================================="
 echo "All services and apps are running!"
-echo "Backend Log : tail -f $PROJECT_ROOT/server.log"
-echo "Parent Metro: tail -f $PROJECT_ROOT/metro-parent.log"
-echo "Child Metro : tail -f $PROJECT_ROOT/metro-child.log"
-echo "Press Ctrl+C to stop all servers and Metro bundlers."
+echo "Parent App : Physical Android ($PARENT_DEVICE)"
+echo "Child App  : Emulator ($CHILD_DEVICE)"
+echo "Backend    : Port $BACKEND_PORT"
+echo "Parent Metro: Port $PARENT_PORT"
+echo "Child Metro : Port $CHILD_PORT"
+echo ""
+echo "Logs:"
+echo "tail -f $PROJECT_ROOT/server.log"
+echo "tail -f $PROJECT_ROOT/metro-parent.log"
+echo "tail -f $PROJECT_ROOT/metro-child.log"
+echo ""
+echo "Press Ctrl+C to stop."
 echo "=========================================================="
 
-# Keep script running to hold background processes
 wait

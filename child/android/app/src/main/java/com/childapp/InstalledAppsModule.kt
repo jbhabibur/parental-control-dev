@@ -2,6 +2,7 @@ package com.childapp
 
 import android.Manifest
 import android.app.AppOpsManager
+import android.app.admin.DevicePolicyManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.ComponentName
@@ -37,7 +38,6 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
-    // High-speed in-memory caches so repeated calls to getInstalledApps finish in <10ms
     private val iconBase64Cache = ConcurrentHashMap<String, String>()
     private val appLabelCache = ConcurrentHashMap<String, String>()
 
@@ -83,10 +83,6 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    /**
-     * Self-heals AccessibilityService binding if MIUI/HyperOS unbound it (Crashed services)
-     * and WRITE_SECURE_SETTINGS was granted via ADB.
-     */
     private fun trySelfHealAccessibilityBinding(): Boolean {
         if (AppBlockerAccessibilityService.instance != null) return true
         val hasWriteSecure = reactContext.checkCallingOrSelfPermission(
@@ -101,7 +97,6 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 AppBlockerAccessibilityService::class.java
             ).flattenToString()
 
-            // Force Android AccessibilityManager to clear the "Crashed services" entry and re-bind
             Settings.Secure.putString(
                 cr,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
@@ -119,7 +114,6 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     private fun isAccessibilityLiveAndBound(): Boolean {
         if (AppBlockerAccessibilityService.instance != null) return true
         if (trySelfHealAccessibilityBinding()) {
-            // Give the main thread a brief moment if self-heal just triggered
             return isAccessibilitySettingEnabled()
         }
         return false
@@ -179,20 +173,21 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 MonitorForegroundService.startIfNeeded(reactContext)
                 trySelfHealAccessibilityBinding()
                 PolicyStore.ensureInitialized(reactContext)
+                PolicyStore.checkAndExpireLocalUninstallUnlocks(reactContext)
+                PolicyStore.enforceUninstallProtection(reactContext)
 
                 val pm: PackageManager = reactContext.packageManager
-                val packages: List<ApplicationInfo> =
-                    pm.getInstalledApplications(0)
+                val packages: List<ApplicationInfo> = pm.getInstalledApplications(0)
                 val appsArray: WritableArray = Arguments.createArray()
 
-                // Identify launchable apps so we only decode bitmap icons for real user/system apps
-                // and skip slow MIUI IconCustomizer calls on 300+ headless internal OS overlays
                 val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                 val launchablePackages = pm.queryIntentActivities(launchIntent, 0)
                     .mapNotNull { it.activityInfo?.packageName }
                     .toSet()
 
                 val alwaysAllowedSet = PolicyStore.alwaysAllowedPackages
+                val uninstallUnlocksMap = PolicyStore.uninstallUnlocks
+                val uninstallStatusesMap = PolicyStore.uninstallRequestStatusByPkg
 
                 for (appInfo in packages) {
                     val packageName = appInfo.packageName
@@ -202,7 +197,6 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                         (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
                     val isLaunchable = launchablePackages.contains(packageName)
 
-                    // Skip headless internal Android OS overlays/daemons that have no launcher icon
                     if (isRawSystem && !isLaunchable) continue
 
                     val isCrashSafe = CrashSafeAppFilter.isCrashSafeApp(reactContext, packageName)
@@ -210,6 +204,10 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
 
                     val isAlwaysAllowed = !isCrashSafe && alwaysAllowedSet.contains(packageName)
                     val isBlocked = isPackageBlockedByCachedRules(packageName)
+                    val isUninstallUnlocked = !isCrashSafe && PolicyStore.isUninstallUnlockedNow(packageName)
+                    val isUninstallProtected = !isCrashSafe && PolicyStore.shouldPackageBeUninstallBlocked(packageName)
+                    val uninstallUnlockUntilMs = uninstallUnlocksMap[packageName] ?: 0L
+                    val uninstallRequestStatus = uninstallStatusesMap[packageName] ?: ""
 
                     val appName = appLabelCache.getOrPut(packageName) {
                         val rawLabel = try {
@@ -223,12 +221,18 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                     val appMap: WritableMap = Arguments.createMap()
                     appMap.putString("appName", appName)
                     appMap.putString("packageName", packageName)
-                    // Only crash-safe essential OS packages are marked isSystemApp=true so all other
-                    // pre-installed apps (Chrome, YouTube, Gallery, Play Store, etc.) are manageable by Parent
                     appMap.putBoolean("isSystemApp", isCrashSafe)
                     appMap.putBoolean("isCrashSafe", isCrashSafe)
                     appMap.putBoolean("isAlwaysAllowed", isAlwaysAllowed)
                     appMap.putBoolean("isBlocked", isBlocked)
+                    appMap.putBoolean("isUninstallProtected", isUninstallProtected)
+                    appMap.putBoolean("isUninstallUnlocked", isUninstallUnlocked)
+                    appMap.putDouble("uninstallUnlockUntilMs", uninstallUnlockUntilMs.toDouble())
+                    if (uninstallRequestStatus.isNotBlank()) {
+                        appMap.putString("uninstallRequestStatus", uninstallRequestStatus)
+                    } else {
+                        appMap.putNull("uninstallRequestStatus")
+                    }
 
                     val cachedIcon = iconBase64Cache[packageName]
                     if (cachedIcon != null) {
@@ -250,6 +254,74 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
             } catch (e: Exception) {
                 promise.reject("GET_APPS_ERROR", e.message, e)
             }
+        }
+    }
+
+    /**
+     * Launches Android's official system uninstall UI ONLY for an approved package
+     * (or when uninstallMode == "ALLOW_ALL").
+     */
+    @ReactMethod
+    fun requestSystemUninstall(packageName: String, promise: Promise) {
+        try {
+            PolicyStore.ensureInitialized(reactContext)
+            PolicyStore.checkAndExpireLocalUninstallUnlocks(reactContext)
+
+            if (packageName.isBlank() || packageName == reactContext.packageName) {
+                promise.reject("UNINSTALL_FORBIDDEN", "This application cannot be uninstalled.")
+                return
+            }
+
+            if (CrashSafeAppFilter.isCrashSafeApp(reactContext, packageName)) {
+                promise.reject("UNINSTALL_FORBIDDEN", "Core system apps cannot be uninstalled.")
+                return
+            }
+
+            if (!PolicyStore.isUninstallUnlockedNow(packageName)) {
+                promise.reject(
+                    "UNINSTALL_NOT_APPROVED",
+                    "Parent approval is required before uninstalling this application."
+                )
+                return
+            }
+
+            // Ensure DevicePolicyManager temporarily lifts setUninstallBlocked ONLY for this specific package
+            try {
+                val dpm = reactContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+                if (dpm.isDeviceOwnerApp(reactContext.packageName)) {
+                    val admin = ChildDeviceAdminReceiver.getComponentName(reactContext)
+                    dpm.setUninstallBlocked(admin, packageName, false)
+                }
+            } catch (_: Exception) {
+            }
+
+            val deleteIntent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactContext.startActivity(deleteIntent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("UNINSTALL_INTENT_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun verifyPackageInstalled(packageName: String, promise: Promise) {
+        try {
+            val isInstalled = try {
+                reactContext.packageManager.getPackageInfo(packageName, 0)
+                true
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+            if (!isInstalled) {
+                PolicyStore.onPackageVerifiedUninstalled(reactContext, packageName)
+            } else {
+                PolicyStore.enforceUninstallProtectionForSinglePackage(reactContext, packageName)
+            }
+            promise.resolve(isInstalled)
+        } catch (e: Exception) {
+            promise.reject("VERIFY_PKG_ERROR", e.message, e)
         }
     }
 
@@ -311,6 +383,18 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 false
             }
 
+            val installMode = if (policyMap.hasKey("installMode") && !policyMap.isNull("installMode")) {
+                policyMap.getString("installMode") ?: "APPROVAL_REQUIRED"
+            } else {
+                "APPROVAL_REQUIRED"
+            }
+
+            val uninstallMode = if (policyMap.hasKey("uninstallMode") && !policyMap.isNull("uninstallMode")) {
+                policyMap.getString("uninstallMode") ?: "APPROVAL_REQUIRED"
+            } else {
+                "APPROVAL_REQUIRED"
+            }
+
             val rulesJson = if (policyMap.hasKey("appLimitRulesJson") && !policyMap.isNull("appLimitRulesJson")) {
                 policyMap.getString("appLimitRulesJson") ?: "[]"
             } else {
@@ -319,6 +403,18 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
 
             val tempUnlocksJson = if (policyMap.hasKey("temporaryUnlocksJson") && !policyMap.isNull("temporaryUnlocksJson")) {
                 policyMap.getString("temporaryUnlocksJson") ?: "{}"
+            } else {
+                "{}"
+            }
+
+            val uninstallUnlocksJson = if (policyMap.hasKey("uninstallUnlocksJson") && !policyMap.isNull("uninstallUnlocksJson")) {
+                policyMap.getString("uninstallUnlocksJson") ?: "{}"
+            } else {
+                "{}"
+            }
+
+            val uninstallStatusesJson = if (policyMap.hasKey("uninstallRequestStatusJson") && !policyMap.isNull("uninstallRequestStatusJson")) {
+                policyMap.getString("uninstallRequestStatusJson") ?: "{}"
             } else {
                 "{}"
             }
@@ -389,11 +485,15 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 isLocked = isLocked,
                 allowInstall = allowAppInstall,
                 allowUninst = allowUninstall,
+                instMode = installMode,
+                uninstMode = uninstallMode,
                 alwaysAllowed = alwaysAllowedSet,
                 blocked = blockedSet,
                 allowed = allowedSet,
                 rulesJson = rulesJson,
                 tempUnlocksJson = tempUnlocksJson,
+                uninstUnlocksJson = uninstallUnlocksJson,
+                uninstStatusesJson = uninstallStatusesJson,
                 pendingReqs = pendingSet,
                 rejectedReqs = rejectedSet
             )
@@ -444,19 +544,13 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
             }
 
             val alwaysArr = Arguments.createArray()
-            PolicyStore.alwaysAllowedPackages.forEach {
-                alwaysArr.pushString(it)
-            }
+            PolicyStore.alwaysAllowedPackages.forEach { alwaysArr.pushString(it) }
 
             val blockedArr = Arguments.createArray()
-            PolicyStore.blockedPackages.forEach {
-                blockedArr.pushString(it)
-            }
+            PolicyStore.blockedPackages.forEach { blockedArr.pushString(it) }
 
             val allowedArr = Arguments.createArray()
-            PolicyStore.allowedPackages.forEach {
-                allowedArr.pushString(it)
-            }
+            PolicyStore.allowedPackages.forEach { allowedArr.pushString(it) }
 
             val tempUnlocksObj = JSONObject()
             for ((pkg, untilMs) in PolicyStore.temporaryUnlocks) {
@@ -465,15 +559,32 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 }
             }
 
+            val uninstUnlocksObj = JSONObject()
+            for ((pkg, untilMs) in PolicyStore.uninstallUnlocks) {
+                if (untilMs > System.currentTimeMillis()) {
+                    uninstUnlocksObj.put(pkg, untilMs)
+                }
+            }
+
+            val uninstStatusObj = JSONObject()
+            for ((pkg, st) in PolicyStore.uninstallRequestStatusByPkg) {
+                uninstStatusObj.put(pkg, st)
+            }
+
             val map = Arguments.createMap().apply {
                 putBoolean("isLocked", PolicyStore.isDeviceLocked)
                 putBoolean("allowAppInstall", PolicyStore.allowAppInstall)
                 putBoolean("allowUninstall", PolicyStore.allowUninstall)
+                putString("installMode", PolicyStore.installMode)
+                putString("uninstallMode", PolicyStore.uninstallMode)
+                putBoolean("isDeviceOwner", PolicyStore.isDeviceOwner(reactContext))
                 putArray("alwaysAllowedPackages", alwaysArr)
                 putArray("blockedPackages", blockedArr)
                 putArray("allowedPackages", allowedArr)
                 putString("appLimitRulesJson", PolicyStore.appLimitRulesJson)
                 putString("temporaryUnlocksJson", tempUnlocksObj.toString())
+                putString("uninstallUnlocksJson", uninstUnlocksObj.toString())
+                putString("uninstallRequestStatusJson", uninstStatusObj.toString())
             }
             promise.resolve(map)
         } catch (e: Exception) {
@@ -552,12 +663,16 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
             MonitorForegroundService.startIfNeeded(reactContext)
             val settingOn = isAccessibilitySettingEnabled()
             val liveBound = isAccessibilityLiveAndBound()
+            val deviceOwner = PolicyStore.isDeviceOwner(reactContext)
+            val deviceAdmin = PolicyStore.isDeviceAdminActive(reactContext)
 
             val map = Arguments.createMap().apply {
                 putBoolean("canDrawOverlays", Settings.canDrawOverlays(reactContext))
                 putBoolean("canAccessibility", liveBound)
                 putBoolean("isAccessibilityCrashed", settingOn && !liveBound)
                 putBoolean("canUsageStats", hasUsageStatsPermission())
+                putBoolean("isDeviceOwner", deviceOwner)
+                putBoolean("isDeviceAdmin", deviceAdmin)
             }
             promise.resolve(map)
         } catch (e: Exception) {

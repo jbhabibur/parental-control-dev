@@ -36,6 +36,9 @@ const verifyDeviceOwnership = async (parentId, deviceId) => {
       isLocked: true,
       allowAppInstall: true,
       allowUninstall: true,
+      installMode: true,
+      uninstallMode: true,
+      isDeviceOwner: true,
     },
   });
 };
@@ -121,6 +124,9 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
         isLocked: true,
         allowAppInstall: true,
         allowUninstall: true,
+        installMode: true,
+        uninstallMode: true,
+        isDeviceOwner: true,
       },
     });
 
@@ -142,11 +148,12 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       prisma.permissionRequest.findMany({
         where: {
           childDeviceId: device.id,
-          type: "APP_ACCESS",
+          type: { in: ["APP_ACCESS", "APP_UNINSTALL"] },
         },
         orderBy: { createdAt: "desc" },
-        take: 40,
+        take: 60,
         select: {
+          type: true,
           packageName: true,
           status: true,
           respondedAt: true,
@@ -156,9 +163,16 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
     ]);
 
     const latestStatusByPkg = new Map();
+    const uninstallRequestStatusByPkg = {};
     for (const r of recentReqs) {
-      if (r.packageName && !latestStatusByPkg.has(r.packageName)) {
+      if (!r.packageName) continue;
+      if (r.type === "APP_ACCESS" && !latestStatusByPkg.has(r.packageName)) {
         latestStatusByPkg.set(r.packageName, r.status);
+      } else if (
+        r.type === "APP_UNINSTALL" &&
+        !uninstallRequestStatusByPkg[r.packageName]
+      ) {
+        uninstallRequestStatusByPkg[r.packageName] = r.status;
       }
     }
 
@@ -177,6 +191,8 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       limitedPackages,
       temporarilyUnlockedPackages,
       temporaryUnlocks,
+      uninstallUnlockedPackages,
+      uninstallUnlocks,
       enrichedApps,
     } = computeEffectiveAppLists(apps, appLimitRules);
 
@@ -186,6 +202,9 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       isLocked: Boolean(device.isLocked),
       allowAppInstall: Boolean(device.allowAppInstall),
       allowUninstall: Boolean(device.allowUninstall),
+      installMode: device.installMode || "BLOCK_ALL",
+      uninstallMode: device.uninstallMode || "BLOCK_ALL",
+      isDeviceOwner: Boolean(device.isDeviceOwner),
       apps: enrichedApps,
       systemProtectedPackages,
       blockedPackages,
@@ -194,6 +213,9 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       limitedPackages,
       temporarilyUnlockedPackages,
       temporaryUnlocks,
+      uninstallUnlockedPackages,
+      uninstallUnlocks,
+      uninstallRequestStatusByPkg,
       pendingRequestPackages,
       rejectedRequestPackages,
       appLimitRules,
@@ -265,6 +287,8 @@ export const getDeviceAppManagement = async (req, res, next) => {
       limitedPackages,
       temporarilyUnlockedPackages,
       temporaryUnlocks,
+      uninstallUnlockedPackages,
+      uninstallUnlocks,
       enrichedApps,
     } = computeEffectiveAppLists(apps, appLimitRules);
 
@@ -274,6 +298,9 @@ export const getDeviceAppManagement = async (req, res, next) => {
       isLocked: Boolean(device.isLocked),
       allowAppInstall: Boolean(device.allowAppInstall),
       allowUninstall: Boolean(device.allowUninstall),
+      installMode: device.installMode || "BLOCK_ALL",
+      uninstallMode: device.uninstallMode || "BLOCK_ALL",
+      isDeviceOwner: Boolean(device.isDeviceOwner),
       apps: enrichedApps,
       systemProtectedPackages,
       blockedPackages,
@@ -282,6 +309,8 @@ export const getDeviceAppManagement = async (req, res, next) => {
       limitedPackages,
       temporarilyUnlockedPackages,
       temporaryUnlocks,
+      uninstallUnlockedPackages,
+      uninstallUnlocks,
       appLimitRules,
       updatedAt: new Date().toISOString(),
     };
@@ -1158,6 +1187,154 @@ export const deleteAppLimitRule = async (req, res, next) => {
     });
   } catch (error) {
     console.error("[deleteAppLimitRule ERROR]:", error);
+    next(error);
+  }
+};
+
+/**
+ * PATCH /api/app-management/:deviceId/protection-modes
+ * Parent updates Global App Installation & Uninstallation protection modes:
+ * ALLOW_ALL | APPROVAL_REQUIRED | BLOCK_ALL
+ */
+export const updateProtectionModes = async (req, res, next) => {
+  try {
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
+    const { deviceId } = req.params;
+    const { installMode, uninstallMode } = req.body;
+
+    const validModes = ["ALLOW_ALL", "APPROVAL_REQUIRED", "BLOCK_ALL"];
+    if (installMode && !validModes.includes(installMode)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid installMode. Allowed: ${validModes.join(", ")}`,
+      });
+    }
+    if (uninstallMode && !validModes.includes(uninstallMode)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid uninstallMode. Allowed: ${validModes.join(", ")}`,
+      });
+    }
+
+    const device = await verifyDeviceOwnership(parentId, deviceId);
+    if (!device) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Child device not found" });
+    }
+
+    const nextInstallMode = installMode || device.installMode || "BLOCK_ALL";
+    const nextUninstallMode =
+      uninstallMode || device.uninstallMode || "BLOCK_ALL";
+
+    await prisma.$transaction(async (tx) => {
+      await tx.childDevice.update({
+        where: { id: device.id },
+        data: {
+          installMode: nextInstallMode,
+          uninstallMode: nextUninstallMode,
+          allowAppInstall: nextInstallMode === "ALLOW_ALL",
+          allowUninstall: nextUninstallMode === "ALLOW_ALL",
+        },
+      });
+
+      if (nextUninstallMode === "BLOCK_ALL") {
+        // When Parent switches to BLOCK_ALL, revoke any active temporary uninstall unlocks
+        await tx.childApp.updateMany({
+          where: { childDeviceId: device.id },
+          data: { uninstallUnlockUntil: null },
+        });
+      }
+    });
+
+    let policyResult = null;
+    try {
+      const io = getIO();
+      policyResult = await broadcastUpdatedDevicePolicies(
+        io,
+        device.id,
+        parentId,
+        device.hardwareId,
+        {
+          type: "APP_MANAGEMENT_POLICY_UPDATED",
+          installMode: nextInstallMode,
+          uninstallMode: nextUninstallMode,
+        },
+      );
+
+      io.to(`device:${device.id}`).emit(
+        "APP_MANAGEMENT_POLICY_UPDATED",
+        policyResult,
+      );
+      io.to(`child_${device.hardwareId}`).emit(
+        "APP_MANAGEMENT_POLICY_UPDATED",
+        policyResult,
+      );
+      io.to(`parent:${parentId}`).emit(
+        "APP_MANAGEMENT_POLICY_UPDATED",
+        policyResult,
+      );
+      io.to(`parent_${parentId}`).emit(
+        "APP_MANAGEMENT_POLICY_UPDATED",
+        policyResult,
+      );
+    } catch (err) {
+      console.warn("[SOCKET WARN] updateProtectionModes:", err.message);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "App installation & uninstallation protection modes updated.",
+      data: policyResult,
+    });
+  } catch (error) {
+    console.error("[updateProtectionModes ERROR]:", error);
+    next(error);
+  }
+};
+
+/**
+ * POST /api/app-management/device-owner-status
+ * Child native module reports whether Device Owner (DevicePolicyManager) is provisioned.
+ */
+export const reportDeviceOwnerStatus = async (req, res, next) => {
+  try {
+    const { hardwareId, childDeviceId, isDeviceOwner } = req.body;
+    if (!hardwareId && !childDeviceId) {
+      return res.status(400).json({
+        success: false,
+        message: "hardwareId or childDeviceId is required.",
+      });
+    }
+
+    const device = await prisma.childDevice.findFirst({
+      where: childDeviceId ? { id: childDeviceId } : { hardwareId },
+      select: { id: true, hardwareId: true, parentId: true },
+    });
+
+    if (!device) {
+      return res.status(404).json({
+        success: false,
+        message: "Child device not found.",
+      });
+    }
+
+    await prisma.childDevice.update({
+      where: { id: device.id },
+      data: { isDeviceOwner: Boolean(isDeviceOwner) },
+    });
+
+    return res.status(200).json({
+      success: true,
+      isDeviceOwner: Boolean(isDeviceOwner),
+    });
+  } catch (error) {
     next(error);
   }
 };
