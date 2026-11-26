@@ -138,8 +138,14 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       }),
     ]);
 
-    const { blockedPackages, allowedPackages, alwaysAllowedPackages } =
-      computeEffectiveAppLists(apps);
+    const {
+      systemProtectedPackages,
+      blockedPackages,
+      allowedPackages,
+      alwaysAllowedPackages,
+      limitedPackages,
+      enrichedApps,
+    } = computeEffectiveAppLists(apps, appLimitRules);
 
     const policyPayload = {
       deviceId: device.id,
@@ -147,10 +153,12 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       isLocked: Boolean(device.isLocked),
       allowAppInstall: Boolean(device.allowAppInstall),
       allowUninstall: Boolean(device.allowUninstall),
-      apps,
+      apps: enrichedApps,
+      systemProtectedPackages,
       blockedPackages,
       allowedPackages,
       alwaysAllowedPackages,
+      limitedPackages,
       appLimitRules,
       updatedAt: new Date().toISOString(),
     };
@@ -210,8 +218,14 @@ export const getDeviceAppManagement = async (req, res, next) => {
       }),
     ]);
 
-    const { blockedPackages, allowedPackages, alwaysAllowedPackages } =
-      computeEffectiveAppLists(apps);
+    const {
+      systemProtectedPackages,
+      blockedPackages,
+      allowedPackages,
+      alwaysAllowedPackages,
+      limitedPackages,
+      enrichedApps,
+    } = computeEffectiveAppLists(apps, appLimitRules);
 
     const payload = {
       deviceId: device.id,
@@ -219,10 +233,12 @@ export const getDeviceAppManagement = async (req, res, next) => {
       isLocked: Boolean(device.isLocked),
       allowAppInstall: Boolean(device.allowAppInstall),
       allowUninstall: Boolean(device.allowUninstall),
-      apps,
+      apps: enrichedApps,
+      systemProtectedPackages,
       blockedPackages,
       allowedPackages,
       alwaysAllowedPackages,
+      limitedPackages,
       appLimitRules,
       updatedAt: new Date().toISOString(),
     };
@@ -489,11 +505,21 @@ export const updateBlockedApps = async (req, res, next) => {
         .map((app) => app.packageName),
     );
 
-    const conflictingAlwaysAllowed = blockedPackages.filter((pkg) =>
-      alwaysAllowedSet.has(pkg),
+    const validNonExemptPackages = new Set(
+      installedApps
+        .filter((app) => !isExemptSystemOrDialerApp(app))
+        .map((app) => app.packageName),
     );
 
-    if (conflictingAlwaysAllowed.length > 0) {
+    const targetBlockedPackages = blockedPackages.filter(
+      (pkg) => validNonExemptPackages.has(pkg) && !alwaysAllowedSet.has(pkg),
+    );
+
+    if (
+      blockedPackages.length > 0 &&
+      targetBlockedPackages.length === 0 &&
+      conflictingAlwaysAllowed.length > 0
+    ) {
       return res.status(409).json({
         success: false,
         code: "REMOVE_FROM_ALWAYS_ALLOWED_FIRST",
@@ -501,16 +527,6 @@ export const updateBlockedApps = async (req, res, next) => {
         conflictingPackages: conflictingAlwaysAllowed,
       });
     }
-
-    const validNonExemptPackages = new Set(
-      installedApps
-        .filter((app) => !isExemptSystemOrDialerApp(app))
-        .map((app) => app.packageName),
-    );
-
-    const targetBlockedPackages = blockedPackages.filter((pkg) =>
-      validNonExemptPackages.has(pkg),
-    );
 
     await prisma.$transaction(async (tx) => {
       await tx.childApp.updateMany({
@@ -730,6 +746,8 @@ export const upsertAppLimitRule = async (req, res, next) => {
       downtimeEnd,
       geofenceEnabled = false,
       geofenceName,
+      geofenceLatitude,
+      geofenceLongitude,
       geofenceRadiusMeters = 200,
       apps = [],
       targetPackages = [],
@@ -761,17 +779,27 @@ export const upsertAppLimitRule = async (req, res, next) => {
       },
     });
 
-    const { blockedPackages, alwaysAllowedPackages } =
-      computeEffectiveAppLists(installedApps);
+    const {
+      systemProtectedPackages,
+      blockedPackages,
+      alwaysAllowedPackages,
+    } = computeEffectiveAppLists(installedApps);
+    const systemProtectedSet = new Set(systemProtectedPackages);
     const blockedSet = new Set(blockedPackages);
     const alwaysSet = new Set(alwaysAllowedPackages);
 
     const conflictingApps = rawPackages.filter(
-      (pkg) => blockedSet.has(pkg) || alwaysSet.has(pkg),
+      (pkg) =>
+        systemProtectedSet.has(pkg) ||
+        blockedSet.has(pkg) ||
+        alwaysSet.has(pkg),
     );
 
     const eligiblePackages = rawPackages.filter(
-      (pkg) => !blockedSet.has(pkg) && !alwaysSet.has(pkg),
+      (pkg) =>
+        !systemProtectedSet.has(pkg) &&
+        !blockedSet.has(pkg) &&
+        !alwaysSet.has(pkg),
     );
 
     if (eligiblePackages.length === 0) {
@@ -779,7 +807,7 @@ export const upsertAppLimitRule = async (req, res, next) => {
         success: false,
         code: "INVALID_LIMIT_TARGET_APPS",
         message:
-          "App Time Limits can only be set on apps that are not in Always Allowed or Blocked Apps.",
+          "App Time Limits (Priority 4) can only be set on apps not in System Protected, Always Allowed, or Blocked Apps.",
         conflictingPackages: conflictingApps,
       });
     }
@@ -793,6 +821,22 @@ export const upsertAppLimitRule = async (req, res, next) => {
           )
         : {};
 
+    const parsedLat =
+      geofenceLatitude !== undefined &&
+      geofenceLatitude !== null &&
+      geofenceLatitude !== "" &&
+      Number.isFinite(Number(geofenceLatitude))
+        ? Number(geofenceLatitude)
+        : null;
+
+    const parsedLng =
+      geofenceLongitude !== undefined &&
+      geofenceLongitude !== null &&
+      geofenceLongitude !== "" &&
+      Number.isFinite(Number(geofenceLongitude))
+        ? Number(geofenceLongitude)
+        : null;
+
     const ruleData = {
       childDeviceId: device.id,
       remark: remark || null,
@@ -805,6 +849,8 @@ export const upsertAppLimitRule = async (req, res, next) => {
       downtimeEnd: downtimeEnd || null,
       geofenceEnabled: Boolean(geofenceEnabled),
       geofenceName: geofenceName || null,
+      geofenceLatitude: Boolean(geofenceEnabled) ? parsedLat : null,
+      geofenceLongitude: Boolean(geofenceEnabled) ? parsedLng : null,
       geofenceRadiusMeters: Number(geofenceRadiusMeters) || 200,
       targetPackages: eligiblePackages,
       isActive: true,
@@ -849,6 +895,154 @@ export const upsertAppLimitRule = async (req, res, next) => {
     });
   } catch (error) {
     console.error("[upsertAppLimitRule ERROR]:", error);
+    next(error);
+  }
+};
+
+/**
+ * PATCH /api/app-management/:deviceId/app/:packageName/policy
+ * Dynamically update a single app's policy in PostgreSQL and push in real time to Child & Parent.
+ * Supported actions:
+ * - "ADD_ALWAYS_ALLOWED" -> sets isAlwaysAllowed=true, isBlocked=false, prunes from AppLimitRule
+ * - "REMOVE_ALWAYS_ALLOWED" -> sets isAlwaysAllowed=false, isBlocked=false (Standard Access)
+ * - "BLOCK" -> rejects with 409 if currently in AlwaysAllowed; otherwise sets isBlocked=true and prunes from AppLimitRule
+ * - "UNBLOCK" -> sets isBlocked=false (Standard Access, eligible for App Time Limits)
+ */
+export const updateSingleAppPolicy = async (req, res, next) => {
+  try {
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
+    const { deviceId, packageName } = req.params;
+    const decodedPkg = decodeURIComponent(packageName);
+    const { action } = req.body;
+
+    const validActions = [
+      "ADD_ALWAYS_ALLOWED",
+      "REMOVE_ALWAYS_ALLOWED",
+      "REMOVE_ALWAYS_ALLOWED_AND_BLOCK",
+      "BLOCK",
+      "UNBLOCK",
+    ];
+    if (!validActions.includes(action)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid action. Must be one of: ${validActions.join(", ")}`,
+      });
+    }
+
+    const device = await verifyDeviceOwnership(parentId, deviceId);
+    if (!device) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Child device not found" });
+    }
+
+    const targetApp = await prisma.childApp.findFirst({
+      where: {
+        childDeviceId: device.id,
+        packageName: decodedPkg,
+        isInstalled: true,
+      },
+    });
+
+    if (!targetApp) {
+      return res.status(404).json({
+        success: false,
+        message: "App not found on child device",
+      });
+    }
+
+    if (isExemptSystemOrDialerApp(targetApp)) {
+      return res.status(400).json({
+        success: false,
+        message: "Core system and emergency dialer apps are always allowed.",
+      });
+    }
+
+    // Condition 2: Cannot block an app while it is in Always Allowed
+    if (action === "BLOCK" && targetApp.isAlwaysAllowed) {
+      return res.status(409).json({
+        success: false,
+        code: "REMOVE_FROM_ALWAYS_ALLOWED_FIRST",
+        message:
+          "This app is in Always Allowed. Remove it from Always Allowed first before blocking it.",
+      });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (action === "ADD_ALWAYS_ALLOWED") {
+        await tx.childApp.update({
+          where: { id: targetApp.id },
+          data: { isAlwaysAllowed: true, isBlocked: false },
+        });
+        await pruneRestrictedPackagesFromLimitRules(
+          tx,
+          device.id,
+          new Set([decodedPkg]),
+        );
+      } else if (action === "REMOVE_ALWAYS_ALLOWED") {
+        await tx.childApp.update({
+          where: { id: targetApp.id },
+          data: { isAlwaysAllowed: false, isBlocked: false },
+        });
+      } else if (action === "REMOVE_ALWAYS_ALLOWED_AND_BLOCK") {
+        await tx.childApp.update({
+          where: { id: targetApp.id },
+          data: { isAlwaysAllowed: false, isBlocked: true },
+        });
+        await pruneRestrictedPackagesFromLimitRules(
+          tx,
+          device.id,
+          new Set([decodedPkg]),
+        );
+      } else if (action === "BLOCK") {
+        await tx.childApp.update({
+          where: { id: targetApp.id },
+          data: { isBlocked: true, isAlwaysAllowed: false },
+        });
+        await pruneRestrictedPackagesFromLimitRules(
+          tx,
+          device.id,
+          new Set([decodedPkg]),
+        );
+      } else if (action === "UNBLOCK") {
+        await tx.childApp.update({
+          where: { id: targetApp.id },
+          data: { isBlocked: false },
+        });
+      }
+    });
+
+    let policyResult = null;
+    try {
+      const io = getIO();
+      policyResult = await broadcastUpdatedDevicePolicies(
+        io,
+        device.id,
+        parentId,
+        device.hardwareId,
+        {
+          type: "SINGLE_APP_POLICY_UPDATED",
+          packageName: decodedPkg,
+          action,
+        },
+      );
+    } catch (err) {
+      console.warn("[SOCKET WARN] broadcastUpdatedDevicePolicies:", err.message);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "App policy updated in database and synced to child device.",
+      data: policyResult,
+    });
+  } catch (error) {
+    console.error("[updateSingleAppPolicy ERROR]:", error);
     next(error);
   }
 };

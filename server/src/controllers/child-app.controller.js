@@ -57,9 +57,40 @@ export const syncChildApps = async (req, res) => {
 
     const sanitizedApps = Array.from(uniqueAppsMap.values());
     const activePackageNames = sanitizedApps.map((app) => app.packageName);
+    const nonSystemPackageNames = sanitizedApps
+      .filter((app) => !app.isSystemApp)
+      .map((app) => app.packageName);
 
     await prisma.$transaction(
       async (tx) => {
+        // Remove stale headless system daemon rows that are no longer part of launchable apps
+        await tx.childApp.deleteMany({
+          where: {
+            childDeviceId: childDevice.id,
+            isSystemApp: true,
+            packageName: {
+              notIn: activePackageNames,
+            },
+          },
+        });
+
+        // Reclassify pre-installed launchable apps (e.g. YouTube, Gallery, Browser) that were
+        // previously stored as system apps so Parent can manage (Allow/Block/Limit) them
+        if (nonSystemPackageNames.length > 0) {
+          await tx.childApp.updateMany({
+            where: {
+              childDeviceId: childDevice.id,
+              packageName: { in: nonSystemPackageNames },
+              isSystemApp: true,
+            },
+            data: {
+              isSystemApp: false,
+              isEmergencyApp: false,
+              isBlocked: true,
+            },
+          });
+        }
+
         await tx.childApp.updateMany({
           where: {
             childDeviceId: childDevice.id,

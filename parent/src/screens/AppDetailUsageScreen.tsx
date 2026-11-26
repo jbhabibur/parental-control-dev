@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   RefreshControl,
   StyleSheet,
+  Alert,
   useWindowDimensions,
   PixelRatio,
 } from 'react-native';
@@ -156,6 +157,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
 
   const [loading, setLoading] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [updatingPolicy, setUpdatingPolicy] = useState<boolean>(false);
   const [usageData, setUsageData] = useState<AppUsageStatsResponse>({
     totalMinutes: 0,
     dailyAverageMinutes: 0,
@@ -291,11 +293,113 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
       }
     };
 
+    const handleAppsUpdated = (payload: { deviceId?: string }) => {
+      if (payload?.deviceId === device.id) {
+        fetchAppUsageDetails(true);
+      }
+    };
+
     socket.on('parent:usage_synced', handleUsageSynced);
+    socket.on('parent:apps_updated', handleAppsUpdated);
     return () => {
       socket.off('parent:usage_synced', handleUsageSynced);
+      socket.off('parent:apps_updated', handleAppsUpdated);
     };
   }, [device?.id, selectedTab, fetchAppUsageDetails]);
+
+  const handlePolicyAction = async (
+    action:
+      | 'ADD_ALWAYS_ALLOWED'
+      | 'REMOVE_ALWAYS_ALLOWED'
+      | 'BLOCK'
+      | 'UNBLOCK',
+  ) => {
+    if (!device?.id || !app?.packageName || isSystemOrDialer) return;
+
+    if (action === 'BLOCK' && isAlwaysAllowed) {
+      Alert.alert(
+        'Always Allowed App',
+        'Remove this app from Always Allowed first before blocking it.',
+      );
+      return;
+    }
+
+    try {
+      setUpdatingPolicy(true);
+      const res = await apiClient.patch(
+        `/app-management/${device.id}/app/${encodeURIComponent(
+          app.packageName,
+        )}/policy`,
+        { action },
+      );
+
+      if (res.data?.success) {
+        if (action === 'ADD_ALWAYS_ALLOWED') {
+          setIsAlwaysAllowed(true);
+          setIsBlocked(false);
+          setActiveLimitRule(undefined);
+        } else if (action === 'REMOVE_ALWAYS_ALLOWED') {
+          setIsAlwaysAllowed(false);
+          setIsBlocked(false);
+        } else if (action === 'BLOCK') {
+          setIsBlocked(true);
+          setIsAlwaysAllowed(false);
+          setActiveLimitRule(undefined);
+        } else if (action === 'UNBLOCK') {
+          setIsBlocked(false);
+        }
+      }
+    } catch (err: any) {
+      const msg =
+        err?.response?.data?.message ||
+        'Could not update app policy in database.';
+      Alert.alert('Policy Update Error', msg);
+    } finally {
+      setUpdatingPolicy(false);
+    }
+  };
+
+  const handleOpenAppLimitForThisApp = () => {
+    if (isSystemOrDialer) return;
+    if (isAlwaysAllowed) {
+      Alert.alert(
+        'Always Allowed App',
+        'App Time Limits cannot be set on Always Allowed apps. Remove it from Always Allowed first.',
+      );
+      return;
+    }
+    if (isBlocked) {
+      Alert.alert(
+        'Blocked App',
+        'App Time Limits cannot be set on Blocked apps. Unblock it first to set a time limit.',
+      );
+      return;
+    }
+
+    navigation.navigate('AppLimits', {
+      device,
+      existingRule: activeLimitRule || {
+        id: `limit_${Date.now()}`,
+        remark: `${app.appName} Limit`,
+        limitType: 'INDIVIDUAL_TIME',
+        dayPreset: 'EVERY_DAY',
+        customDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+        totalMinutes: 60,
+        individualLimits: { [app.packageName]: 60 },
+        downtimeStart: '10:00 PM',
+        downtimeEnd: '07:00 AM',
+        geofenceEnabled: false,
+        geofenceName: 'Geofence Zone',
+        geofenceRadiusMeters: 200,
+        apps: [app],
+        targetPackages: [app.packageName],
+        isActive: true,
+      },
+      onSaveRule: saved => {
+        setActiveLimitRule(saved);
+      },
+    });
+  };
 
   const maxChartMinutes = useMemo(() => {
     const maxVal = Math.max(
@@ -462,6 +566,163 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             </View>
           </View>
         </View>
+
+        {!isSystemOrDialer && (
+          <View
+            style={[
+              styles.card,
+              { padding: rScale(isSmallScreen ? 12 : 14, screenWidth) },
+            ]}
+          >
+            <Text
+              style={[
+                styles.cardSubLabel,
+                {
+                  fontSize: rFont(12.5, screenWidth),
+                  marginBottom: rScale(10, screenWidth),
+                },
+              ]}
+            >
+              Single Effective Policy Control (Only 1 policy active at a time)
+            </Text>
+
+            <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+              {/* Priority 2: Always Allowed Button (Disabled if Blocked or App Limit is active) */}
+              <TouchableOpacity
+                disabled={
+                  updatingPolicy || isBlocked || Boolean(activeLimitRule)
+                }
+                onPress={() =>
+                  handlePolicyAction(
+                    isAlwaysAllowed
+                      ? 'REMOVE_ALWAYS_ALLOWED'
+                      : 'ADD_ALWAYS_ALLOWED',
+                  )
+                }
+                style={{
+                  flex: 1,
+                  minWidth: 100,
+                  paddingVertical: 10,
+                  paddingHorizontal: 10,
+                  borderRadius: 12,
+                  backgroundColor:
+                    isBlocked || activeLimitRule
+                      ? '#F3F4F6'
+                      : isAlwaysAllowed
+                      ? '#059669'
+                      : '#ECFDF5',
+                  alignItems: 'center',
+                  opacity: isBlocked || activeLimitRule ? 0.5 : 1,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: rFont(12, screenWidth),
+                    fontWeight: '700',
+                    color:
+                      isBlocked || activeLimitRule
+                        ? '#9CA3AF'
+                        : isAlwaysAllowed
+                        ? '#FFFFFF'
+                        : '#059669',
+                  }}
+                >
+                  {isAlwaysAllowed
+                    ? '∞ Always (Remove)'
+                    : isBlocked || activeLimitRule
+                    ? '🔒 ∞ Always'
+                    : '∞ Always Allowed'}
+                </Text>
+              </TouchableOpacity>
+
+              {/* Priority 3: Blocked Button (Disabled if Always Allowed or App Limit is active) */}
+              <TouchableOpacity
+                disabled={
+                  updatingPolicy ||
+                  isAlwaysAllowed ||
+                  Boolean(activeLimitRule)
+                }
+                onPress={() =>
+                  handlePolicyAction(isBlocked ? 'UNBLOCK' : 'BLOCK')
+                }
+                style={{
+                  flex: 1,
+                  minWidth: 100,
+                  paddingVertical: 10,
+                  paddingHorizontal: 10,
+                  borderRadius: 12,
+                  backgroundColor:
+                    isAlwaysAllowed || activeLimitRule
+                      ? '#F3F4F6'
+                      : isBlocked
+                      ? '#DC2626'
+                      : '#FEE2E2',
+                  alignItems: 'center',
+                  opacity: isAlwaysAllowed || activeLimitRule ? 0.5 : 1,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: rFont(12, screenWidth),
+                    fontWeight: '700',
+                    color:
+                      isAlwaysAllowed || activeLimitRule
+                        ? '#9CA3AF'
+                        : isBlocked
+                        ? '#FFFFFF'
+                        : '#DC2626',
+                  }}
+                >
+                  {isBlocked
+                    ? '🚫 Blocked (Unblock)'
+                    : isAlwaysAllowed || activeLimitRule
+                    ? '🔒 🚫 Block'
+                    : '🚫 Block App'}
+                </Text>
+              </TouchableOpacity>
+
+              {/* Priority 4: App Limit Button (Disabled if Always Allowed or Blocked is active) */}
+              <TouchableOpacity
+                disabled={updatingPolicy || isAlwaysAllowed || isBlocked}
+                onPress={handleOpenAppLimitForThisApp}
+                style={{
+                  flex: 1,
+                  minWidth: 100,
+                  paddingVertical: 10,
+                  paddingHorizontal: 10,
+                  borderRadius: 12,
+                  backgroundColor:
+                    isAlwaysAllowed || isBlocked
+                      ? '#F3F4F6'
+                      : activeLimitRule
+                      ? '#D97706'
+                      : '#FEF3C7',
+                  alignItems: 'center',
+                  opacity: isAlwaysAllowed || isBlocked ? 0.5 : 1,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: rFont(12, screenWidth),
+                    fontWeight: '700',
+                    color:
+                      isAlwaysAllowed || isBlocked
+                        ? '#9CA3AF'
+                        : activeLimitRule
+                        ? '#FFFFFF'
+                        : '#D97706',
+                  }}
+                >
+                  {activeLimitRule
+                    ? '⏱ Limit Active (Edit)'
+                    : isAlwaysAllowed || isBlocked
+                    ? '🔒 ⏱ Limit'
+                    : '⏱ Set Limit'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
 
         <View style={styles.dateSegmentBar}>
           <TouchableOpacity

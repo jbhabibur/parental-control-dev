@@ -39,6 +39,8 @@ export interface AppLimitRulePayload {
   downtimeEnd: string;
   geofenceEnabled: boolean;
   geofenceName: string;
+  geofenceLatitude?: number | null;
+  geofenceLongitude?: number | null;
   geofenceRadiusMeters: number;
   apps: ChildAppItem[];
   targetPackages?: string[];
@@ -162,12 +164,26 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
     existingRule?.downtimeEnd || '07:00 AM',
   );
 
-  // 5. Geofence
+  // 5. Geofence (includes geofenceLatitude & geofenceLongitude per Prisma AppLimitRule model)
   const [geofenceEnabled, setGeofenceEnabled] = useState<boolean>(
     existingRule?.geofenceEnabled || false,
   );
   const [geofenceName, setGeofenceName] = useState(
     existingRule?.geofenceName || 'Home / School Zone',
+  );
+  const [geofenceLatitude, setGeofenceLatitude] = useState<string>(
+    existingRule?.geofenceLatitude != null
+      ? String(existingRule.geofenceLatitude)
+      : (device as any)?.lastLatitude != null
+      ? String((device as any).lastLatitude)
+      : '',
+  );
+  const [geofenceLongitude, setGeofenceLongitude] = useState<string>(
+    existingRule?.geofenceLongitude != null
+      ? String(existingRule.geofenceLongitude)
+      : (device as any)?.lastLongitude != null
+      ? String((device as any).lastLongitude)
+      : '',
   );
   const [geofenceRadiusMeters, setGeofenceRadiusMeters] = useState<number>(
     existingRule?.geofenceRadiusMeters || 200,
@@ -271,6 +287,19 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
       return;
     }
     const targetPackages = eligibleSelectedApps.map(a => a.packageName);
+    const parsedLat =
+      geofenceEnabled &&
+      geofenceLatitude.trim() !== '' &&
+      Number.isFinite(Number(geofenceLatitude))
+        ? Number(geofenceLatitude)
+        : null;
+    const parsedLng =
+      geofenceEnabled &&
+      geofenceLongitude.trim() !== '' &&
+      Number.isFinite(Number(geofenceLongitude))
+        ? Number(geofenceLongitude)
+        : null;
+
     const rulePayload: AppLimitRulePayload = {
       id: existingRule?.id || `limit_${Date.now()}`,
       remark: remark.trim(),
@@ -283,6 +312,8 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
       downtimeEnd,
       geofenceEnabled,
       geofenceName: geofenceName.trim() || 'Geofence Zone',
+      geofenceLatitude: parsedLat,
+      geofenceLongitude: parsedLng,
       geofenceRadiusMeters,
       apps: eligibleSelectedApps,
       targetPackages,
@@ -869,6 +900,50 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 />
               </View>
 
+              <View style={styles.geoInputRow}>
+                <Text
+                  style={[
+                    styles.geoFieldLabel,
+                    { fontSize: rFont(13.5, screenWidth) },
+                  ]}
+                >
+                  Center Latitude
+                </Text>
+                <TextInput
+                  style={[
+                    styles.geoTextInput,
+                    { fontSize: rFont(14, screenWidth) },
+                  ]}
+                  value={geofenceLatitude}
+                  onChangeText={setGeofenceLatitude}
+                  keyboardType="numeric"
+                  placeholder="e.g. 23.8103"
+                  placeholderTextColor="#9CA3AF"
+                />
+              </View>
+
+              <View style={styles.geoInputRow}>
+                <Text
+                  style={[
+                    styles.geoFieldLabel,
+                    { fontSize: rFont(13.5, screenWidth) },
+                  ]}
+                >
+                  Center Longitude
+                </Text>
+                <TextInput
+                  style={[
+                    styles.geoTextInput,
+                    { fontSize: rFont(14, screenWidth) },
+                  ]}
+                  value={geofenceLongitude}
+                  onChangeText={setGeofenceLongitude}
+                  keyboardType="numeric"
+                  placeholder="e.g. 90.4125"
+                  placeholderTextColor="#9CA3AF"
+                />
+              </View>
+
               <View
                 style={[
                   styles.geoRadiusRow,
@@ -1098,7 +1173,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                           checked && styles.radioCircleSelected,
                         ]}
                       >
-                        {checked && (
+                        {checked ? (
                           <Text
                             style={[
                               styles.checkMark,
@@ -1107,7 +1182,9 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                           >
                             ✓
                           </Text>
-                        )}
+                        ) : isRestricted ? (
+                          <Text style={{ fontSize: 10 }}>🔒</Text>
+                        ) : null}
                       </View>
                       <View
                         style={[
@@ -1146,7 +1223,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                               fontWeight: '600',
                             }}
                           >
-                            In Always Allowed (Exempt)
+                            Priority 2 • Always Allowed (Disabled)
                           </Text>
                         )}
                         {!isAlways && isBlocked && (
@@ -1157,10 +1234,53 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                               fontWeight: '600',
                             }}
                           >
-                            In Blocked Apps (Unblock first)
+                            Priority 3 • Blocked App (Disabled)
                           </Text>
                         )}
                       </View>
+
+                      {isAlways && (
+                        <View
+                          style={{
+                            backgroundColor: '#D1FAE5',
+                            paddingHorizontal: 9,
+                            paddingVertical: 4,
+                            borderRadius: 10,
+                            marginLeft: 8,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: rFont(11, screenWidth),
+                              fontWeight: '700',
+                              color: '#059669',
+                            }}
+                          >
+                            ∞ Always
+                          </Text>
+                        </View>
+                      )}
+                      {!isAlways && isBlocked && (
+                        <View
+                          style={{
+                            backgroundColor: '#FEE2E2',
+                            paddingHorizontal: 9,
+                            paddingVertical: 4,
+                            borderRadius: 10,
+                            marginLeft: 8,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: rFont(11, screenWidth),
+                              fontWeight: '700',
+                              color: '#DC2626',
+                            }}
+                          >
+                            🚫 Blocked
+                          </Text>
+                        </View>
+                      )}
                     </TouchableOpacity>
                   );
                 }}

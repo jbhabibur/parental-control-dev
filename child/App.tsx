@@ -41,6 +41,7 @@ export interface InstalledAppItem {
 interface PermissionStatus {
   canDrawOverlays: boolean;
   canAccessibility: boolean;
+  isAccessibilityCrashed?: boolean;
   canUsageStats?: boolean;
 }
 
@@ -219,6 +220,7 @@ function ChildHomeContent(): React.JSX.Element {
             allowedPackages: nextAllowed,
             appLimitRulesJson: JSON.stringify(sanitizedRules),
           });
+          const allowedSet = new Set(nextAllowed);
           // Update each app's isBlocked / isAlwaysAllowed flag in memory without re-scanning PackageManager
           setApps(prev =>
             prev.map(a => {
@@ -227,7 +229,10 @@ function ChildHomeContent(): React.JSX.Element {
               }
               const isAlways = alwaysSet.has(a.packageName);
               const isBlk =
-                !isAlways && (nextLocked || blockedSet.has(a.packageName));
+                !isAlways &&
+                (nextLocked ||
+                  blockedSet.has(a.packageName) ||
+                  !allowedSet.has(a.packageName));
               return {
                 ...a,
                 isAlwaysAllowed: isAlways,
@@ -631,6 +636,8 @@ function ChildHomeContent(): React.JSX.Element {
             ? isDeviceLocked
               ? 'Device Locked by Parent — Only Always Allowed & Core apps can open.'
               : 'Real-Time Cached Policy & Full-Screen Zero-Flicker Block Active'
+            : perms.isAccessibilityCrashed
+            ? '⚠️ Accessibility Service Stopped by OS — Tap "2. Re-bind Accessibility" below (Toggle Off & On)'
             : 'Enable Overlay & Accessibility permissions below to activate blocking.'}
         </Text>
 
@@ -659,7 +666,12 @@ function ChildHomeContent(): React.JSX.Element {
               styles.permBtn,
               perms.canAccessibility ? styles.permBtnOk : styles.permBtnNeed,
             ]}
-            onPress={() => InstalledAppsModule?.openAccessibilitySettings()}
+            onPress={async () => {
+              InstalledAppsModule?.openAccessibilitySettings();
+              setTimeout(() => {
+                refreshPermissions();
+              }, 800);
+            }}
           >
             <Text
               style={[
@@ -669,7 +681,11 @@ function ChildHomeContent(): React.JSX.Element {
                   : styles.permTextNeed,
               ]}
             >
-              {perms.canAccessibility ? '✓ Accessibility' : '2. Accessibility'}
+              {perms.canAccessibility
+                ? '✓ Accessibility'
+                : perms.isAccessibilityCrashed
+                ? '⚠️ Re-bind Access.'
+                : '2. Accessibility'}
             </Text>
           </TouchableOpacity>
 
@@ -804,14 +820,14 @@ function ChildHomeContent(): React.JSX.Element {
                   ]}
                 >
                   {st === 'BLOCKED'
-                    ? '🔒 Blocked'
+                    ? '🚫 P3 • Blocked'
                     : st === 'ALWAYS_ALLOWED'
-                    ? '∞ Always'
+                    ? '∞ P2 • Always'
                     : st === 'LIMITED'
-                    ? '⏱ Limit'
+                    ? '⏱ P4 • Limit'
                     : st === 'ALLOWED'
-                    ? '✓ Allowed'
-                    : '🛡 Core'}
+                    ? '✓ Free'
+                    : '🛡 P1 • Core'}
                 </Text>
               </View>
             </View>

@@ -5,6 +5,7 @@ import {
   getDeviceAppManagement,
   updateBlockedApps,
   updateAlwaysAllowedApps,
+  updateSingleAppPolicy,
   upsertAppLimitRule,
   deleteAppLimitRule,
   getAppDetailUsage,
@@ -24,6 +25,7 @@ router.get("/:deviceId", getDeviceAppManagement);
 router.get("/:deviceId/usage/:packageName", getAppDetailUsage);
 router.put("/:deviceId/blocked-apps", updateBlockedApps);
 router.put("/:deviceId/allowed-apps", updateAlwaysAllowedApps);
+router.patch("/:deviceId/app/:packageName/policy", updateSingleAppPolicy);
 router.post("/:deviceId/limits", upsertAppLimitRule);
 router.delete("/:deviceId/limits/:ruleId", deleteAppLimitRule);
 

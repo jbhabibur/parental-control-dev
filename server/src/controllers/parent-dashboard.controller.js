@@ -44,6 +44,8 @@ export const getParentDashboard = async (req, res) => {
             allowAppInstall: true,
             allowUninstall: true,
             installUnlockUntil: true,
+            lastLatitude: true,
+            lastLongitude: true,
             lastSyncedAt: true,
             createdAt: true,
             apps: {
@@ -113,10 +115,16 @@ export const getParentDashboard = async (req, res) => {
           });
 
         const {
+          systemProtectedPackages = [],
           blockedPackages = [],
           allowedPackages = [],
           alwaysAllowedPackages = [],
-        } = computeEffectiveAppLists(installedApps) || {};
+          limitedPackages = [],
+          enrichedApps = installedApps,
+        } = computeEffectiveAppLists(
+          installedApps,
+          device.appLimitRules || [],
+        ) || {};
 
         const todayUsageByPackage = {};
         if (Array.isArray(device.usageSessions)) {
@@ -139,10 +147,12 @@ export const getParentDashboard = async (req, res) => {
           isLocked: Boolean(device.isLocked),
           allowAppInstall: Boolean(device.allowAppInstall),
           allowUninstall: Boolean(device.allowUninstall),
-          apps: installedApps,
+          apps: enrichedApps,
+          systemProtectedPackages,
           blockedPackages,
           allowedPackages,
           alwaysAllowedPackages,
+          limitedPackages,
           appLimitRules: device.appLimitRules || [],
           updatedAt: new Date().toISOString(),
         });
@@ -158,10 +168,11 @@ export const getParentDashboard = async (req, res) => {
           ...deviceMeta,
           appSummary: {
             total: allApps.length,
-            installed: installedApps.length,
+            installed: enrichedApps.length,
             uninstalled: uninstalledApps.length,
             blocked: blockedPackages.length,
             alwaysAllowed: alwaysAllowedPackages.length,
+            limited: limitedPackages.length,
           },
           alertSummary: {
             unreadCount: pendingRequestsCount + deviceOnCount,
@@ -175,11 +186,13 @@ export const getParentDashboard = async (req, res) => {
                 )}`
               : `Device ${device.deviceName} is linked`,
           },
-          installedApps,
+          installedApps: enrichedApps,
           uninstalledApps,
+          systemProtectedPackages,
           blockedPackages,
           allowedPackages,
           alwaysAllowedPackages,
+          limitedPackages,
           appLimitRules: device.appLimitRules || [],
           todayUsageByPackage,
         };

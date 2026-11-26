@@ -11,6 +11,7 @@ import {
   Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { AppLimitRulePayload } from './AppLimitsScreen';
@@ -183,77 +184,28 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     [],
   );
 
-  useEffect(() => {
-    const fetchLatestAppManagement = async () => {
-      if (!initialDevice?.id) return;
-      try {
-        const res = await apiClient.get(`/app-management/${initialDevice.id}`);
-        const data = res.data?.data;
-        if (!data) return;
+  const fetchLatestAppManagement = useCallback(async () => {
+    if (!initialDevice?.id) return;
+    try {
+      const res = await apiClient.get(`/app-management/${initialDevice.id}`);
+      const data = res.data?.data;
+      if (!data) return;
 
-        const appsSource: ChildAppItem[] = Array.isArray(data.apps)
-          ? data.apps
-          : initialDevice?.installedApps || [];
+      const appsSource: ChildAppItem[] = Array.isArray(data.apps)
+        ? data.apps
+        : initialDevice?.installedApps || [];
 
-        setInstalledApps(appsSource);
+      applyAppStateFromServer(appsSource, data.appLimitRules);
+    } catch (err) {
+      console.log('App management initial fetch skipped:', err);
+    }
+  }, [initialDevice?.id, initialDevice?.installedApps, applyAppStateFromServer]);
 
-        const protectedSet = new Set(
-          appsSource
-            .filter(app => isProtectedSystemOrDialerApp(app))
-            .map(app => app.packageName),
-        );
-
-        if (Array.isArray(data.blockedPackages)) {
-          setBlockedPackages(
-            data.blockedPackages.filter(
-              (pkg: string) => !protectedSet.has(pkg),
-            ),
-          );
-        } else {
-          setBlockedPackages(
-            appsSource
-              .filter(a => !isProtectedSystemOrDialerApp(a) && a.isBlocked)
-              .map(a => a.packageName),
-          );
-        }
-
-        if (Array.isArray(data.alwaysAllowedPackages)) {
-          setAllowedPackages(
-            data.alwaysAllowedPackages.filter(
-              (pkg: string) => !protectedSet.has(pkg),
-            ),
-          );
-        } else {
-          setAllowedPackages(
-            appsSource
-              .filter(
-                a => !isProtectedSystemOrDialerApp(a) && a.isAlwaysAllowed,
-              )
-              .map(a => a.packageName),
-          );
-        }
-
-        if (Array.isArray(data.appLimitRules)) {
-          setSavedLimitRules(
-            data.appLimitRules.map((rule: any) => ({
-              ...rule,
-              remark: rule.remark || '',
-              downtimeStart: rule.downtimeStart || '10:00 PM',
-              downtimeEnd: rule.downtimeEnd || '07:00 AM',
-              geofenceName: rule.geofenceName || 'Geofence Zone',
-              apps: appsSource.filter(app =>
-                (rule.targetPackages || []).includes(app.packageName),
-              ),
-            })),
-          );
-        }
-      } catch (err) {
-        console.log('App management initial fetch skipped:', err);
-      }
-    };
-
-    fetchLatestAppManagement();
-  }, [initialDevice?.id, initialDevice?.installedApps]);
+  useFocusEffect(
+    useCallback(() => {
+      fetchLatestAppManagement();
+    }, [fetchLatestAppManagement]),
+  );
 
   useEffect(() => {
     const handleFamilySync = (payload: { devices?: ChildDeviceItem[] }) => {
@@ -364,24 +316,30 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
     );
 
     try {
-      if (type === 'BLOCKED') {
-        await apiClient.put(
-          `/app-management/${initialDevice.id}/blocked-apps`,
-          {
-            blockedPackages: updatedPackages,
-          },
-        );
-      } else {
-        await apiClient.put(
-          `/app-management/${initialDevice.id}/allowed-apps`,
-          {
-            allowedPackages: updatedPackages,
-          },
+      const res =
+        type === 'BLOCKED'
+          ? await apiClient.put(
+              `/app-management/${initialDevice.id}/blocked-apps`,
+              {
+                blockedPackages: updatedPackages,
+              },
+            )
+          : await apiClient.put(
+              `/app-management/${initialDevice.id}/allowed-apps`,
+              {
+                allowedPackages: updatedPackages,
+              },
+            );
+      if (res.data?.data?.apps) {
+        applyAppStateFromServer(
+          res.data.data.apps,
+          res.data.data.appLimitRules,
         );
       }
     } catch (err: any) {
       const serverCode = err?.response?.data?.code;
       if (serverCode === 'REMOVE_FROM_ALWAYS_ALLOWED_FIRST') {
+        await fetchLatestAppManagement();
         Alert.alert(
           'Action Required',
           'Remove the app from Always Allowed first before blocking it.',
@@ -403,6 +361,7 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
           });
         }
       } else {
+        await fetchLatestAppManagement();
         Alert.alert(
           'Sync Error',
           'Could not save app rule to server. Please check your internet connection.',
@@ -484,16 +443,42 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const toggleDraftSelection = (packageName: string) => {
-    // Enforce rule: apps currently in Always Allowed cannot be selected for blocking directly
-    if (
-      activeModalCategory === 'BLOCKED' &&
-      allowedPackages.includes(packageName)
-    ) {
-      Alert.alert(
-        'Always Allowed App',
-        'Remove this app from Always Allowed first before blocking it.',
-      );
-      return;
+    const isInAlwaysAllowed = allowedPackages.includes(packageName);
+    const isInBlocked = blockedPackages.includes(packageName);
+    const isInAppLimits = limitedPackagesSet.has(packageName);
+
+    // Strict Single Effective Policy & Mutual Exclusion Enforcement:
+    // An app cannot be in Always Allowed, Blocked, and App Limit at the same time.
+    if (activeModalCategory === 'BLOCKED') {
+      if (isInAlwaysAllowed) {
+        Alert.alert(
+          '∞ Always Allowed Policy Active',
+          'This app is currently in Always Allowed (Priority 2). Remove it from Always Allowed first before blocking it.',
+        );
+        return;
+      }
+      if (isInAppLimits && !isInBlocked) {
+        Alert.alert(
+          '⏱ App Limit Policy Active',
+          'This app currently has an App Time Limit (Priority 4). Remove it from App Time Limits first before blocking it.',
+        );
+        return;
+      }
+    } else if (activeModalCategory === 'ALLOWED') {
+      if (isInBlocked && !isInAlwaysAllowed) {
+        Alert.alert(
+          '🚫 Blocked Policy Active',
+          'This app is currently in Blocked Apps (Priority 3). Remove/unblock it from Blocked Apps first before adding it to Always Allowed.',
+        );
+        return;
+      }
+      if (isInAppLimits && !isInAlwaysAllowed) {
+        Alert.alert(
+          '⏱ App Limit Policy Active',
+          'This app currently has an App Time Limit (Priority 4). Remove it from App Time Limits first before adding it to Always Allowed.',
+        );
+        return;
+      }
     }
 
     setModalDraftSelection(prev =>
@@ -592,6 +577,24 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
             </Text>
 
             <View style={styles.cleanRowActions}>
+              <View
+                style={
+                  category === 'ALLOWED'
+                    ? styles.stateIconAllowed
+                    : styles.stateIconBlocked
+                }
+              >
+                <Text
+                  style={
+                    category === 'ALLOWED'
+                      ? styles.stateInfinityText
+                      : styles.stateIconText
+                  }
+                >
+                  {category === 'ALLOWED' ? '∞' : '🚫'}
+                </Text>
+              </View>
+
               <TouchableOpacity
                 style={styles.removeIconBtn}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -608,6 +611,128 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
         ))}
       </View>
     );
+  };
+
+  const confirmRemovalAndBlock = async () => {
+    if (
+      !removalTarget ||
+      removalTarget.type !== 'APP' ||
+      !initialDevice?.id
+    ) {
+      return;
+    }
+    const { app } = removalTarget;
+    setRemovalTarget(null);
+
+    try {
+      const res = await apiClient.patch(
+        `/app-management/${initialDevice.id}/app/${encodeURIComponent(
+          app.packageName,
+        )}/policy`,
+        { action: 'REMOVE_ALWAYS_ALLOWED_AND_BLOCK' },
+      );
+      if (res.data?.data?.apps) {
+        applyAppStateFromServer(
+          res.data.data.apps,
+          res.data.data.appLimitRules,
+        );
+      } else {
+        await fetchLatestAppManagement();
+      }
+    } catch {
+      await fetchLatestAppManagement();
+      Alert.alert('Sync Error', 'Could not block app after removing from Always Allowed.');
+    }
+  };
+
+  const handleSingleAppQuickAction = async (
+    item: ChildAppItem,
+    isCurrentlyAllowed: boolean,
+    isCurrentlyBlocked: boolean,
+  ) => {
+    if (!initialDevice?.id) return;
+
+    if (isCurrentlyAllowed) {
+      Alert.alert(
+        'Always Allowed App',
+        `"${item.appName}" is in Always Allowed. Remove it from Always Allowed first if you want to block or limit it.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Remove (Keep Allowed)',
+            onPress: async () => {
+              try {
+                const res = await apiClient.patch(
+                  `/app-management/${
+                    initialDevice.id
+                  }/app/${encodeURIComponent(item.packageName)}/policy`,
+                  { action: 'REMOVE_ALWAYS_ALLOWED' },
+                );
+                if (res.data?.data?.apps) {
+                  applyAppStateFromServer(
+                    res.data.data.apps,
+                    res.data.data.appLimitRules,
+                  );
+                } else {
+                  fetchLatestAppManagement();
+                }
+              } catch {
+                Alert.alert('Error', 'Could not update app policy.');
+              }
+            },
+          },
+          {
+            text: 'Remove & Block App',
+            style: 'destructive',
+            onPress: async () => {
+              try {
+                const res = await apiClient.patch(
+                  `/app-management/${
+                    initialDevice.id
+                  }/app/${encodeURIComponent(item.packageName)}/policy`,
+                  { action: 'REMOVE_ALWAYS_ALLOWED_AND_BLOCK' },
+                );
+                if (res.data?.data?.apps) {
+                  applyAppStateFromServer(
+                    res.data.data.apps,
+                    res.data.data.appLimitRules,
+                  );
+                } else {
+                  fetchLatestAppManagement();
+                }
+              } catch {
+                Alert.alert('Error', 'Could not update app policy.');
+              }
+            },
+          },
+        ],
+      );
+      return;
+    }
+
+    const nextAction = isCurrentlyBlocked ? 'UNBLOCK' : 'BLOCK';
+    try {
+      const res = await apiClient.patch(
+        `/app-management/${initialDevice.id}/app/${encodeURIComponent(
+          item.packageName,
+        )}/policy`,
+        { action: nextAction },
+      );
+      if (res.data?.data?.apps) {
+        applyAppStateFromServer(
+          res.data.data.apps,
+          res.data.data.appLimitRules,
+        );
+      } else {
+        fetchLatestAppManagement();
+      }
+    } catch (err: any) {
+      if (err?.response?.data?.code === 'REMOVE_FROM_ALWAYS_ALLOWED_FIRST') {
+        Alert.alert('Action Required', err.response.data.message);
+      } else {
+        Alert.alert('Sync Error', 'Could not update app policy.');
+      }
+    }
   };
 
   const renderApplicationRow = ({ item }: { item: ChildAppItem }) => {
@@ -667,29 +792,43 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
         </View>
 
         <View style={styles.rightMeta}>
-          {isBlocked && (
-            <View style={styles.stateIconBlocked}>
-              <Text style={styles.stateIconText}>🚫</Text>
-            </View>
-          )}
-
-          {!isBlocked && isLimited && (
-            <View style={styles.stateIconLimited}>
-              <Text style={styles.stateIconText}>⏱</Text>
-            </View>
-          )}
-
-          {!isBlocked && !isLimited && isAllowed && (
-            <View style={styles.stateIconAllowed}>
-              <Text style={styles.stateInfinityText}>∞</Text>
-            </View>
-          )}
-
-          {!isBlocked && !isLimited && !isAllowed && (
-            <Text style={styles.timeText}>
-              {formatTimestamp(item.installedAt)}
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() =>
+              handleSingleAppQuickAction(item, isAllowed, isBlocked)
+            }
+            style={[
+              styles.quickToggleBtn,
+              isAllowed
+                ? styles.quickToggleAllowed
+                : isBlocked
+                ? styles.quickToggleBlocked
+                : isLimited
+                ? styles.quickToggleLimited
+                : styles.quickToggleUnblocked,
+            ]}
+          >
+            <Text
+              style={[
+                styles.quickToggleText,
+                isAllowed
+                  ? styles.quickToggleTextAllowed
+                  : isBlocked
+                  ? styles.quickToggleTextBlocked
+                  : isLimited
+                  ? styles.quickToggleTextLimited
+                  : styles.quickToggleTextUnblocked,
+              ]}
+            >
+              {isAllowed
+                ? '∞ Always'
+                : isBlocked
+                ? '🚫 Blocked'
+                : isLimited
+                ? '⏱ Limited'
+                : '✓ Allowed'}
             </Text>
-          )}
+          </TouchableOpacity>
 
           <Text style={styles.rowChevron}>›</Text>
         </View>
@@ -983,12 +1122,11 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
                 : 'Select Always Allowed Apps'}
             </Text>
 
-            {activeModalCategory === 'BLOCKED' && (
-              <Text style={styles.modalRuleHint}>
-                Apps in Always Allowed are locked here; remove them from Always
-                Allowed first to block.
-              </Text>
-            )}
+            <Text style={styles.modalRuleHint}>
+              {activeModalCategory === 'BLOCKED'
+                ? 'Apps with ∞ Always Allowed or ⏱ App Limit policies are disabled here until removed from their active policy.'
+                : 'Apps with 🚫 Blocked or ⏱ App Limit policies are disabled here until removed from their active policy.'}
+            </Text>
 
             <View style={styles.modalListBox}>
               <View style={styles.modalCategoryHeader}>
@@ -1005,29 +1143,47 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
                   const isInAlwaysAllowed = allowedPackages.includes(
                     item.packageName,
                   );
-                  const isBlockedForSelection =
-                    activeModalCategory === 'BLOCKED' && isInAlwaysAllowed;
+                  const isInBlocked =
+                    !isInAlwaysAllowed &&
+                    blockedPackages.includes(item.packageName);
+                  const isInAppLimits =
+                    !isInAlwaysAllowed &&
+                    !isInBlocked &&
+                    limitedPackagesSet.has(item.packageName);
+
+                  // Mutual Exclusion: Disable row if app belongs to a different active policy category
+                  const isDisabledByOtherPolicy =
+                    activeModalCategory === 'BLOCKED'
+                      ? isInAlwaysAllowed || isInAppLimits
+                      : isInBlocked || isInAppLimits;
+
                   const isChecked =
-                    !isBlockedForSelection &&
+                    !isDisabledByOtherPolicy &&
                     modalDraftSelection.includes(item.packageName);
 
                   return (
                     <TouchableOpacity
                       style={[
                         styles.modalAppRow,
-                        isBlockedForSelection && styles.modalAppRowDisabled,
+                        isDisabledByOtherPolicy && styles.modalAppRowDisabled,
                       ]}
-                      activeOpacity={0.7}
+                      activeOpacity={isDisabledByOtherPolicy ? 0.9 : 0.7}
                       onPress={() => toggleDraftSelection(item.packageName)}
                     >
                       <View
                         style={[
                           styles.radioCircle,
                           isChecked && styles.radioCircleSelected,
-                          isBlockedForSelection && styles.radioCircleDisabled,
+                          isDisabledByOtherPolicy && styles.radioCircleDisabled,
                         ]}
                       >
-                        {isChecked && <View style={styles.radioInnerDot} />}
+                        {isChecked ? (
+                          <View style={styles.radioInnerDot} />
+                        ) : isDisabledByOtherPolicy ? (
+                          <Text style={{ fontSize: 10, color: '#9CA3AF' }}>
+                            🔒
+                          </Text>
+                        ) : null}
                       </View>
 
                       <View style={styles.appIconBox}>
@@ -1042,19 +1198,95 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
                         <Text
                           style={[
                             styles.modalAppName,
-                            isBlockedForSelection &&
+                            isDisabledByOtherPolicy &&
                               styles.modalAppNameDisabled,
                           ]}
                           numberOfLines={1}
                         >
                           {item.appName}
                         </Text>
-                        {isBlockedForSelection && (
+                        {isInAlwaysAllowed && (
                           <Text style={styles.modalLockedBadgeText}>
-                            In Always Allowed
+                            Priority 2 • Always Allowed
+                          </Text>
+                        )}
+                        {isInBlocked && (
+                          <Text
+                            style={[
+                              styles.modalLockedBadgeText,
+                              { color: '#DC2626' },
+                            ]}
+                          >
+                            Priority 3 • Blocked App
+                          </Text>
+                        )}
+                        {isInAppLimits && (
+                          <Text
+                            style={[
+                              styles.modalLockedBadgeText,
+                              { color: '#D97706' },
+                            ]}
+                          >
+                            Priority 4 • Active Time Limit
                           </Text>
                         )}
                       </View>
+
+                      {/* Policy Icon Badge on the right of every app that has an active policy */}
+                      {isInAlwaysAllowed && (
+                        <View
+                          style={[
+                            styles.quickToggleBtn,
+                            styles.quickToggleAllowed,
+                            { marginLeft: 8 },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.quickToggleText,
+                              styles.quickToggleTextAllowed,
+                            ]}
+                          >
+                            ∞ Always
+                          </Text>
+                        </View>
+                      )}
+                      {isInBlocked && (
+                        <View
+                          style={[
+                            styles.quickToggleBtn,
+                            styles.quickToggleBlocked,
+                            { marginLeft: 8 },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.quickToggleText,
+                              styles.quickToggleTextBlocked,
+                            ]}
+                          >
+                            🚫 Blocked
+                          </Text>
+                        </View>
+                      )}
+                      {isInAppLimits && (
+                        <View
+                          style={[
+                            styles.quickToggleBtn,
+                            styles.quickToggleLimited,
+                            { marginLeft: 8 },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.quickToggleText,
+                              styles.quickToggleTextLimited,
+                            ]}
+                          >
+                            ⏱ Limit
+                          </Text>
+                        </View>
+                      )}
                     </TouchableOpacity>
                   );
                 }}
@@ -1135,9 +1367,33 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
                 style={styles.confirmRemoveBtn}
                 onPress={confirmRemoval}
               >
-                <Text style={styles.confirmRemoveText}>Remove</Text>
+                <Text style={styles.confirmRemoveText}>
+                  {removalTarget?.type === 'APP' &&
+                  removalTarget?.category === 'ALLOWED'
+                    ? 'Remove (Allow)'
+                    : 'Remove'}
+                </Text>
               </TouchableOpacity>
             </View>
+
+            {removalTarget?.type === 'APP' &&
+              removalTarget?.category === 'ALLOWED' && (
+                <TouchableOpacity
+                  style={[
+                    styles.confirmRemoveBtn,
+                    {
+                      marginTop: 10,
+                      width: '100%',
+                      backgroundColor: '#B91C1C',
+                    },
+                  ]}
+                  onPress={confirmRemovalAndBlock}
+                >
+                  <Text style={styles.confirmRemoveText}>
+                    Remove & Block App Now
+                  </Text>
+                </TouchableOpacity>
+              )}
           </View>
         </View>
       </Modal>
@@ -1476,6 +1732,39 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  quickToggleBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+  },
+  quickToggleAllowed: {
+    backgroundColor: '#D1FAE5',
+  },
+  quickToggleBlocked: {
+    backgroundColor: '#FEE2E2',
+  },
+  quickToggleLimited: {
+    backgroundColor: '#FEF3C7',
+  },
+  quickToggleUnblocked: {
+    backgroundColor: '#EFF6FF',
+  },
+  quickToggleText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  quickToggleTextAllowed: {
+    color: '#059669',
+  },
+  quickToggleTextBlocked: {
+    color: '#DC2626',
+  },
+  quickToggleTextLimited: {
+    color: '#D97706',
+  },
+  quickToggleTextUnblocked: {
+    color: '#2563EB',
   },
   stateIconBlocked: {
     width: 24,

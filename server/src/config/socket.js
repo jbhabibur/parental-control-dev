@@ -58,10 +58,13 @@ const formatDevicePayload = (device) => {
   } = device;
 
   const {
+    systemProtectedPackages = [],
     blockedPackages = [],
     allowedPackages = [],
     alwaysAllowedPackages = [],
-  } = computeEffectiveAppLists(installedApps) || {};
+    limitedPackages = [],
+    enrichedApps = installedApps,
+  } = computeEffectiveAppLists(installedApps, device.appLimitRules || []) || {};
 
   const pendingRequestsCount = Array.isArray(device.permissionRequests)
     ? device.permissionRequests.length
@@ -72,10 +75,11 @@ const formatDevicePayload = (device) => {
     ...deviceMeta,
     appSummary: {
       total: apps.length,
-      installed: installedApps.length,
+      installed: enrichedApps.length,
       uninstalled: uninstalledApps.length,
       blocked: blockedPackages.length,
       alwaysAllowed: alwaysAllowedPackages.length,
+      limited: limitedPackages.length,
     },
     alertSummary: {
       unreadCount: pendingRequestsCount + deviceOnCount,
@@ -83,11 +87,13 @@ const formatDevicePayload = (device) => {
       deviceOnCount,
       missingPermissionsCount: 0,
     },
-    installedApps,
+    installedApps: enrichedApps,
     uninstalledApps,
+    systemProtectedPackages,
     blockedPackages,
     allowedPackages,
     alwaysAllowedPackages,
+    limitedPackages,
     todayUsageByPackage,
   };
 };
@@ -138,8 +144,14 @@ export const broadcastUpdatedDevicePolicies = async (
     (app) => !app.isInstalled && !app.isSystemApp,
   );
 
-  const { blockedPackages, allowedPackages, alwaysAllowedPackages } =
-    computeEffectiveAppLists(installed);
+  const {
+    systemProtectedPackages,
+    blockedPackages,
+    allowedPackages,
+    alwaysAllowedPackages,
+    limitedPackages,
+    enrichedApps,
+  } = computeEffectiveAppLists(installed, activeRules);
 
   const cacheablePolicy = {
     deviceId,
@@ -147,10 +159,12 @@ export const broadcastUpdatedDevicePolicies = async (
     isLocked: Boolean(deviceState?.isLocked),
     allowAppInstall: Boolean(deviceState?.allowAppInstall),
     allowUninstall: Boolean(deviceState?.allowUninstall),
-    apps: installed,
+    apps: enrichedApps,
+    systemProtectedPackages,
     blockedPackages,
     allowedPackages,
     alwaysAllowedPackages,
+    limitedPackages,
     appLimitRules: activeRules,
     updatedAt: new Date().toISOString(),
   };
@@ -176,16 +190,19 @@ export const broadcastUpdatedDevicePolicies = async (
     hardwareId,
     appSummary: {
       total: allApps.length,
-      installed: installed.length,
+      installed: enrichedApps.length,
       uninstalled: uninstalled.length,
       blocked: blockedPackages.length,
       alwaysAllowed: alwaysAllowedPackages.length,
+      limited: limitedPackages.length,
     },
-    installedApps: installed,
+    installedApps: enrichedApps,
     uninstalledApps: uninstalled,
+    systemProtectedPackages,
     blockedPackages,
     allowedPackages,
     alwaysAllowedPackages,
+    limitedPackages,
     appLimitRules: activeRules,
   };
 
@@ -665,9 +682,13 @@ const initializeSocket = (httpServer) => {
             },
           });
 
-          const { blockedPackages, alwaysAllowedPackages } =
-            computeEffectiveAppLists(currentApps);
+          const {
+            systemProtectedPackages,
+            blockedPackages,
+            alwaysAllowedPackages,
+          } = computeEffectiveAppLists(currentApps);
           const restrictedSet = new Set([
+            ...systemProtectedPackages,
             ...blockedPackages,
             ...alwaysAllowedPackages,
           ]);
@@ -681,7 +702,7 @@ const initializeSocket = (httpServer) => {
               deviceId: ownedDevice.id,
               code: "INVALID_LIMIT_TARGET_APPS",
               message:
-                "App Time Limits can only be set on apps that are not in Always Allowed or Blocked Apps.",
+                "App Time Limits (Priority 4) can only be set on apps not in System Protected, Always Allowed, or Blocked Apps.",
             });
             return;
           }
@@ -695,6 +716,22 @@ const initializeSocket = (httpServer) => {
                 )
               : {};
 
+          const parsedLat =
+            rule.geofenceLatitude !== undefined &&
+            rule.geofenceLatitude !== null &&
+            rule.geofenceLatitude !== "" &&
+            Number.isFinite(Number(rule.geofenceLatitude))
+              ? Number(rule.geofenceLatitude)
+              : null;
+
+          const parsedLng =
+            rule.geofenceLongitude !== undefined &&
+            rule.geofenceLongitude !== null &&
+            rule.geofenceLongitude !== "" &&
+            Number.isFinite(Number(rule.geofenceLongitude))
+              ? Number(rule.geofenceLongitude)
+              : null;
+
           const ruleData = {
             childDeviceId: ownedDevice.id,
             remark: rule.remark || null,
@@ -707,6 +744,8 @@ const initializeSocket = (httpServer) => {
             downtimeEnd: rule.downtimeEnd || null,
             geofenceEnabled: Boolean(rule.geofenceEnabled),
             geofenceName: rule.geofenceName || null,
+            geofenceLatitude: Boolean(rule.geofenceEnabled) ? parsedLat : null,
+            geofenceLongitude: Boolean(rule.geofenceEnabled) ? parsedLng : null,
             geofenceRadiusMeters: Number(rule.geofenceRadiusMeters) || 200,
             targetPackages,
             isActive: true,
@@ -897,9 +936,38 @@ const initializeSocket = (httpServer) => {
           const activePackageNames = sanitizedApps.map(
             (app) => app.packageName,
           );
+          const nonSystemPackageNames = sanitizedApps
+            .filter((app) => !app.isSystemApp)
+            .map((app) => app.packageName);
 
           await prisma.$transaction(
             async (tx) => {
+              // Remove stale headless system daemon rows that are no longer part of launchable apps
+              await tx.childApp.deleteMany({
+                where: {
+                  childDeviceId: device.id,
+                  isSystemApp: true,
+                  packageName: {
+                    notIn: activePackageNames,
+                  },
+                },
+              });
+
+              if (nonSystemPackageNames.length > 0) {
+                await tx.childApp.updateMany({
+                  where: {
+                    childDeviceId: device.id,
+                    packageName: { in: nonSystemPackageNames },
+                    isSystemApp: true,
+                  },
+                  data: {
+                    isSystemApp: false,
+                    isEmergencyApp: false,
+                    isBlocked: true,
+                  },
+                });
+              }
+
               await tx.childApp.updateMany({
                 where: {
                   childDeviceId: device.id,

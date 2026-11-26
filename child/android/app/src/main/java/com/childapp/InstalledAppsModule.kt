@@ -1,5 +1,6 @@
 package com.childapp
 
+import android.Manifest
 import android.app.AppOpsManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
@@ -58,7 +59,7 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
-    private fun isAccessibilityEnabled(): Boolean {
+    private fun isAccessibilitySettingEnabled(): Boolean {
         val expectedFull = ComponentName(
             reactContext,
             AppBlockerAccessibilityService::class.java
@@ -82,6 +83,48 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    /**
+     * Self-heals AccessibilityService binding if MIUI/HyperOS unbound it (Crashed services)
+     * and WRITE_SECURE_SETTINGS was granted via ADB.
+     */
+    private fun trySelfHealAccessibilityBinding(): Boolean {
+        if (AppBlockerAccessibilityService.instance != null) return true
+        val hasWriteSecure = reactContext.checkCallingOrSelfPermission(
+            Manifest.permission.WRITE_SECURE_SETTINGS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasWriteSecure) return false
+
+        return try {
+            val cr = reactContext.contentResolver
+            val target = ComponentName(
+                reactContext,
+                AppBlockerAccessibilityService::class.java
+            ).flattenToString()
+
+            // Force Android AccessibilityManager to clear the "Crashed services" entry and re-bind
+            Settings.Secure.putString(
+                cr,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                "com.android.settings/com.android.settings.accessibility.accessibilitymenu.AccessibilityMenuService"
+            )
+            Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
+            Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, target)
+            Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isAccessibilityLiveAndBound(): Boolean {
+        if (AppBlockerAccessibilityService.instance != null) return true
+        if (trySelfHealAccessibilityBinding()) {
+            // Give the main thread a brief moment if self-heal just triggered
+            return isAccessibilitySettingEnabled()
+        }
+        return false
+    }
+
     private fun hasUsageStatsPermission(): Boolean {
         return try {
             val appOps = reactContext.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
@@ -101,29 +144,24 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
             return false
         }
 
-        val prefs = reactContext.getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
-        val hasServerPolicy = prefs.getBoolean("hasServerPolicy", false)
-        if (!hasServerPolicy) {
+        PolicyStore.ensureInitialized(reactContext)
+        if (!PolicyStore.hasServerPolicy) {
             return true
         }
 
-        val alwaysAllowed = prefs.getStringSet("alwaysAllowedPackages", emptySet()) ?: emptySet()
-        if (alwaysAllowed.contains(packageName)) {
+        if (PolicyStore.alwaysAllowedPackages.contains(packageName)) {
             return false
         }
 
-        val isDeviceLocked = prefs.getBoolean("isDeviceLocked", false)
-        if (isDeviceLocked) {
+        if (PolicyStore.isDeviceLocked) {
             return true
         }
 
-        val blockedPackages = prefs.getStringSet("blockedPackages", emptySet()) ?: emptySet()
-        if (blockedPackages.contains(packageName)) {
+        if (PolicyStore.blockedPackages.contains(packageName)) {
             return true
         }
 
-        val allowedPackages = prefs.getStringSet("allowedPackages", emptySet()) ?: emptySet()
-        if (allowedPackages.contains(packageName)) {
+        if (PolicyStore.allowedPackages.contains(packageName)) {
             return false
         }
 
@@ -134,6 +172,10 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     fun getInstalledApps(includeSystemApps: Boolean = true, promise: Promise) {
         ioExecutor.execute {
             try {
+                MonitorForegroundService.startIfNeeded(reactContext)
+                trySelfHealAccessibilityBinding()
+                PolicyStore.ensureInitialized(reactContext)
+
                 val pm: PackageManager = reactContext.packageManager
                 val packages: List<ApplicationInfo> =
                     pm.getInstalledApplications(0)
@@ -146,18 +188,22 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                     .mapNotNull { it.activityInfo?.packageName }
                     .toSet()
 
-                val prefs = reactContext.getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
-                val alwaysAllowedSet = prefs.getStringSet("alwaysAllowedPackages", emptySet()) ?: emptySet()
+                val alwaysAllowedSet = PolicyStore.alwaysAllowedPackages
 
                 for (appInfo in packages) {
                     val packageName = appInfo.packageName
                     if (packageName == reactContext.packageName) continue
 
-                    val isSystemApp = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                    val isRawSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
                         (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
-                    if (!includeSystemApps && isSystemApp) continue
+                    val isLaunchable = launchablePackages.contains(packageName)
+
+                    // Skip headless internal Android OS overlays/daemons that have no launcher icon
+                    if (isRawSystem && !isLaunchable) continue
 
                     val isCrashSafe = CrashSafeAppFilter.isCrashSafeApp(reactContext, packageName)
+                    if (!includeSystemApps && isCrashSafe) continue
+
                     val isAlwaysAllowed = !isCrashSafe && alwaysAllowedSet.contains(packageName)
                     val isBlocked = isPackageBlockedByCachedRules(packageName)
 
@@ -173,7 +219,9 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                     val appMap: WritableMap = Arguments.createMap()
                     appMap.putString("appName", appName)
                     appMap.putString("packageName", packageName)
-                    appMap.putBoolean("isSystemApp", isSystemApp)
+                    // Only crash-safe essential OS packages are marked isSystemApp=true so all other
+                    // pre-installed apps (Chrome, YouTube, Gallery, Play Store, etc.) are manageable by Parent
+                    appMap.putBoolean("isSystemApp", isCrashSafe)
                     appMap.putBoolean("isCrashSafe", isCrashSafe)
                     appMap.putBoolean("isAlwaysAllowed", isAlwaysAllowed)
                     appMap.putBoolean("isBlocked", isBlocked)
@@ -181,7 +229,7 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                     val cachedIcon = iconBase64Cache[packageName]
                     if (cachedIcon != null) {
                         appMap.putString("iconBase64", cachedIcon)
-                    } else if (!isSystemApp || launchablePackages.contains(packageName)) {
+                    } else {
                         try {
                             val encoded = drawableToBase64(pm.getApplicationIcon(appInfo))
                             iconBase64Cache[packageName] = encoded
@@ -189,8 +237,6 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                         } catch (_: Exception) {
                             appMap.putNull("iconBase64")
                         }
-                    } else {
-                        appMap.putNull("iconBase64")
                     }
 
                     appsArray.pushMap(appMap)
@@ -267,19 +313,18 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 "[]"
             }
 
-            val prefs = reactContext.getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
-            prefs.edit()
-                .putBoolean("hasServerPolicy", true)
-                .putStringSet("alwaysAllowedPackages", alwaysAllowedSet)
-                .putStringSet("blockedPackages", blockedSet)
-                .putStringSet("allowedPackages", allowedSet)
-                .putBoolean("isDeviceLocked", isLocked)
-                .putBoolean("allowAppInstall", allowAppInstall)
-                .putBoolean("allowUninstall", allowUninstall)
-                .putString("appLimitRulesJson", rulesJson)
-                .putLong("updatedAtMs", System.currentTimeMillis())
-                .apply()
+            PolicyStore.updatePolicy(
+                context = reactContext,
+                isLocked = isLocked,
+                allowInstall = allowAppInstall,
+                allowUninst = allowUninstall,
+                alwaysAllowed = alwaysAllowedSet,
+                blocked = blockedSet,
+                allowed = allowedSet,
+                rulesJson = rulesJson
+            )
 
+            trySelfHealAccessibilityBinding()
             AppBlockerAccessibilityService.instance?.reevaluateActiveForegroundApp()
 
             promise.resolve(true)
@@ -291,36 +336,35 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun getCachedPolicy(promise: Promise) {
         try {
-            val prefs = reactContext.getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
-            val hasServerPolicy = prefs.getBoolean("hasServerPolicy", false)
-            if (!hasServerPolicy) {
+            PolicyStore.ensureInitialized(reactContext)
+            if (!PolicyStore.hasServerPolicy) {
                 promise.resolve(null)
                 return
             }
 
             val alwaysArr = Arguments.createArray()
-            (prefs.getStringSet("alwaysAllowedPackages", emptySet()) ?: emptySet()).forEach {
+            PolicyStore.alwaysAllowedPackages.forEach {
                 alwaysArr.pushString(it)
             }
 
             val blockedArr = Arguments.createArray()
-            (prefs.getStringSet("blockedPackages", emptySet()) ?: emptySet()).forEach {
+            PolicyStore.blockedPackages.forEach {
                 blockedArr.pushString(it)
             }
 
             val allowedArr = Arguments.createArray()
-            (prefs.getStringSet("allowedPackages", emptySet()) ?: emptySet()).forEach {
+            PolicyStore.allowedPackages.forEach {
                 allowedArr.pushString(it)
             }
 
             val map = Arguments.createMap().apply {
-                putBoolean("isLocked", prefs.getBoolean("isDeviceLocked", false))
-                putBoolean("allowAppInstall", prefs.getBoolean("allowAppInstall", false))
-                putBoolean("allowUninstall", prefs.getBoolean("allowUninstall", false))
+                putBoolean("isLocked", PolicyStore.isDeviceLocked)
+                putBoolean("allowAppInstall", PolicyStore.allowAppInstall)
+                putBoolean("allowUninstall", PolicyStore.allowUninstall)
                 putArray("alwaysAllowedPackages", alwaysArr)
                 putArray("blockedPackages", blockedArr)
                 putArray("allowedPackages", allowedArr)
-                putString("appLimitRulesJson", prefs.getString("appLimitRulesJson", "[]"))
+                putString("appLimitRulesJson", PolicyStore.appLimitRulesJson)
             }
             promise.resolve(map)
         } catch (e: Exception) {
@@ -384,10 +428,7 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 for ((pkg, mins) in usageMinutesByPkg) {
                     usageJson.put(pkg, mins)
                 }
-                reactContext.getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("todayUsageByPackageJson", usageJson.toString())
-                    .apply()
+                PolicyStore.updateTodayUsageJson(reactContext, usageJson.toString())
 
                 promise.resolve(sessionsArray)
             } catch (_: Exception) {
@@ -399,9 +440,14 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun checkPermissions(promise: Promise) {
         try {
+            MonitorForegroundService.startIfNeeded(reactContext)
+            val settingOn = isAccessibilitySettingEnabled()
+            val liveBound = isAccessibilityLiveAndBound()
+
             val map = Arguments.createMap().apply {
                 putBoolean("canDrawOverlays", Settings.canDrawOverlays(reactContext))
-                putBoolean("canAccessibility", isAccessibilityEnabled())
+                putBoolean("canAccessibility", liveBound)
+                putBoolean("isAccessibilityCrashed", settingOn && !liveBound)
                 putBoolean("canUsageStats", hasUsageStatsPermission())
             }
             promise.resolve(map)
@@ -427,6 +473,9 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun openAccessibilitySettings() {
         try {
+            if (trySelfHealAccessibilityBinding() && AppBlockerAccessibilityService.instance != null) {
+                return
+            }
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             reactContext.startActivity(intent)

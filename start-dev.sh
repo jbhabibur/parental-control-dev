@@ -79,6 +79,11 @@ if echo "$CONNECTED_DEVICES" | grep -q "$CHILD_DEVICE"; then
   echo "7. Building & installing Child App on $CHILD_DEVICE..."
   cd "$CHILD_DIR"
   npx react-native run-android --device="$CHILD_DEVICE" --port=$CHILD_PORT
+  echo "   Granting self-heal Accessibility permission & binding AppBlockerAccessibilityService on $CHILD_DEVICE..."
+  adb -s "$CHILD_DEVICE" shell pm grant com.childapp android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true
+  adb -s "$CHILD_DEVICE" shell settings put secure enabled_accessibility_services com.android.settings/com.android.settings.accessibility.accessibilitymenu.AccessibilityMenuService 2>/dev/null || true
+  adb -s "$CHILD_DEVICE" shell settings put secure enabled_accessibility_services com.childapp/com.childapp.AppBlockerAccessibilityService 2>/dev/null || true
+  adb -s "$CHILD_DEVICE" shell settings put secure accessibility_enabled 1 2>/dev/null || true
 else
   echo "7. ⚠️ Cannot install Child App: device $CHILD_DEVICE is not connected!"
   echo "   Please plug in the Child phone, allow USB debugging, and verify with 'adb devices'."

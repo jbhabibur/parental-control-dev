@@ -20,6 +20,8 @@ class MainApplication : Application(), ReactApplication {
 
     override fun onCreate() {
         super.onCreate()
+        PolicyStore.ensureInitialized(this)
+        MonitorForegroundService.startIfNeeded(this)
         loadReactNative(this)
     }
 }

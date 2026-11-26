@@ -48,15 +48,48 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
     private val prefsListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            PolicyStore.reloadFromDisk(this)
             reevaluateActiveForegroundApp()
         }
+
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            try {
+                if (System.currentTimeMillis() >= suppressUntilMs) {
+                    val rootPkg = try {
+                        rootInActiveWindow?.packageName?.toString()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (
+                        !rootPkg.isNullOrBlank() &&
+                        rootPkg != packageName &&
+                        !CrashSafeAppFilter.isTransientSystemOverlayOrIme(
+                            this@AppBlockerAccessibilityService,
+                            rootPkg
+                        )
+                    ) {
+                        activeForegroundPackage = rootPkg
+                    }
+                    reevaluateActiveForegroundApp()
+                }
+            } catch (_: Exception) {
+            } finally {
+                mainHandler.postDelayed(this, 1500L)
+            }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        PolicyStore.reloadFromDisk(this)
+        MonitorForegroundService.startIfNeeded(this)
         rulesPrefs = getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
         rulesPrefs.registerOnSharedPreferenceChangeListener(prefsListener)
+        mainHandler.removeCallbacks(watchdogRunnable)
+        mainHandler.postDelayed(watchdogRunnable, 1000L)
     }
 
     /**
@@ -67,7 +100,24 @@ class AppBlockerAccessibilityService : AccessibilityService() {
      */
     fun reevaluateActiveForegroundApp() {
         mainHandler.post {
-            val pkg = activeForegroundPackage ?: currentBlockedPackage ?: return@post
+            if (System.currentTimeMillis() < suppressUntilMs) return@post
+
+            val rootPkg = try {
+                rootInActiveWindow?.packageName?.toString()
+            } catch (_: Exception) {
+                null
+            }
+            val candidateRoot = if (
+                !rootPkg.isNullOrBlank() &&
+                rootPkg != packageName &&
+                !CrashSafeAppFilter.isTransientSystemOverlayOrIme(this, rootPkg)
+            ) {
+                rootPkg
+            } else {
+                null
+            }
+
+            val pkg = activeForegroundPackage ?: currentBlockedPackage ?: candidateRoot ?: return@post
             if (pkg == packageName || CrashSafeAppFilter.isCrashSafeApp(this, pkg)) {
                 removeOverlayImmediate()
                 return@post
@@ -89,7 +139,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
     /**
      * Returns null if the package is allowed to run, or a human-readable block reason if it should be locked.
-     * Enforces all 4 conditions:
+     * Enforces all 4 conditions via PolicyStore (0ms in-memory + disk synced):
      * 1. Crash-safe core system apps & AlwaysAllowed apps always run.
      * 2. AlwaysAllowed apps are never blocked (even if device is locked or downtime is active).
      * 3. App limits apply only to apps neither in AlwaysAllowed nor in Blocked.
@@ -100,41 +150,36 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             return null
         }
 
-        val prefs = if (::rulesPrefs.isInitialized) {
-            rulesPrefs
-        } else {
-            getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
-        }
+        PolicyStore.ensureInitialized(this)
 
-        val hasServerPolicy = prefs.getBoolean("hasServerPolicy", false)
-        if (!hasServerPolicy) {
+        if (!PolicyStore.hasServerPolicy) {
             return "Blocked by default policy"
         }
 
+        val alwaysAllowed = PolicyStore.alwaysAllowedPackages
         // Condition 1 & 2: AlwaysAllowed apps always run
-        val alwaysAllowed = prefs.getStringSet("alwaysAllowedPackages", emptySet()) ?: emptySet()
         if (alwaysAllowed.contains(pkg)) {
             return null
         }
 
         // Global device lock from Parent
-        if (prefs.getBoolean("isDeviceLocked", false)) {
+        if (PolicyStore.isDeviceLocked) {
             return "Device is currently locked by Parent"
         }
 
         // Explicitly blocked apps
-        val blockedPackages = prefs.getStringSet("blockedPackages", emptySet()) ?: emptySet()
+        val blockedPackages = PolicyStore.blockedPackages
         if (blockedPackages.contains(pkg)) {
             return "This app is blocked by Parent"
         }
 
         // Condition 3: Check active App Limit / Downtime rules for standard allowed apps
-        val limitViolation = checkAppLimitRules(prefs, pkg, alwaysAllowed, blockedPackages)
+        val limitViolation = checkAppLimitRules(pkg, alwaysAllowed, blockedPackages)
         if (limitViolation != null) {
             return limitViolation
         }
 
-        val allowedPackages = prefs.getStringSet("allowedPackages", emptySet()) ?: emptySet()
+        val allowedPackages = PolicyStore.allowedPackages
         if (allowedPackages.contains(pkg)) {
             return null
         }
@@ -144,7 +189,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     }
 
     private fun checkAppLimitRules(
-        prefs: SharedPreferences,
         pkg: String,
         alwaysAllowed: Set<String>,
         blockedPackages: Set<String>
@@ -152,12 +196,12 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         // Condition 3 guarantee: limits never apply to AlwaysAllowed or Blocked apps
         if (alwaysAllowed.contains(pkg) || blockedPackages.contains(pkg)) return null
 
-        val rulesJson = prefs.getString("appLimitRulesJson", "[]") ?: "[]"
+        val rulesJson = PolicyStore.appLimitRulesJson
         if (rulesJson.isBlank() || rulesJson == "[]") return null
 
         return try {
             val rulesArray = JSONArray(rulesJson)
-            val usageJsonStr = prefs.getString("todayUsageByPackageJson", "{}") ?: "{}"
+            val usageJsonStr = PolicyStore.todayUsageByPackageJson
             val usageMap = JSONObject(usageJsonStr)
 
             val cal = Calendar.getInstance()
@@ -555,6 +599,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(watchdogRunnable)
         if (::rulesPrefs.isInitialized) {
             rulesPrefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         }
