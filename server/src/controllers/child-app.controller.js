@@ -46,6 +46,7 @@ export const syncChildApps = async (req, res) => {
           childDeviceId: childDevice.id,
           packageName: pkg,
           appName: String(app.appName),
+          appIconUrl: app.iconBase64 || app.appIconUrl || null,
           isSystemApp: Boolean(app.isSystemApp),
           isEmergencyApp: isExempt,
           isInstalled: true,
@@ -130,6 +131,38 @@ export const syncChildApps = async (req, res) => {
       },
     );
 
+    // Update appIconUrl in parallel batches outside the transaction for existing apps missing an icon
+    const appsWithIcon = sanitizedApps.filter((a) => a.appIconUrl);
+    if (appsWithIcon.length > 0) {
+      const existingApps = await prisma.childApp.findMany({
+        where: {
+          childDeviceId: childDevice.id,
+          packageName: { in: appsWithIcon.map((a) => a.packageName) },
+        },
+        select: { packageName: true, appIconUrl: true },
+      });
+      const existingIconMap = new Map(
+        existingApps.map((a) => [a.packageName, a.appIconUrl]),
+      );
+      const toUpdate = appsWithIcon.filter(
+        (a) => !existingIconMap.get(a.packageName),
+      );
+      for (let i = 0; i < toUpdate.length; i += 15) {
+        const chunk = toUpdate.slice(i, i + 15);
+        await Promise.all(
+          chunk.map((appItem) =>
+            prisma.childApp.updateMany({
+              where: {
+                childDeviceId: childDevice.id,
+                packageName: appItem.packageName,
+              },
+              data: { appIconUrl: appItem.appIconUrl },
+            }),
+          ),
+        );
+      }
+    }
+
     let policyPayload = null;
     try {
       const io = req.app.get("io") || getIO();
@@ -143,6 +176,10 @@ export const syncChildApps = async (req, res) => {
     } catch (socketErr) {
       console.warn("[SOCKET WARN] syncChildApps broadcast:", socketErr.message);
     }
+
+    console.log(
+      `[REST] Synced ${sanitizedApps.length} apps (${appsWithIcon.length} with icons) for ${childDevice.deviceName}`,
+    );
 
     return res.status(200).json({
       success: true,

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -6,12 +6,23 @@ import {
   StyleSheet,
   useWindowDimensions,
   PixelRatio,
+  Modal,
+  AppState,
 } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { NavigationContainer } from '@react-navigation/native';
+import {
+  NavigationContainer,
+  createNavigationContainerRef,
+} from '@react-navigation/native';
+import * as Keychain from 'react-native-keychain';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import DeviceInfo from 'react-native-device-info';
 import apiClient from '../api/client';
+import {
+  isTokenExpired,
+  setSessionExpiredHandler,
+} from '../services/authSession';
+import { disconnectParentSocket } from '../services/socketService';
 import SignInScreen from '../screens/SignInScreen';
 import SignUpScreen from '../screens/SignUpScreen';
 import VerifyOtpScreen from '../screens/VerifyOtpScreen';
@@ -111,6 +122,19 @@ const checkIsChildDeviceService = async (): Promise<boolean> => {
 // ==========================================
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
+// Global navigation ref so session expiry can redirect from any screen
+export const navigationRef = createNavigationContainerRef<RootStackParamList>();
+
+// Screens reachable without a valid parent session
+const PUBLIC_ROUTES: Array<keyof RootStackParamList> = [
+  'SignIn',
+  'SignUp',
+  'VerifyOtp',
+];
+
+const SESSION_REDIRECT_DELAY_MS = 1500;
+const TOKEN_EXPIRY_CHECK_INTERVAL_MS = 30000;
+
 const AppNavigator: React.FC = () => {
   const { width } = useWindowDimensions();
   const [checkingRole, setCheckingRole] = useState<boolean>(true);
@@ -134,6 +158,83 @@ const AppNavigator: React.FC = () => {
 
     initRoleCheck();
   }, []);
+
+  // ==========================================
+  // SESSION EXPIRY -> loading overlay -> SignIn
+  // ==========================================
+  const [sessionExpiring, setSessionExpiring] = useState<boolean>(false);
+  const sessionExpiringRef = useRef<boolean>(false);
+
+  const isOnProtectedRoute = useCallback((): boolean => {
+    if (!navigationRef.isReady()) return false;
+    const current = navigationRef.getCurrentRoute()?.name as
+      | keyof RootStackParamList
+      | undefined;
+    return Boolean(current) && !PUBLIC_ROUTES.includes(current!);
+  }, []);
+
+  const handleSessionExpired = useCallback((): boolean => {
+    // Several requests may 401 at once; run the flow only once
+    if (sessionExpiringRef.current) return true;
+    if (!isOnProtectedRoute()) return false;
+
+    sessionExpiringRef.current = true;
+    setSessionExpiring(true);
+
+    (async () => {
+      try {
+        disconnectParentSocket();
+        await Keychain.resetGenericPassword();
+      } catch {
+        // Ignore cleanup errors; still redirect to SignIn
+      }
+      await new Promise<void>(resolve =>
+        setTimeout(resolve, SESSION_REDIRECT_DELAY_MS),
+      );
+      if (navigationRef.isReady()) {
+        navigationRef.reset({ index: 0, routes: [{ name: 'SignIn' }] });
+      }
+      setSessionExpiring(false);
+      sessionExpiringRef.current = false;
+    })();
+
+    return true;
+  }, [isOnProtectedRoute]);
+
+  useEffect(() => {
+    setSessionExpiredHandler(handleSessionExpired);
+    return () => setSessionExpiredHandler(null);
+  }, [handleSessionExpired]);
+
+  // Proactive check: catch an expired token even if the screen is idle
+  // (no API call in flight) or the app comes back from background.
+  useEffect(() => {
+    const checkStoredToken = async () => {
+      if (sessionExpiringRef.current || !isOnProtectedRoute()) return;
+      try {
+        const credentials = await Keychain.getGenericPassword();
+        const token = credentials ? credentials.password : '';
+        if (!token || isTokenExpired(token)) {
+          handleSessionExpired();
+        }
+      } catch {
+        // Keychain unavailable; rely on API 401 handling instead
+      }
+    };
+
+    const interval = setInterval(
+      checkStoredToken,
+      TOKEN_EXPIRY_CHECK_INTERVAL_MS,
+    );
+    const appStateSub = AppState.addEventListener('change', state => {
+      if (state === 'active') checkStoredToken();
+    });
+
+    return () => {
+      clearInterval(interval);
+      appStateSub.remove();
+    };
+  }, [handleSessionExpired, isOnProtectedRoute]);
 
   if (checkingRole) {
     return (
@@ -188,7 +289,7 @@ const AppNavigator: React.FC = () => {
 
   return (
     <SafeAreaProvider>
-      <NavigationContainer>
+      <NavigationContainer ref={navigationRef}>
         <Stack.Navigator
           initialRouteName="SignIn"
           screenOptions={{ headerShown: false }}
@@ -226,6 +327,25 @@ const AppNavigator: React.FC = () => {
           />
         </Stack.Navigator>
       </NavigationContainer>
+
+      {/* Global session-expired loading overlay (shown over any screen) */}
+      <Modal
+        visible={sessionExpiring}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => {}}
+      >
+        <View style={styles.sessionOverlay}>
+          <View style={styles.sessionCard}>
+            <ActivityIndicator size="large" color="#3B66F5" />
+            <Text style={styles.sessionTitle}>Session expired</Text>
+            <Text style={styles.sessionMessage}>
+              Redirecting you to sign in...
+            </Text>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaProvider>
   );
 };
@@ -253,6 +373,40 @@ const styles = StyleSheet.create({
   },
   restrictedMessage: {
     color: '#4B5563',
+    textAlign: 'center',
+  },
+  sessionOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    paddingHorizontal: 32,
+  },
+  sessionCard: {
+    width: '100%',
+    maxWidth: 320,
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    paddingVertical: 28,
+    paddingHorizontal: 24,
+    gap: 10,
+    elevation: 6,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.15,
+    shadowRadius: 16,
+  },
+  sessionTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: '#0F172A',
+    marginTop: 6,
+  },
+  sessionMessage: {
+    fontSize: 13.5,
+    fontWeight: '500',
+    color: '#64748B',
     textAlign: 'center',
   },
 });

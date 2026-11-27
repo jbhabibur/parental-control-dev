@@ -291,6 +291,7 @@ export const createPermissionRequest = async (req, res, next) => {
     }
 
     let resolvedAppName = appName || packageName || null;
+    let resolvedAppIconUrl = null;
 
     if (type === "APP_ACCESS" || type === "APP_UNINSTALL") {
       if (!packageName) {
@@ -317,6 +318,7 @@ export const createPermissionRequest = async (req, res, next) => {
           id: true,
           packageName: true,
           appName: true,
+          appIconUrl: true,
           isSystemApp: true,
           isEmergencyApp: true,
           isAlwaysAllowed: true,
@@ -326,6 +328,7 @@ export const createPermissionRequest = async (req, res, next) => {
 
       if (childApp) {
         resolvedAppName = childApp.appName || resolvedAppName;
+        resolvedAppIconUrl = childApp.appIconUrl || null;
         if (
           type === "APP_ACCESS" &&
           (isExemptSystemOrDialerApp(childApp) || childApp.isAlwaysAllowed)
@@ -423,7 +426,10 @@ export const createPermissionRequest = async (req, res, next) => {
     try {
       const io = req.app?.get("io") || getIO();
       const alertPayload = {
-        request: permissionRequest,
+        request: {
+          ...permissionRequest,
+          appIconUrl: resolvedAppIconUrl,
+        },
         device: {
           id: childDevice.id,
           hardwareId: childDevice.hardwareId,
@@ -1127,16 +1133,43 @@ export const getPermissionRequests = async (req, res, next) => {
       },
     });
 
-    const pending = requests.filter((request) => request.status === "PENDING");
-    const history = requests.filter((request) => request.status !== "PENDING");
+    const pkgList = [
+      ...new Set(requests.map((r) => r.packageName).filter(Boolean)),
+    ];
+    let iconMap = new Map();
+    if (pkgList.length > 0) {
+      const appIcons = await prisma.childApp.findMany({
+        where: {
+          childDeviceId: childDevice.id,
+          packageName: { in: pkgList },
+        },
+        select: {
+          packageName: true,
+          appIconUrl: true,
+        },
+      });
+      iconMap = new Map(appIcons.map((a) => [a.packageName, a.appIconUrl]));
+    }
+
+    const enrichedRequests = requests.map((r) => ({
+      ...r,
+      appIconUrl: r.packageName ? iconMap.get(r.packageName) || null : null,
+    }));
+
+    const pending = enrichedRequests.filter(
+      (request) => request.status === "PENDING",
+    );
+    const history = enrichedRequests.filter(
+      (request) => request.status !== "PENDING",
+    );
 
     return res.status(200).json({
       success: true,
-      total: requests.length,
+      total: enrichedRequests.length,
       pendingCount: pending.length,
       pending,
       history,
-      requests,
+      requests: enrichedRequests,
     });
   } catch (error) {
     next(error);

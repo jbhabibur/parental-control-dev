@@ -5,6 +5,7 @@ import React, {
   useMemo,
   useRef,
 } from 'react';
+import { API_BASE_URL } from '../config/server';
 import {
   View,
   Text,
@@ -20,6 +21,9 @@ import {
   TextInput,
   Modal,
   Alert,
+  PermissionsAndroid,
+  Platform,
+  DeviceEventEmitter,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -27,6 +31,7 @@ import apiClient from '../api/client';
 import { socket, connectChildSocket } from '../services/socketService';
 import { getDevicePayload } from '../utils/deviceInfo';
 import { getChildSession, saveChildSession } from '../utils/childSession';
+import { clearChildSession } from '../storage/sessionStorage';
 import {
   RootStackParamList,
   ChildDeviceData,
@@ -93,6 +98,13 @@ interface InstalledAppsNativeModule {
   requestSystemUninstall?(packageName: string): Promise<boolean>;
   verifyPackageInstalled?(packageName: string): Promise<boolean>;
   isDeviceOwner?(): Promise<boolean>;
+  releaseAllProtectionsOnUnbind?(): Promise<boolean>;
+  applyRemoteDeviceControls?(
+    isLocked: boolean,
+    isInternetBlocked: boolean,
+    screenAction?: string | null,
+  ): Promise<boolean>;
+  getRecentGalleryPhotos?(limit: number): Promise<any[]>;
   syncPolicyCache(policy: {
     isLocked: boolean;
     allowAppInstall: boolean;
@@ -363,7 +375,7 @@ export default function ChildHomeScreen({
           temporaryUnlocksJson: JSON.stringify(activeTempUnlocks),
           uninstallUnlocksJson: JSON.stringify(activeUninstallUnlocks),
           uninstallRequestStatusJson: JSON.stringify(nextUninstallStatuses),
-          serverBaseUrl: 'http://localhost:5000/api',
+          serverBaseUrl: API_BASE_URL,
           childDeviceId: policy.deviceId || boundChildRef.current?.id || '',
           hardwareId:
             policy.hardwareId || boundChildRef.current?.hardwareId || '',
@@ -431,6 +443,7 @@ export default function ChildHomeScreen({
       const cleanAppsPayload = listToSync.map(item => ({
         packageName: item.packageName,
         appName: item.appName,
+        iconBase64: item.iconBase64 || null,
         isSystemApp: Boolean(item.isSystemApp || item.isCrashSafe),
       }));
 
@@ -466,6 +479,32 @@ export default function ChildHomeScreen({
             }
           }
         } catch {}
+      }
+      if (InstalledAppsModule?.getRecentGalleryPhotos) {
+        try {
+          if (Platform.OS === 'android') {
+            const perm =
+              Number(Platform.Version) >= 33
+                ? PermissionsAndroid.PERMISSIONS.READ_MEDIA_IMAGES
+                : PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE;
+            const granted = await PermissionsAndroid.check(perm);
+            if (!granted) {
+              await PermissionsAndroid.request(perm);
+            }
+          }
+          const photos = await InstalledAppsModule.getRecentGalleryPhotos(30);
+          if (Array.isArray(photos) && photos.length > 0) {
+            await apiClient
+              .post('/device/gallery-sync', {
+                hardwareId: deviceData.hardwareId,
+                childDeviceId: deviceData.id,
+                photos,
+              })
+              .catch(() => null);
+          }
+        } catch {
+          // Gallery permission or sync skipped
+        }
       }
     },
     [applyAndCacheServerPolicy],
@@ -538,11 +577,23 @@ export default function ChildHomeScreen({
 
           connectChildSocket(hardwareId);
           await syncAppsToBackend(childObj, scannedApps);
+        } else if (verifyRes.data && verifyRes.data.isPaired === false && mounted) {
+          try {
+            await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
+          } catch {}
+          try {
+            await clearChildSession();
+          } catch {}
+          try {
+            socket.disconnect();
+          } catch {}
+          navigation.reset({
+            index: 0,
+            routes: [{ name: 'JoinFamily' }],
+          });
         } else if (activeChild?.hardwareId === hardwareId && mounted) {
           connectChildSocket(hardwareId);
           await syncAppsToBackend(activeChild, scannedApps);
-        } else if (!verifyRes.data?.isPaired && mounted) {
-          navigation.replace('JoinFamily');
         }
       } catch {
         // Offline mode: use initialChild or localSession + native SharedPreferences cache
@@ -588,6 +639,21 @@ export default function ChildHomeScreen({
         }
         const latestApps = await fetchApps();
         if (boundChildRef.current) {
+          try {
+            const vRes = await apiClient.post('/device/verify-child', {
+              hardwareId: boundChildRef.current.hardwareId,
+            });
+            if (vRes.data && vRes.data.isPaired === false && mounted) {
+              await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
+              await clearChildSession();
+              socket.disconnect();
+              navigation.reset({
+                index: 0,
+                routes: [{ name: 'JoinFamily' }],
+              });
+              return;
+            }
+          } catch {}
           await syncAppsToBackend(boundChildRef.current, latestApps);
         }
       }
@@ -664,8 +730,45 @@ export default function ChildHomeScreen({
       await fetchApps();
     };
 
+    const handleDeviceUnbound = async () => {
+      try {
+        await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
+      } catch {}
+      try {
+        await clearChildSession();
+      } catch {}
+      try {
+        socket.disconnect();
+      } catch {}
+      navigation.reset({
+        index: 0,
+        routes: [{ name: 'JoinFamily' }],
+      });
+    };
+
+    const nativeUnbindSub = DeviceEventEmitter.addListener(
+      'childDeviceUnbound',
+      handleDeviceUnbound,
+    );
+
+    const handleRemoteControl = async (payload: {
+      isLocked?: boolean;
+      isInternetBlocked?: boolean;
+      screenAction?: string | null;
+    }) => {
+      try {
+        await InstalledAppsModule?.applyRemoteDeviceControls?.(
+          Boolean(payload?.isLocked),
+          Boolean(payload?.isInternetBlocked),
+          payload?.screenAction || null,
+        );
+      } catch {}
+    };
+
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
+    socket.on('child:unbound', handleDeviceUnbound);
+    socket.on('child:remote_control', handleRemoteControl);
     socket.on('child:rules_updated', handleRulesUpdated);
     socket.on('child:permission_response', handleRulesUpdated);
     socket.on('APP_MANAGEMENT_POLICY_UPDATED', handleRulesUpdated);
@@ -675,8 +778,11 @@ export default function ChildHomeScreen({
     socket.on('APP_UNINSTALL_COMPLETED', handleUninstallCompleted);
 
     return () => {
+      nativeUnbindSub.remove();
       socket.off('connect', handleConnect);
       socket.off('disconnect', handleDisconnect);
+      socket.off('child:unbound', handleDeviceUnbound);
+      socket.off('child:remote_control', handleRemoteControl);
       socket.off('child:rules_updated', handleRulesUpdated);
       socket.off('child:permission_response', handleRulesUpdated);
       socket.off('APP_MANAGEMENT_POLICY_UPDATED', handleRulesUpdated);
@@ -685,7 +791,7 @@ export default function ChildHomeScreen({
       socket.off('APP_UNINSTALL_APPROVAL_EXPIRED', handleUninstallExpired);
       socket.off('APP_UNINSTALL_COMPLETED', handleUninstallCompleted);
     };
-  }, [boundChild, applyAndCacheServerPolicy, syncAppsToBackend, fetchApps]);
+  }, [boundChild, applyAndCacheServerPolicy, syncAppsToBackend, fetchApps, navigation]);
 
   // Report native Device Owner status to backend whenever permissions or boundChild updates
   useEffect(() => {

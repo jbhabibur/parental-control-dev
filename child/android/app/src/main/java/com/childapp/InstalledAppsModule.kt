@@ -6,9 +6,11 @@ import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -46,6 +48,40 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     private val appLabelCache = ConcurrentHashMap<String, String>()
 
     override fun getName(): String = "InstalledAppsModule"
+
+    private val unbindReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == "com.childapp.ACTION_DEVICE_UNBOUND") {
+                try {
+                    reactContext
+                        .getJSModule(com.facebook.react.modules.core.DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                        .emit("childDeviceUnbound", null)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    override fun initialize() {
+        super.initialize()
+        try {
+            val filter = IntentFilter("com.childapp.ACTION_DEVICE_UNBOUND")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                reactContext.registerReceiver(unbindReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                reactContext.registerReceiver(unbindReceiver, filter)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun invalidate() {
+        try {
+            reactContext.unregisterReceiver(unbindReceiver)
+        } catch (_: Exception) {
+        }
+        super.invalidate()
+    }
 
     private fun drawableToBase64(drawable: Drawable): String {
         val targetSize = 64
@@ -784,6 +820,65 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
         } catch (_: Exception) {
             val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             reactContext.startActivity(fallback)
+        }
+    }
+
+    @ReactMethod
+    fun releaseAllProtectionsOnUnbind(promise: Promise) {
+        ioExecutor.execute {
+            try {
+                PolicyStore.releaseAllProtectionsOnUnbind(reactContext)
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("UNBIND_RESET_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun applyRemoteDeviceControls(
+        isLocked: Boolean,
+        isInternetBlocked: Boolean,
+        screenAction: String?,
+        promise: Promise
+    ) {
+        ioExecutor.execute {
+            try {
+                PolicyStore.applyRemoteDeviceControls(
+                    reactContext,
+                    isLocked,
+                    isInternetBlocked,
+                    screenAction
+                )
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("REMOTE_CONTROL_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun getRecentGalleryPhotos(limit: Int = 30, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val arr = UsageSessionCollector.collectRecentGalleryThumbnails(reactContext, limit)
+                val writable = Arguments.createArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val map = Arguments.createMap().apply {
+                        putString("id", obj.optString("id"))
+                        putString("filename", obj.optString("filename"))
+                        putDouble("takenAt", obj.optDouble("takenAt"))
+                        putInt("width", obj.optInt("width"))
+                        putInt("height", obj.optInt("height"))
+                        putString("thumbnailBase64", obj.optString("thumbnailBase64"))
+                    }
+                    writable.pushMap(map)
+                }
+                promise.resolve(writable)
+            } catch (e: Exception) {
+                promise.reject("GALLERY_ERROR", e.message, e)
+            }
         }
     }
 }

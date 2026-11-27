@@ -2,6 +2,8 @@ import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
+  Image,
+  FlatList,
   TouchableOpacity,
   ScrollView,
   RefreshControl,
@@ -31,6 +33,7 @@ export interface AppItem {
   id: string;
   packageName: string;
   appName: string;
+  appIconUrl?: string | null;
   isSystemApp: boolean;
   isEmergencyApp?: boolean;
   isInstalled: boolean;
@@ -59,6 +62,7 @@ export interface PermissionRequestItem {
   type: 'APP_ACCESS' | 'APP_INSTALL' | 'APP_UNINSTALL';
   packageName: string | null;
   appName: string | null;
+  appIconUrl?: string | null;
   reason: string | null;
   status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'COMPLETED';
   approvalType?: 'TEMPORARY' | 'PERMANENT' | null;
@@ -68,6 +72,22 @@ export interface PermissionRequestItem {
   createdAt: string;
 }
 
+export interface ScreenEventItem {
+  id: string;
+  state: 'ON' | 'OFF';
+  timestamp: string;
+  deviceName?: string;
+}
+
+export interface GalleryPhotoItem {
+  id: string;
+  filename: string;
+  takenAt: number;
+  width?: number;
+  height?: number;
+  thumbnailBase64: string;
+}
+
 export interface ChildDevice {
   id: string;
   hardwareId: string;
@@ -75,6 +95,7 @@ export interface ChildDevice {
   deviceModel: string | null;
   isActive: boolean;
   isLocked?: boolean;
+  isInternetBlocked?: boolean;
   allowAppInstall?: boolean;
   allowUninstall?: boolean;
   installMode?: AppManagementMode;
@@ -104,6 +125,16 @@ export interface ChildDevice {
   appLimitRules?: any[];
   todayUsageByPackage?: Record<string, number>;
   alertSummary?: DeviceAlertSummary;
+  screenState?: {
+    isScreenOn: boolean | null;
+    lastChangedAt: string | null;
+    events: ScreenEventItem[];
+  };
+  gallerySummary?: {
+    total: number;
+    updatedAt: string | null;
+    preview: GalleryPhotoItem[];
+  };
 }
 
 export type ThemeKey = 'ocean' | 'emerald' | 'sunset' | 'midnight';
@@ -263,6 +294,101 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const [selectedChildId, setSelectedChildId] = useState<string | null>(
     parent?.devices?.[0]?.id ?? null,
   );
+  const [liveScreenBanner, setLiveScreenBanner] = useState<{
+    deviceName: string;
+    state: 'ON' | 'OFF';
+    timestamp: string;
+  } | null>(null);
+  const [screenModalVisible, setScreenModalVisible] = useState(false);
+  const [screenEventsList, setScreenEventsList] = useState<ScreenEventItem[]>(
+    [],
+  );
+  const [loadingScreenEvents, setLoadingScreenEvents] = useState(false);
+
+  const [galleryModalVisible, setGalleryModalVisible] = useState(false);
+  const [galleryPhotos, setGalleryPhotos] = useState<GalleryPhotoItem[]>([]);
+  const [loadingGallery, setLoadingGallery] = useState(false);
+  const [selectedGalleryPhoto, setSelectedGalleryPhoto] =
+    useState<GalleryPhotoItem | null>(null);
+  const [updatingRemoteControl, setUpdatingRemoteControl] = useState(false);
+
+  const handleToggleRemoteControl = async (
+    child: ChildDevice,
+    updates: {
+      isLocked?: boolean;
+      isInternetBlocked?: boolean;
+      screenAction?: 'ON' | 'OFF';
+    },
+  ) => {
+    if (updatingRemoteControl) return;
+    setUpdatingRemoteControl(true);
+    try {
+      const res = await apiClient.post(
+        `/device/${child.id}/remote-controls`,
+        updates,
+      );
+      if (res.data?.success && res.data?.data) {
+        const { isLocked: nextLocked, isInternetBlocked: nextNetBlocked } =
+          res.data.data;
+        setDevices(prev =>
+          prev.map(d =>
+            d.id === child.id
+              ? {
+                  ...d,
+                  isLocked: nextLocked,
+                  isInternetBlocked: nextNetBlocked,
+                }
+              : d,
+          ),
+        );
+      }
+    } catch (err: any) {
+      Alert.alert(
+        'Control Failed',
+        err?.response?.data?.message || 'Could not update remote control.',
+      );
+    } finally {
+      setUpdatingRemoteControl(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!liveScreenBanner) return;
+    const t = setTimeout(() => setLiveScreenBanner(null), 5000);
+    return () => clearTimeout(t);
+  }, [liveScreenBanner]);
+
+  const openScreenActivityModal = async (child: ChildDevice) => {
+    setScreenEventsList(child.screenState?.events || []);
+    setScreenModalVisible(true);
+    setLoadingScreenEvents(true);
+    try {
+      const res = await apiClient.get(`/device/${child.id}/screen-events`);
+      if (Array.isArray(res.data?.data?.events)) {
+        setScreenEventsList(res.data.data.events);
+      }
+    } catch {
+      // keep cached events
+    } finally {
+      setLoadingScreenEvents(false);
+    }
+  };
+
+  const openGalleryModal = async (child: ChildDevice) => {
+    setGalleryPhotos(child.gallerySummary?.preview || []);
+    setGalleryModalVisible(true);
+    setLoadingGallery(true);
+    try {
+      const res = await apiClient.get(`/device/${child.id}/gallery`);
+      if (Array.isArray(res.data?.data?.photos)) {
+        setGalleryPhotos(res.data.data.photos);
+      }
+    } catch {
+      // keep preview
+    } finally {
+      setLoadingGallery(false);
+    }
+  };
   const [childDropdownOpen, setChildDropdownOpen] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<BottomTabKey>('device');
   const [themeKey, setThemeKey] = useState<ThemeKey>('ocean');
@@ -569,6 +695,60 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     socket.on('parent:device_alert', handleDeviceAlert);
     socket.on('parent:device_unbound', handleDeviceUnbound);
 
+    const handleScreenEvent = (payload: {
+      deviceId?: string;
+      deviceName?: string;
+      isScreenOn?: boolean;
+      lastChangedAt?: string;
+      event?: ScreenEventItem;
+    }) => {
+      if (!payload?.deviceId || !payload?.event) return;
+      setDevices(prev =>
+        prev.map(device => {
+          if (device.id !== payload.deviceId) return device;
+          const prevEvents = device.screenState?.events || [];
+          return {
+            ...device,
+            screenState: {
+              isScreenOn: Boolean(payload.isScreenOn),
+              lastChangedAt: payload.lastChangedAt || payload.event!.timestamp,
+              events: [payload.event!, ...prevEvents].slice(0, 60),
+            },
+          };
+        }),
+      );
+      setLiveScreenBanner({
+        deviceName: payload.deviceName || 'Child Device',
+        state: payload.event.state,
+        timestamp: payload.event.timestamp,
+      });
+    };
+
+    const handleGalleryUpdated = (payload: {
+      deviceId?: string;
+      total?: number;
+      updatedAt?: string;
+      preview?: GalleryPhotoItem[];
+    }) => {
+      if (!payload?.deviceId) return;
+      setDevices(prev =>
+        prev.map(device => {
+          if (device.id !== payload.deviceId) return device;
+          return {
+            ...device,
+            gallerySummary: {
+              total: payload.total || 0,
+              updatedAt: payload.updatedAt || null,
+              preview: payload.preview || [],
+            },
+          };
+        }),
+      );
+    };
+
+    socket.on('parent:screen_event', handleScreenEvent);
+    socket.on('parent:gallery_updated', handleGalleryUpdated);
+
     return () => {
       socket.off('family:sync', handleFamilySync);
       socket.off('parent:apps_updated', handleAppsUpdated);
@@ -584,6 +764,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       socket.off('device:alert', handleDeviceAlert);
       socket.off('parent:device_alert', handleDeviceAlert);
       socket.off('parent:device_unbound', handleDeviceUnbound);
+      socket.off('parent:screen_event', handleScreenEvent);
+      socket.off('parent:gallery_updated', handleGalleryUpdated);
     };
   }, [loadDashboard]);
 
@@ -2056,6 +2238,365 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     </Text>
                   </TouchableOpacity>
                 </View>
+
+                {/* SECTION: Remote Device Controls (Screen ON/OFF & Internet ON/OFF) */}
+                <View
+                  style={[
+                    {
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      borderWidth: 1,
+                      borderRadius: rScale(18, screenWidth),
+                      padding: rScale(14, screenWidth),
+                      marginBottom: rScale(12, screenWidth),
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      fontSize: rFont(15, screenWidth),
+                      fontWeight: '700',
+                      color: theme.textPrimary,
+                      marginBottom: 10,
+                    }}
+                  >
+                    🎛️ Remote Device Controls
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <TouchableOpacity
+                      disabled={updatingRemoteControl}
+                      onPress={() =>
+                        handleToggleRemoteControl(selectedChild, {
+                          isLocked: !selectedChild.isLocked,
+                          screenAction: selectedChild.isLocked ? 'ON' : 'OFF',
+                        })
+                      }
+                      style={{
+                        flex: 1,
+                        paddingVertical: 12,
+                        paddingHorizontal: 10,
+                        borderRadius: 12,
+                        backgroundColor: selectedChild.isLocked
+                          ? '#FEE2E2'
+                          : '#ECFDF5',
+                        borderWidth: 1,
+                        borderColor: selectedChild.isLocked
+                          ? '#FCA5A5'
+                          : '#A7F3D0',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ fontSize: 18, marginBottom: 4 }}>
+                        {selectedChild.isLocked ? '🔒' : '☀️'}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: rFont(12.5, screenWidth),
+                          fontWeight: '800',
+                          color: selectedChild.isLocked ? '#B91C1C' : '#047857',
+                        }}
+                      >
+                        {selectedChild.isLocked
+                          ? 'Screen Locked (Tap ON)'
+                          : 'Screen ON (Tap OFF)'}
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      disabled={updatingRemoteControl}
+                      onPress={() =>
+                        handleToggleRemoteControl(selectedChild, {
+                          isInternetBlocked: !selectedChild.isInternetBlocked,
+                        })
+                      }
+                      style={{
+                        flex: 1,
+                        paddingVertical: 12,
+                        paddingHorizontal: 10,
+                        borderRadius: 12,
+                        backgroundColor: selectedChild.isInternetBlocked
+                          ? '#FEE2E2'
+                          : '#EFF6FF',
+                        borderWidth: 1,
+                        borderColor: selectedChild.isInternetBlocked
+                          ? '#FCA5A5'
+                          : '#BFDBFE',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ fontSize: 18, marginBottom: 4 }}>
+                        {selectedChild.isInternetBlocked ? '🚫' : '🌐'}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: rFont(12.5, screenWidth),
+                          fontWeight: '800',
+                          color: selectedChild.isInternetBlocked
+                            ? '#B91C1C'
+                            : '#1D4ED8',
+                        }}
+                      >
+                        {selectedChild.isInternetBlocked
+                          ? 'Internet OFF (Tap ON)'
+                          : 'Internet ON (Tap OFF)'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {/* SECTION: Screen ON/OFF Live Activity */}
+                <View
+                  style={[
+                    {
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      borderWidth: 1,
+                      borderRadius: rScale(18, screenWidth),
+                      padding: rScale(14, screenWidth),
+                      marginBottom: rScale(12, screenWidth),
+                    },
+                  ]}
+                >
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 10,
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      <Text style={{ fontSize: rFont(18, screenWidth) }}>
+                        {selectedChild.screenState?.isScreenOn === false
+                          ? '🌙'
+                          : '📱'}
+                      </Text>
+                      <View>
+                        <Text
+                          style={{
+                            fontSize: rFont(15, screenWidth),
+                            fontWeight: '700',
+                            color: theme.textPrimary,
+                          }}
+                        >
+                          Screen Activity
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: rFont(11.5, screenWidth),
+                            color:
+                              selectedChild.screenState?.isScreenOn === false
+                                ? '#6B7280'
+                                : '#059669',
+                            fontWeight: '600',
+                          }}
+                        >
+                          {selectedChild.screenState?.isScreenOn === null ||
+                          selectedChild.screenState?.isScreenOn === undefined
+                            ? 'Waiting for screen event...'
+                            : selectedChild.screenState?.isScreenOn
+                            ? '🟢 Screen is currently ON'
+                            : '⚫ Screen is currently OFF'}
+                        </Text>
+                      </View>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => openScreenActivityModal(selectedChild)}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 8,
+                        backgroundColor: theme.primarySoft,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: theme.primary,
+                          fontSize: rFont(12, screenWidth),
+                          fontWeight: '700',
+                        }}
+                      >
+                        View All ›
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {(selectedChild.screenState?.events || []).length === 0 ? (
+                    <Text
+                      style={{
+                        fontSize: rFont(12, screenWidth),
+                        color: theme.textSecondary,
+                      }}
+                    >
+                      No screen ON/OFF notifications recorded yet.
+                    </Text>
+                  ) : (
+                    (selectedChild.screenState?.events || [])
+                      .slice(0, 4)
+                      .map(ev => (
+                        <View
+                          key={ev.id}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            paddingVertical: 6,
+                            borderTopWidth: 1,
+                            borderTopColor: theme.border,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: rFont(12.5, screenWidth),
+                              fontWeight: '600',
+                              color: ev.state === 'ON' ? '#059669' : '#4B5563',
+                            }}
+                          >
+                            {ev.state === 'ON'
+                              ? '☀️ Screen Turned ON'
+                              : '🌙 Screen Turned OFF'}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: rFont(11.5, screenWidth),
+                              color: theme.textSecondary,
+                            }}
+                          >
+                            {new Date(ev.timestamp).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })}
+                          </Text>
+                        </View>
+                      ))
+                  )}
+                </View>
+
+                {/* SECTION: Child Gallery Access */}
+                <View
+                  style={[
+                    {
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      borderWidth: 1,
+                      borderRadius: rScale(18, screenWidth),
+                      padding: rScale(14, screenWidth),
+                      marginBottom: rScale(16, screenWidth),
+                    },
+                  ]}
+                >
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 10,
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      <Text style={{ fontSize: rFont(18, screenWidth) }}>
+                        🖼️
+                      </Text>
+                      <View>
+                        <Text
+                          style={{
+                            fontSize: rFont(15, screenWidth),
+                            fontWeight: '700',
+                            color: theme.textPrimary,
+                          }}
+                        >
+                          Child Gallery
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: rFont(11.5, screenWidth),
+                            color: theme.textSecondary,
+                          }}
+                        >
+                          {selectedChild.gallerySummary?.total
+                            ? `${selectedChild.gallerySummary.total} recent photos synced`
+                            : 'No photos synced yet'}
+                        </Text>
+                      </View>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => openGalleryModal(selectedChild)}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 8,
+                        backgroundColor: theme.primarySoft,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: theme.primary,
+                          fontSize: rFont(12, screenWidth),
+                          fontWeight: '700',
+                        }}
+                      >
+                        Open Gallery ›
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {(selectedChild.gallerySummary?.preview || []).length > 0 ? (
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={{ gap: 8 }}
+                    >
+                      {(selectedChild.gallerySummary?.preview || []).map(
+                        photo => (
+                          <TouchableOpacity
+                            key={photo.id}
+                            activeOpacity={0.8}
+                            onPress={() => {
+                              setSelectedGalleryPhoto(photo);
+                              openGalleryModal(selectedChild);
+                            }}
+                          >
+                            <Image
+                              source={{
+                                uri: `data:image/jpeg;base64,${photo.thumbnailBase64}`,
+                              }}
+                              style={{
+                                width: 68,
+                                height: 68,
+                                borderRadius: 10,
+                                backgroundColor: '#E5E7EB',
+                              }}
+                              resizeMode="cover"
+                            />
+                          </TouchableOpacity>
+                        ),
+                      )}
+                    </ScrollView>
+                  ) : (
+                    <Text
+                      style={{
+                        fontSize: rFont(12, screenWidth),
+                        color: theme.textSecondary,
+                      }}
+                    >
+                      Photos will appear automatically once child device syncs
+                      gallery.
+                    </Text>
+                  )}
+                </View>
               </>
             )}
           </>
@@ -2313,6 +2854,265 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
+      </Modal>
+
+      {/* Live Screen ON/OFF Notification Banner */}
+      {liveScreenBanner && (
+        <View
+          style={{
+            position: 'absolute',
+            top: topInsetPad + 10,
+            left: 16,
+            right: 16,
+            backgroundColor:
+              liveScreenBanner.state === 'ON' ? '#065F46' : '#1F2937',
+            borderRadius: 14,
+            paddingHorizontal: 14,
+            paddingVertical: 11,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            shadowColor: '#000',
+            shadowOpacity: 0.2,
+            shadowRadius: 8,
+            elevation: 8,
+            zIndex: 99,
+          }}
+        >
+          <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
+            {liveScreenBanner.state === 'ON' ? '☀️' : '🌙'}{' '}
+            {liveScreenBanner.deviceName} screen turned {liveScreenBanner.state}
+          </Text>
+          <TouchableOpacity onPress={() => setLiveScreenBanner(null)}>
+            <Text style={{ color: '#D1D5DB', fontWeight: '700', fontSize: 13 }}>
+              ✕
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* Screen Activity History Modal */}
+      <Modal
+        visible={screenModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setScreenModalVisible(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(0,0,0,0.45)',
+            justifyContent: 'flex-end',
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: theme.cardBg,
+              borderTopLeftRadius: 22,
+              borderTopRightRadius: 22,
+              maxHeight: '78%',
+              padding: 18,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 12,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 17,
+                  fontWeight: '800',
+                  color: theme.textPrimary,
+                }}
+              >
+                📱 Screen ON/OFF History
+              </Text>
+              <TouchableOpacity onPress={() => setScreenModalVisible(false)}>
+                <Text style={{ fontSize: 16, fontWeight: '700', color: theme.primary }}>
+                  Close
+                </Text>
+              </TouchableOpacity>
+            </View>
+            {loadingScreenEvents && (
+              <ActivityIndicator color={theme.primary} style={{ marginVertical: 10 }} />
+            )}
+            <FlatList
+              data={screenEventsList}
+              keyExtractor={item => item.id}
+              ListEmptyComponent={
+                <Text style={{ color: theme.textSecondary, textAlign: 'center', paddingVertical: 20 }}>
+                  No screen events yet.
+                </Text>
+              }
+              renderItem={({ item }) => (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    paddingVertical: 10,
+                    borderBottomWidth: 1,
+                    borderBottomColor: theme.border,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 14,
+                      fontWeight: '600',
+                      color: item.state === 'ON' ? '#059669' : '#4B5563',
+                    }}
+                  >
+                    {item.state === 'ON' ? '☀️ Screen Turned ON' : '🌙 Screen Turned OFF'}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: theme.textSecondary }}>
+                    {new Date(item.timestamp).toLocaleString()}
+                  </Text>
+                </View>
+              )}
+            />
+          </View>
+        </View>
+      </Modal>
+
+      {/* Child Gallery Modal */}
+      <Modal
+        visible={galleryModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          setSelectedGalleryPhoto(null);
+          setGalleryModalVisible(false);
+        }}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(0,0,0,0.55)',
+            justifyContent: 'flex-end',
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: theme.cardBg,
+              borderTopLeftRadius: 22,
+              borderTopRightRadius: 22,
+              maxHeight: '85%',
+              padding: 18,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 12,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 17,
+                  fontWeight: '800',
+                  color: theme.textPrimary,
+                }}
+              >
+                🖼️ Child Gallery ({galleryPhotos.length})
+              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setSelectedGalleryPhoto(null);
+                  setGalleryModalVisible(false);
+                }}
+              >
+                <Text style={{ fontSize: 16, fontWeight: '700', color: theme.primary }}>
+                  Close
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {selectedGalleryPhoto ? (
+              <View style={{ alignItems: 'center', paddingVertical: 8 }}>
+                <Image
+                  source={{
+                    uri: `data:image/jpeg;base64,${selectedGalleryPhoto.thumbnailBase64}`,
+                  }}
+                  style={{
+                    width: '100%',
+                    height: 320,
+                    borderRadius: 14,
+                    backgroundColor: '#111827',
+                  }}
+                  resizeMode="contain"
+                />
+                <Text
+                  style={{
+                    marginTop: 8,
+                    fontSize: 13,
+                    fontWeight: '600',
+                    color: theme.textPrimary,
+                  }}
+                >
+                  {selectedGalleryPhoto.filename}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => setSelectedGalleryPhoto(null)}
+                  style={{
+                    marginTop: 10,
+                    paddingHorizontal: 16,
+                    paddingVertical: 8,
+                    borderRadius: 10,
+                    backgroundColor: theme.primarySoft,
+                  }}
+                >
+                  <Text style={{ color: theme.primary, fontWeight: '700' }}>
+                    ← Back to Grid
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <>
+                {loadingGallery && (
+                  <ActivityIndicator color={theme.primary} style={{ marginVertical: 10 }} />
+                )}
+                <FlatList
+                  data={galleryPhotos}
+                  keyExtractor={item => item.id}
+                  numColumns={3}
+                  columnWrapperStyle={{ gap: 8 }}
+                  contentContainerStyle={{ gap: 8, paddingBottom: 20 }}
+                  ListEmptyComponent={
+                    <Text style={{ color: theme.textSecondary, textAlign: 'center', paddingVertical: 20 }}>
+                      No gallery photos synced yet.
+                    </Text>
+                  }
+                  renderItem={({ item }) => (
+                    <TouchableOpacity
+                      style={{ flex: 1 / 3, aspectRatio: 1 }}
+                      activeOpacity={0.8}
+                      onPress={() => setSelectedGalleryPhoto(item)}
+                    >
+                      <Image
+                        source={{
+                          uri: `data:image/jpeg;base64,${item.thumbnailBase64}`,
+                        }}
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          borderRadius: 10,
+                          backgroundColor: '#E5E7EB',
+                        }}
+                        resizeMode="cover"
+                      />
+                    </TouchableOpacity>
+                  )}
+                />
+              </>
+            )}
+          </View>
+        </View>
       </Modal>
     </SafeAreaView>
   );

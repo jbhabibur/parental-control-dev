@@ -27,6 +27,10 @@ object PolicyStore {
         private set
 
     @Volatile
+    var isInternetBlocked: Boolean = false
+        private set
+
+    @Volatile
     var allowAppInstall: Boolean = false
         private set
 
@@ -130,6 +134,24 @@ object PolicyStore {
     var dotHostname: String = ""
         private set
 
+    fun getDefaultServerBaseUrl(context: Context): String {
+        return try {
+            context.applicationContext.getString(R.string.server_base_url)
+                .ifBlank { "http://localhost:5000/api" }
+        } catch (_: Exception) {
+            "http://localhost:5000/api"
+        }
+    }
+
+    fun getServerBaseUrl(context: Context): String {
+        ensureInitialized(context)
+        val defaultUrl = getDefaultServerBaseUrl(context)
+        if (serverBaseUrl.isBlank() || (serverBaseUrl == "http://localhost:5000/api" && defaultUrl != "http://localhost:5000/api")) {
+            return defaultUrl
+        }
+        return serverBaseUrl
+    }
+
     @Synchronized
     fun ensureInitialized(context: Context) {
         if (initialized) return
@@ -141,6 +163,7 @@ object PolicyStore {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         hasServerPolicy = prefs.getBoolean("hasServerPolicy", false)
         isDeviceLocked = prefs.getBoolean("isDeviceLocked", false)
+        isInternetBlocked = prefs.getBoolean("isInternetBlocked", false)
         allowAppInstall = prefs.getBoolean("allowAppInstall", false)
         allowUninstall = prefs.getBoolean("allowUninstall", false)
         installMode = prefs.getString("installMode", "BLOCK_ALL") ?: "BLOCK_ALL"
@@ -165,8 +188,13 @@ object PolicyStore {
         appLimitRulesJson = prefs.getString("appLimitRulesJson", "[]") ?: "[]"
         todayUsageByPackageJson = prefs.getString("todayUsageByPackageJson", "{}") ?: "{}"
 
-        serverBaseUrl = prefs.getString("serverBaseUrl", "http://localhost:5000/api")
-            ?: "http://localhost:5000/api"
+        val defaultUrl = getDefaultServerBaseUrl(context)
+        val savedUrl = prefs.getString("serverBaseUrl", defaultUrl) ?: defaultUrl
+        serverBaseUrl = if (savedUrl.isBlank() || (savedUrl == "http://localhost:5000/api" && defaultUrl != "http://localhost:5000/api")) {
+            defaultUrl
+        } else {
+            savedUrl
+        }
         childDeviceId = prefs.getString("childDeviceId", "") ?: ""
         hardwareId = prefs.getString("hardwareId", "") ?: ""
         sessionToken = prefs.getString("sessionToken", "") ?: ""
@@ -225,8 +253,56 @@ object PolicyStore {
             try {
                 dpm.setUninstallBlocked(admin, appCtx.packageName, true)
                 dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_APPS_CONTROL)
+                dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_SAFE_BOOT)
+                dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_FACTORY_RESET)
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                     dpm.setUserControlDisabledPackages(admin, listOf(appCtx.packageName))
+                }
+                // Lock critical runtime permissions to GRANTED so child cannot revoke them in Settings
+                val lockedPermissions = mutableListOf(
+                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                    android.Manifest.permission.CAMERA,
+                    android.Manifest.permission.RECORD_AUDIO
+                )
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    lockedPermissions.add(android.Manifest.permission.POST_NOTIFICATIONS)
+                    lockedPermissions.add(android.Manifest.permission.READ_MEDIA_IMAGES)
+                } else {
+                    lockedPermissions.add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+                for (perm in lockedPermissions) {
+                    try {
+                        dpm.setPermissionGrantState(
+                            admin,
+                            appCtx.packageName,
+                            perm,
+                            DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+                // Ensure Accessibility Service stays enabled when Device Owner
+                try {
+                    val expectedService = "${appCtx.packageName}/${AppBlockerAccessibilityService::class.java.name}"
+                    val currentEnabled = android.provider.Settings.Secure.getString(
+                        appCtx.contentResolver,
+                        android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                    ) ?: ""
+                    if (!currentEnabled.contains(expectedService) && !currentEnabled.contains("${appCtx.packageName}/.AppBlockerAccessibilityService")) {
+                        val nextEnabled = if (currentEnabled.isBlank()) expectedService else "$currentEnabled:$expectedService"
+                        dpm.setSecureSetting(
+                            admin,
+                            android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                            nextEnabled
+                        )
+                        dpm.setSecureSetting(
+                            admin,
+                            android.provider.Settings.Secure.ACCESSIBILITY_ENABLED,
+                            "1"
+                        )
+                    }
+                } catch (_: Exception) {
                 }
             } catch (_: Exception) {
             }
@@ -283,6 +359,126 @@ object PolicyStore {
             }
         } catch (_: Exception) {
         }
+    }
+
+    /**
+     * Releases all Device Owner protections, restrictions, and clears local policy state.
+     * MUST only be invoked when Parent explicitly unbinds the child device.
+     */
+    @Synchronized
+    fun releaseAllProtectionsOnUnbind(context: Context) {
+        val appCtx = context.applicationContext
+        try {
+            val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            if (dpm.isDeviceOwnerApp(appCtx.packageName)) {
+                val admin = ChildDeviceAdminReceiver.getComponentName(appCtx)
+                try {
+                    dpm.setUninstallBlocked(admin, appCtx.packageName, false)
+                } catch (_: Exception) {}
+
+                val restrictions = listOf(
+                    android.os.UserManager.DISALLOW_APPS_CONTROL,
+                    android.os.UserManager.DISALLOW_UNINSTALL_APPS,
+                    android.os.UserManager.DISALLOW_INSTALL_APPS,
+                    android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+                    android.os.UserManager.DISALLOW_SAFE_BOOT,
+                    android.os.UserManager.DISALLOW_FACTORY_RESET,
+                    android.os.UserManager.DISALLOW_CONFIG_WIFI,
+                    android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
+                )
+                for (r in restrictions) {
+                    try { dpm.clearUserRestriction(admin, r) } catch (_: Exception) {}
+                }
+
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    try { dpm.setUserControlDisabledPackages(admin, emptyList()) } catch (_: Exception) {}
+                }
+
+                try {
+                    val pm = appCtx.packageManager
+                    for (appInfo in pm.getInstalledApplications(0)) {
+                        try {
+                            dpm.setUninstallBlocked(admin, appInfo.packageName, false)
+                        } catch (_: Exception) {}
+                    }
+                } catch (_: Exception) {}
+
+                // Reset runtime permissions back to user-controllable DEFAULT state
+                val lockedPermissions = mutableListOf(
+                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                    android.Manifest.permission.CAMERA,
+                    android.Manifest.permission.RECORD_AUDIO
+                )
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    lockedPermissions.add(android.Manifest.permission.POST_NOTIFICATIONS)
+                    lockedPermissions.add(android.Manifest.permission.READ_MEDIA_IMAGES)
+                } else {
+                    lockedPermissions.add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+                for (perm in lockedPermissions) {
+                    try {
+                        dpm.setPermissionGrantState(
+                            admin,
+                            appCtx.packageName,
+                            perm,
+                            DevicePolicyManager.PERMISSION_GRANT_STATE_DEFAULT
+                        )
+                    } catch (_: Exception) {}
+                }
+
+                try {
+                    @Suppress("DEPRECATION")
+                    dpm.clearDeviceOwnerApp(appCtx.packageName)
+                } catch (_: Exception) {}
+                try {
+                    dpm.removeActiveAdmin(admin)
+                } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {
+        }
+
+        // Reset local cached policy state
+        hasServerPolicy = false
+        isDeviceLocked = false
+        isInternetBlocked = false
+        allowAppInstall = true
+        allowUninstall = true
+        installMode = "ALLOW_ALL"
+        uninstallMode = "ALLOW_ALL"
+        childDeviceId = ""
+        alwaysAllowedPackages = emptySet()
+        blockedPackages = emptySet()
+        allowedPackages = emptySet()
+        temporaryUnlocks = emptyMap()
+        uninstallUnlocks = emptyMap()
+        uninstallRequestStatusByPkg = emptyMap()
+        pendingRequestPackages = emptySet()
+        rejectedRequestPackages = emptySet()
+        appLimitRulesJson = "[]"
+
+        try {
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().clear().commit()
+        } catch (_: Exception) {
+        }
+
+        // Stop foreground monitoring, VPN kill-switch & accessibility blocker and notify RN UI
+        try {
+            InternetBlockVpnService.stopBlocking(appCtx)
+        } catch (_: Exception) {}
+        try {
+            appCtx.stopService(Intent(appCtx, MonitorForegroundService::class.java))
+        } catch (_: Exception) {}
+        try {
+            AppBlockerAccessibilityService.instance?.disableSelfOnUnbind()
+        } catch (_: Exception) {}
+        try {
+            val unbindIntent = Intent("com.childapp.ACTION_DEVICE_UNBOUND").apply {
+                setPackage(appCtx.packageName)
+            }
+            appCtx.sendBroadcast(unbindIntent)
+        } catch (_: Exception) {}
     }
 
     fun enforceUninstallProtectionForSinglePackage(context: Context, packageName: String) {
@@ -494,7 +690,74 @@ object PolicyStore {
         enforceUninstallProtection(context)
     }
 
+    /**
+     * Applies Parent's instant Screen ON/OFF (lock) and Internet ON/OFF controls.
+     */
     @Synchronized
+    fun applyRemoteDeviceControls(
+        context: Context,
+        locked: Boolean,
+        internetBlocked: Boolean,
+        screenAction: String?
+    ) {
+        val appCtx = context.applicationContext
+        val wasLocked = isDeviceLocked
+        isDeviceLocked = locked
+        isInternetBlocked = internetBlocked
+
+        try {
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean("isDeviceLocked", locked)
+                .putBoolean("isInternetBlocked", internetBlocked)
+                .commit()
+        } catch (_: Exception) {}
+
+        // 1. Screen OFF / Lock or Screen ON / Wake
+        try {
+            val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            val isOwner = dpm.isDeviceOwnerApp(appCtx.packageName)
+            if (locked || screenAction == "OFF") {
+                if (isOwner) {
+                    dpm.lockNow()
+                }
+            } else if ((!locked && wasLocked) || screenAction == "ON") {
+                val pm = appCtx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                @Suppress("DEPRECATION")
+                val wl = pm.newWakeLock(
+                    android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                        android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "ParentalControl:ScreenWakeLock"
+                )
+                wl.acquire(3000L)
+            }
+        } catch (_: Exception) {}
+
+        // 2. Internet ON/OFF via Local VPN Sinkhole + Network Settings restriction
+        try {
+            val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            if (dpm.isDeviceOwnerApp(appCtx.packageName)) {
+                val admin = ChildDeviceAdminReceiver.getComponentName(appCtx)
+                if (internetBlocked) {
+                    dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_WIFI)
+                    dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
+                } else {
+                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_WIFI)
+                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
+                }
+            }
+            if (internetBlocked) {
+                InternetBlockVpnService.startBlocking(appCtx)
+            } else {
+                InternetBlockVpnService.stopBlocking(appCtx)
+            }
+        } catch (_: Exception) {}
+
+        try {
+            AppBlockerAccessibilityService.instance?.reevaluateActiveForegroundApp()
+        } catch (_: Exception) {}
+    }
+
     fun applyServerPolicyJson(context: Context, data: JSONObject) {
         val alwaysSet = jsonArrayToSet(data.optJSONArray("alwaysAllowedPackages"))
         val blockedSet = jsonArrayToSet(data.optJSONArray("blockedPackages"))
@@ -518,6 +781,17 @@ object PolicyStore {
         val hwId = data.optString("hardwareId", "")
         if (devId.isNotBlank() || hwId.isNotBlank()) {
             saveDeviceCredentials(context, serverBaseUrl, devId, hwId, sessionToken)
+        }
+
+        val remoteLocked = data.optBoolean("isLocked", false)
+        val remoteInternetBlocked = data.optBoolean("isInternetBlocked", false)
+        if (remoteLocked != isDeviceLocked || remoteInternetBlocked != isInternetBlocked) {
+            applyRemoteDeviceControls(
+                context,
+                remoteLocked,
+                remoteInternetBlocked,
+                null
+            )
         }
 
         updatePolicy(

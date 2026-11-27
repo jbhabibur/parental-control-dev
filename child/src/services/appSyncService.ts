@@ -8,6 +8,7 @@ export interface InstalledAppItem {
   packageName: string;
   appName: string;
   isSystemApp: boolean;
+  iconBase64?: string | null;
 }
 
 export const syncInstalledApps = async (hardwareId: string): Promise<void> => {

@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import {
   View,
+  Image,
   Text,
   TouchableOpacity,
   TextInput,
@@ -1046,17 +1047,30 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                       width: appIconSize,
                       height: appIconSize,
                       borderRadius: rScale(9, screenWidth),
+                      overflow: 'hidden',
                     },
                   ]}
                 >
-                  <Text
-                    style={[
-                      styles.appIconLetter,
-                      { fontSize: rFont(15, screenWidth) },
-                    ]}
-                  >
-                    {app.appName ? app.appName.charAt(0).toUpperCase() : '?'}
-                  </Text>
+                  {app.appIconUrl ? (
+                    <Image
+                      source={{
+                        uri: app.appIconUrl.startsWith('http')
+                          ? app.appIconUrl
+                          : `data:image/png;base64,${app.appIconUrl}`,
+                      }}
+                      style={{ width: '100%', height: '100%' }}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.appIconLetter,
+                        { fontSize: rFont(15, screenWidth) },
+                      ]}
+                    >
+                      {app.appName ? app.appName.charAt(0).toUpperCase() : '?'}
+                    </Text>
+                  )}
                 </View>
 
                 {/* App Name */}
@@ -1193,17 +1207,30 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                             width: appIconSize,
                             height: appIconSize,
                             borderRadius: rScale(9, screenWidth),
+                            overflow: 'hidden',
                           },
                         ]}
                       >
-                        <Text
-                          style={[
-                            styles.appIconLetter,
-                            { fontSize: rFont(15, screenWidth) },
-                          ]}
-                        >
-                          {item.appName.charAt(0).toUpperCase()}
-                        </Text>
+                        {item.appIconUrl ? (
+                          <Image
+                            source={{
+                              uri: item.appIconUrl.startsWith('http')
+                                ? item.appIconUrl
+                                : `data:image/png;base64,${item.appIconUrl}`,
+                            }}
+                            style={{ width: '100%', height: '100%' }}
+                            resizeMode="cover"
+                          />
+                        ) : (
+                          <Text
+                            style={[
+                              styles.appIconLetter,
+                              { fontSize: rFont(15, screenWidth) },
+                            ]}
+                          >
+                            {item.appName.charAt(0).toUpperCase()}
+                          </Text>
+                        )}
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text

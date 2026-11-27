@@ -2,6 +2,7 @@ import React, { useMemo, useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
+  Image,
   FlatList,
   TouchableOpacity,
   StyleSheet,
@@ -43,6 +44,7 @@ export interface BackendPermissionRequest {
   type: AppPermissionRequestType;
   packageName: string | null;
   appName: string | null;
+  appIconUrl?: string | null;
   reason: string | null;
   status: PermissionRequestStatus;
   approvalType?: 'TEMPORARY' | 'PERMANENT' | null;
@@ -63,6 +65,7 @@ export interface UnifiedAlertItem {
   requestType?: AppPermissionRequestType;
   packageName?: string | null;
   appName?: string | null;
+  appIconUrl?: string | null;
   requestStatus?: PermissionRequestStatus;
   approvalType?: 'TEMPORARY' | 'PERMANENT' | null;
   approvedDurationMinutes?: number | null;
@@ -317,23 +320,66 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
       });
     };
 
+    const handleScreenEvent = (payload: {
+      deviceId?: string;
+      deviceName?: string;
+      event?: { id: string; state: 'ON' | 'OFF'; timestamp: string };
+    }) => {
+      if (!payload?.event) return;
+      if (childDeviceId && payload.deviceId !== childDeviceId) return;
+      const ev = payload.event;
+      setDeviceEvents(prev => [
+        {
+          id: `screen-${ev.id}`,
+          category: 'device',
+          title:
+            ev.state === 'ON' ? '☀️ Screen Turned ON' : '🌙 Screen Turned OFF',
+          description: `${
+            payload.deviceName || resolvedDeviceName
+          } screen turned ${ev.state}`,
+          deviceName: payload.deviceName || resolvedDeviceName,
+          timestamp: formatRelativeTime(ev.timestamp),
+          isRead: false,
+        },
+        ...prev,
+      ]);
+    };
+
     socket.on('parent:permission_request', handleIncomingPermissionRequest);
     socket.on(
       'parent:permission_request_updated',
       handleUpdatedPermissionRequest,
     );
+    socket.on('parent:screen_event', handleScreenEvent);
     return () => {
       socket.off('parent:permission_request', handleIncomingPermissionRequest);
       socket.off(
         'parent:permission_request_updated',
         handleUpdatedPermissionRequest,
       );
+      socket.off('parent:screen_event', handleScreenEvent);
     };
-  }, [childDeviceId]);
+  }, [childDeviceId, resolvedDeviceName]);
 
   // ------------------------------------------------
   // CONVERT REQUESTS INTO ALERT ITEMS
   // ------------------------------------------------
+
+  const iconByPackage = useMemo(() => {
+    const map: Record<string, string> = {};
+    const allApps = [
+      ...(Array.isArray(deviceObj?.installedApps) ? deviceObj.installedApps : []),
+      ...(Array.isArray(deviceObj?.uninstalledApps)
+        ? deviceObj.uninstalledApps
+        : []),
+    ];
+    for (const app of allApps) {
+      if (app?.packageName && app?.appIconUrl) {
+        map[app.packageName] = app.appIconUrl;
+      }
+    }
+    return map;
+  }, [deviceObj?.installedApps, deviceObj?.uninstalledApps]);
 
   const permissionAlertItems = useMemo<UnifiedAlertItem[]>(() => {
     return permissionRequests.map(req => ({
@@ -348,12 +394,15 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
       requestType: req.type,
       packageName: req.packageName,
       appName: req.appName,
+      appIconUrl:
+        req.appIconUrl ||
+        (req.packageName ? iconByPackage[req.packageName] || null : null),
       requestStatus: req.status,
       approvalType: req.approvalType,
       approvedDurationMinutes: req.approvedDurationMinutes,
       expiresAt: req.expiresAt,
     }));
-  }, [permissionRequests, resolvedDeviceName]);
+  }, [permissionRequests, resolvedDeviceName, iconByPackage]);
 
   const allItems = useMemo(
     () => [...permissionAlertItems, ...deviceEvents],
@@ -486,6 +535,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
             width: iconBoxSize,
             height: iconBoxSize,
             borderRadius: rScale(12, screenWidth),
+            overflow: 'hidden',
             backgroundColor: isPending
               ? '#EEF2FF'
               : isPermission
@@ -494,7 +544,17 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
           },
         ]}
       >
-        {isPermission && appLetter ? (
+        {isPermission && item.appIconUrl ? (
+          <Image
+            source={{
+              uri: item.appIconUrl.startsWith('http')
+                ? item.appIconUrl
+                : `data:image/png;base64,${item.appIconUrl}`,
+            }}
+            style={{ width: '100%', height: '100%' }}
+            resizeMode="cover"
+          />
+        ) : isPermission && appLetter ? (
           <Text
             style={{
               fontSize: rFont(17, screenWidth),

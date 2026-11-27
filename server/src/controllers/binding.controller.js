@@ -75,6 +75,7 @@ export const generateBindingCode = async (req, res) => {
       parentId: parent.id,
       parentHardwareId,
       parentName: parent.name || "Parent",
+      parentEmail: parent.email,
       expiresAtMs,
     });
 
@@ -97,6 +98,239 @@ export const generateBindingCode = async (req, res) => {
 };
 
 // 2. Child binds device using the 9-digit ephemeral code + Dual-ID verification
+// 2a. Step 1: Verify 9-digit binding code BEFORE final DB binding (child then grants permissions)
+export const verifyBindingCode = async (req, res) => {
+  try {
+    const { code, hardwareId } = req.body;
+    const cleanCode = String(code || "").replace(/\s+/g, "");
+    const cleanChildHwId = String(hardwareId || "").trim();
+
+    if (cleanCode.length !== 9 || !cleanChildHwId) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid 9-digit binding code and hardwareId are required.",
+      });
+    }
+
+    purgeExpiredBindingCodes();
+
+    const bindingEntry = ephemeralBindingStore.get(cleanCode);
+    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now()) {
+      ephemeralBindingStore.delete(cleanCode);
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or expired binding code. Please generate a new code.",
+      });
+    }
+
+    if (
+      bindingEntry.parentHardwareId &&
+      bindingEntry.parentHardwareId === cleanChildHwId
+    ) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Cannot bind the same physical device as both Parent and Child.",
+      });
+    }
+
+    const existingRegistry = await prisma.deviceRegistry.findUnique({
+      where: { hardwareId: cleanChildHwId },
+    });
+
+    if (existingRegistry && existingRegistry.role === "PARENT") {
+      return res.status(403).json({
+        success: false,
+        message:
+          "This physical device is already registered as a Parent device. It cannot be bound as a Child.",
+      });
+    }
+
+    // Extend TTL by 10 minutes while child grants all permissions
+    bindingEntry.expiresAtMs = Math.max(
+      bindingEntry.expiresAtMs,
+      Date.now() + 10 * 60 * 1000,
+    );
+    bindingEntry.verifiedHardwareId = cleanChildHwId;
+
+    return res.status(200).json({
+      success: true,
+      message: "Binding code verified. Please grant all required permissions.",
+      code: cleanCode,
+      parent: {
+        id: bindingEntry.parentId,
+        name: bindingEntry.parentName,
+        email: bindingEntry.parentEmail,
+      },
+    });
+  } catch (error) {
+    console.error("[verifyBindingCode ERROR]:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to verify binding code.",
+    });
+  }
+};
+
+// 2b. Step 2: Complete final binding AFTER all permissions are granted
+export const completeBinding = async (req, res) => {
+  try {
+    const {
+      code,
+      hardwareId,
+      deviceName,
+      deviceModel,
+      osVersion,
+      isDeviceOwner,
+      permissionsGranted,
+    } = req.body;
+    const cleanCode = String(code || "").replace(/\s+/g, "");
+    const cleanChildHwId = String(hardwareId || "").trim();
+
+    if (cleanCode.length !== 9 || !cleanChildHwId) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid 9-digit binding code and hardwareId are required.",
+      });
+    }
+
+    purgeExpiredBindingCodes();
+
+    const bindingEntry = ephemeralBindingStore.get(cleanCode);
+    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now()) {
+      ephemeralBindingStore.delete(cleanCode);
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or expired binding code. Please generate a new code.",
+      });
+    }
+
+    if (
+      bindingEntry.parentHardwareId &&
+      bindingEntry.parentHardwareId === cleanChildHwId
+    ) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Cannot bind the same physical device as both Parent and Child.",
+      });
+    }
+
+    const existingRegistry = await prisma.deviceRegistry.findUnique({
+      where: { hardwareId: cleanChildHwId },
+    });
+
+    if (existingRegistry && existingRegistry.role === "PARENT") {
+      return res.status(403).json({
+        success: false,
+        message:
+          "This physical device is already registered as a Parent device. It cannot be bound as a Child.",
+      });
+    }
+
+    ephemeralBindingStore.delete(cleanCode);
+
+    const sessionToken = crypto.randomBytes(32).toString("hex");
+    const resolvedDeviceName =
+      deviceName || deviceModel || "Child Android Device";
+
+    const [, child] = await prisma.$transaction([
+      prisma.deviceRegistry.upsert({
+        where: { hardwareId: cleanChildHwId },
+        update: {
+          role: "CHILD",
+          deviceModel: deviceModel || null,
+        },
+        create: {
+          hardwareId: cleanChildHwId,
+          role: "CHILD",
+          deviceModel: deviceModel || null,
+        },
+      }),
+      prisma.childDevice.upsert({
+        where: { hardwareId: cleanChildHwId },
+        update: {
+          parentId: bindingEntry.parentId,
+          deviceName: resolvedDeviceName,
+          deviceModel: deviceModel || null,
+          osVersion: osVersion || null,
+          sessionToken,
+          isActive: true,
+          isDeviceOwner: Boolean(isDeviceOwner),
+          permissionsGranted: Boolean(permissionsGranted ?? true),
+          installMode: "BLOCK_ALL",
+          uninstallMode: "BLOCK_ALL",
+          allowAppInstall: false,
+          allowUninstall: false,
+          lastSyncedAt: new Date(),
+        },
+        create: {
+          hardwareId: cleanChildHwId,
+          parentId: bindingEntry.parentId,
+          deviceName: resolvedDeviceName,
+          deviceModel: deviceModel || null,
+          osVersion: osVersion || null,
+          sessionToken,
+          isActive: true,
+          isDeviceOwner: Boolean(isDeviceOwner),
+          permissionsGranted: Boolean(permissionsGranted ?? true),
+          installMode: "BLOCK_ALL",
+          uninstallMode: "BLOCK_ALL",
+          allowAppInstall: false,
+          allowUninstall: false,
+          lastSyncedAt: new Date(),
+        },
+      }),
+    ]);
+
+    console.log(
+      `[FINAL BINDING SUCCESS] parent=${bindingEntry.parentEmail} <-> childDeviceId=${child.id} (hw=${cleanChildHwId})`,
+    );
+
+    try {
+      const io = req.app.get("io") || getIO();
+      const boundPayload = {
+        deviceId: child.id,
+        hardwareId: child.hardwareId,
+        device: child,
+        parentEmail: bindingEntry.parentEmail,
+      };
+      io.to(`parent:${child.parentId}`).emit(
+        "parent:device_bound",
+        boundPayload,
+      );
+      io.to(`parent_${child.parentId}`).emit(
+        "parent:device_bound",
+        boundPayload,
+      );
+    } catch (socketError) {
+      console.warn(
+        "[SOCKET WARN] Failed to emit parent:device_bound:",
+        socketError.message,
+      );
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Device bound to parent successfully.",
+      sessionToken,
+      child,
+      parent: {
+        id: bindingEntry.parentId,
+        name: bindingEntry.parentName,
+        email: bindingEntry.parentEmail,
+      },
+    });
+  } catch (error) {
+    console.error("[completeBinding ERROR]:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to complete child device binding.",
+    });
+  }
+};
+
+// 2. Legacy single-step bind (kept for backward compatibility)
 export const bindChildDevice = async (req, res) => {
   try {
     const { code, hardwareId, deviceName, deviceModel, osVersion } = req.body;

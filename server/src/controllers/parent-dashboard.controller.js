@@ -1,6 +1,7 @@
 import { prisma } from "../config/database.js";
 import { computeEffectiveAppLists } from "../utils/app-policy.helper.js";
 import { cacheDevicePolicy } from "../utils/policy-cache.util.js";
+import { getScreenEvents, getGalleryPhotos } from "../utils/live-store.util.js";
 import { expireTemporaryAppUnlocks } from "./permission-request.controller.js";
 
 const getTodayIsoDate = () => {
@@ -44,6 +45,7 @@ export const getParentDashboard = async (req, res) => {
             osVersion: true,
             isActive: true,
             isLocked: true,
+            isInternetBlocked: true,
             allowAppInstall: true,
             allowUninstall: true,
             installMode: true,
@@ -64,6 +66,7 @@ export const getParentDashboard = async (req, res) => {
                 isInstalled: true,
                 isBlocked: true,
                 isAlwaysAllowed: true,
+                appIconUrl: true,
                 temporaryUnlockUntil: true,
                 uninstallUnlockUntil: true,
                 installedAt: true,
@@ -197,11 +200,21 @@ export const getParentDashboard = async (req, res) => {
           ...deviceMeta
         } = device;
 
+        const screenState = getScreenEvents(device.id);
+        const galleryData = getGalleryPhotos(device.id);
+
         return {
           ...deviceMeta,
           installMode: device.installMode || "BLOCK_ALL",
           uninstallMode: device.uninstallMode || "BLOCK_ALL",
           isDeviceOwner: Boolean(device.isDeviceOwner),
+          isInternetBlocked: Boolean(device.isInternetBlocked),
+          screenState,
+          gallerySummary: {
+            total: galleryData.photos.length,
+            updatedAt: galleryData.updatedAt,
+            preview: galleryData.photos.slice(0, 6),
+          },
           permissionRequests: allRequests,
           appSummary: {
             total: allApps.length,

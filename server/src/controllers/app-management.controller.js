@@ -122,6 +122,7 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
         hardwareId: true,
         parentId: true,
         isLocked: true,
+        isInternetBlocked: true,
         allowAppInstall: true,
         allowUninstall: true,
         installMode: true,
@@ -133,7 +134,7 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
     if (!device) {
       return res
         .status(404)
-        .json({ success: false, message: "Child device not found" });
+        .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
     const [apps, appLimitRules, recentReqs] = await Promise.all([
@@ -200,6 +201,7 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       deviceId: device.id,
       hardwareId: device.hardwareId,
       isLocked: Boolean(device.isLocked),
+      isInternetBlocked: Boolean(device.isInternetBlocked),
       allowAppInstall: Boolean(device.allowAppInstall),
       allowUninstall: Boolean(device.allowUninstall),
       installMode: device.installMode || "BLOCK_ALL",
@@ -254,7 +256,7 @@ export const getDeviceAppManagement = async (req, res, next) => {
     if (!device) {
       return res
         .status(404)
-        .json({ success: false, message: "Child device not found" });
+        .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
     await expireTemporaryAppUnlocks();
@@ -348,7 +350,7 @@ export const getAppDetailUsage = async (req, res, next) => {
     if (!device) {
       return res
         .status(404)
-        .json({ success: false, message: "Child device not found" });
+        .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
     const now = new Date();
@@ -475,7 +477,7 @@ export const syncAppUsageSessions = async (req, res, next) => {
     if (!device) {
       return res
         .status(404)
-        .json({ success: false, message: "Child device not found" });
+        .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
     const formattedData = sessions
@@ -558,7 +560,7 @@ export const updateBlockedApps = async (req, res, next) => {
     if (!device) {
       return res
         .status(404)
-        .json({ success: false, message: "Child device not found" });
+        .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
     const installedApps = await prisma.childApp.findMany({
@@ -699,7 +701,7 @@ export const updateAlwaysAllowedApps = async (req, res, next) => {
     if (!device) {
       return res
         .status(404)
-        .json({ success: false, message: "Child device not found" });
+        .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
     const installedApps = await prisma.childApp.findMany({
@@ -830,7 +832,7 @@ export const upsertAppLimitRule = async (req, res, next) => {
     if (!device) {
       return res
         .status(404)
-        .json({ success: false, message: "Child device not found" });
+        .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
     const rawPackages =
@@ -1012,7 +1014,7 @@ export const updateSingleAppPolicy = async (req, res, next) => {
     if (!device) {
       return res
         .status(404)
-        .json({ success: false, message: "Child device not found" });
+        .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
     const targetApp = await prisma.childApp.findFirst({
@@ -1158,7 +1160,7 @@ export const deleteAppLimitRule = async (req, res, next) => {
     if (!device) {
       return res
         .status(404)
-        .json({ success: false, message: "Child device not found" });
+        .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
     await prisma.appLimitRule.deleteMany({
@@ -1226,7 +1228,7 @@ export const updateProtectionModes = async (req, res, next) => {
     if (!device) {
       return res
         .status(404)
-        .json({ success: false, message: "Child device not found" });
+        .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
     const nextInstallMode = installMode || device.installMode || "BLOCK_ALL";

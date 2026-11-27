@@ -2,6 +2,7 @@ import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
+  Image,
   TextInput,
   TouchableOpacity,
   FlatList,
@@ -69,6 +70,64 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
       r => r.type === 'APP_UNINSTALL',
     ),
   );
+
+  const iconByPackage = useMemo(() => {
+    const map: Record<string, string> = {};
+    const allApps = [
+      ...(device.installedApps || []),
+      ...(device.uninstalledApps || []),
+    ];
+    for (const app of allApps) {
+      if (app.packageName && app.appIconUrl) {
+        map[app.packageName] = app.appIconUrl;
+      }
+    }
+    return map;
+  }, [device.installedApps, device.uninstalledApps]);
+
+  const renderAppIcon = (
+    iconUrl: string | null | undefined,
+    fallbackLetter: string,
+    isUninstalled = false,
+  ) => {
+    if (iconUrl) {
+      const uri = iconUrl.startsWith('http')
+        ? iconUrl
+        : `data:image/png;base64,${iconUrl}`;
+      return (
+        <View
+          style={[
+            styles.appAvatar,
+            isUninstalled && styles.uninstalledAvatar,
+            { overflow: 'hidden' },
+          ]}
+        >
+          <Image
+            source={{ uri }}
+            style={styles.appAvatarImage}
+            resizeMode="cover"
+          />
+        </View>
+      );
+    }
+    return (
+      <View
+        style={[
+          styles.appAvatar,
+          isUninstalled && styles.uninstalledAvatar,
+        ]}
+      >
+        <Text
+          style={[
+            styles.appAvatarText,
+            isUninstalled && styles.uninstalledAvatarText,
+          ]}
+        >
+          {fallbackLetter}
+        </Text>
+      </View>
+    );
+  };
   const [respondingReqId, setRespondingReqId] = useState<string | null>(null);
   const [nowEpochMs, setNowEpochMs] = useState<number>(Date.now());
 
@@ -564,14 +623,14 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
                 ? 'EXPIRED'
                 : item.status;
 
+            const iconUrl =
+              item.appIconUrl ||
+              (item.packageName ? iconByPackage[item.packageName] : null);
+
             return (
               <View style={styles.requestCard}>
                 <View style={styles.requestTopRow}>
-                  <View style={styles.appAvatar}>
-                    <Text style={styles.appAvatarText}>
-                      {appTitle.charAt(0).toUpperCase()}
-                    </Text>
-                  </View>
+                  {renderAppIcon(iconUrl, appTitle.charAt(0).toUpperCase())}
 
                   <View style={styles.appDetails}>
                     <Text style={styles.appName} numberOfLines={1}>
@@ -762,22 +821,11 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
 
               return (
                 <View style={styles.appCard}>
-                  <View
-                    style={[
-                      styles.appAvatar,
-                      activeTab === 'UNINSTALLED' && styles.uninstalledAvatar,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.appAvatarText,
-                        activeTab === 'UNINSTALLED' &&
-                          styles.uninstalledAvatarText,
-                      ]}
-                    >
-                      {item.appName ? item.appName.charAt(0).toUpperCase() : '?'}
-                    </Text>
-                  </View>
+                  {renderAppIcon(
+                    item.appIconUrl,
+                    item.appName ? item.appName.charAt(0).toUpperCase() : '?',
+                    activeTab === 'UNINSTALLED',
+                  )}
 
                   <View style={styles.appDetails}>
                     <Text style={styles.appName} numberOfLines={1}>
@@ -1090,6 +1138,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 12,
+  },
+  appAvatarImage: {
+    width: '100%',
+    height: '100%',
   },
   uninstalledAvatar: {
     backgroundColor: '#FEF2F2',

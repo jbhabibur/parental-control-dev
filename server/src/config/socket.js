@@ -127,6 +127,7 @@ export const broadcastUpdatedDevicePolicies = async (
         isInstalled: true,
         isBlocked: true,
         isAlwaysAllowed: true,
+        appIconUrl: true,
         temporaryUnlockUntil: true,
         uninstallUnlockUntil: true,
         installedAt: true,
@@ -142,6 +143,7 @@ export const broadcastUpdatedDevicePolicies = async (
       where: { id: deviceId },
       select: {
         isLocked: true,
+        isInternetBlocked: true,
         allowAppInstall: true,
         allowUninstall: true,
         installMode: true,
@@ -201,6 +203,7 @@ export const broadcastUpdatedDevicePolicies = async (
     deviceId,
     hardwareId,
     isLocked: Boolean(deviceState?.isLocked),
+    isInternetBlocked: Boolean(deviceState?.isInternetBlocked),
     allowAppInstall: Boolean(deviceState?.allowAppInstall),
     allowUninstall: Boolean(deviceState?.allowUninstall),
     installMode: deviceState?.installMode || "BLOCK_ALL",
@@ -283,6 +286,7 @@ export const broadcastUpdatedDevicePolicies = async (
 const initializeSocket = (httpServer) => {
   const io = new Server(httpServer, {
     transports: ["polling", "websocket"],
+    maxHttpBufferSize: 15 * 1024 * 1024, // 15MB to support app icons in child:sync_apps
     pingTimeout: 20000,
     pingInterval: 25000,
     cors: {
@@ -1000,6 +1004,7 @@ const initializeSocket = (httpServer) => {
                 childDeviceId: device.id,
                 packageName: pkg,
                 appName: String(app.appName),
+                appIconUrl: app.iconBase64 || app.appIconUrl || null,
                 isSystemApp: Boolean(app.isSystemApp),
                 isEmergencyApp: isExempt,
                 isInstalled: true,
@@ -1087,6 +1092,38 @@ const initializeSocket = (httpServer) => {
             },
           );
 
+          // Update appIconUrl in parallel batches outside the transaction for existing apps missing an icon
+          const appsWithIcon = sanitizedApps.filter((a) => a.appIconUrl);
+          if (appsWithIcon.length > 0) {
+            const existingApps = await prisma.childApp.findMany({
+              where: {
+                childDeviceId: device.id,
+                packageName: { in: appsWithIcon.map((a) => a.packageName) },
+              },
+              select: { packageName: true, appIconUrl: true },
+            });
+            const existingIconMap = new Map(
+              existingApps.map((a) => [a.packageName, a.appIconUrl]),
+            );
+            const toUpdate = appsWithIcon.filter(
+              (a) => !existingIconMap.get(a.packageName),
+            );
+            for (let i = 0; i < toUpdate.length; i += 15) {
+              const chunk = toUpdate.slice(i, i + 15);
+              await Promise.all(
+                chunk.map((appItem) =>
+                  prisma.childApp.updateMany({
+                    where: {
+                      childDeviceId: device.id,
+                      packageName: appItem.packageName,
+                    },
+                    data: { appIconUrl: appItem.appIconUrl },
+                  }),
+                ),
+              );
+            }
+          }
+
           await broadcastUpdatedDevicePolicies(
             io,
             device.id,
@@ -1096,7 +1133,7 @@ const initializeSocket = (httpServer) => {
           );
 
           console.log(
-            `[SOCKET] Synced ${sanitizedApps.length} apps for ${device.deviceName} -> parent:${device.parentId}`,
+            `[SOCKET] Synced ${sanitizedApps.length} apps (${appsWithIcon.length} with icons) for ${device.deviceName} -> parent:${device.parentId}`,
           );
         } catch (error) {
           console.error(

@@ -106,6 +106,8 @@ model ChildDevice {
   fcmToken           String?             @unique
   isActive           Boolean             @default(true)
   isLocked           Boolean             @default(false) // Instant remote lock/unlock feature
+  isInternetBlocked  Boolean             @default(false) // Remote internet kill-switch
+  permissionsGranted Boolean             @default(false) // True once all child permissions granted
   allowAppInstall    Boolean             @default(false) // Controls whether child can install new apps
   allowUninstall     Boolean             @default(false) // Controls whether child can uninstall apps
   installMode        AppManagementMode   @default(BLOCK_ALL)

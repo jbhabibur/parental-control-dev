@@ -13,11 +13,16 @@ import {
   Alert,
   Platform,
   PermissionsAndroid,
+  Modal,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList, ChildDeviceData } from '../navigation/AppNavigator';
-import { getChildSession } from '../utils/childSession';
+import { getChildSession, saveChildSession } from '../utils/childSession';
+import apiClient from '../api/client';
+import { API_BASE_URL } from '../config/server';
+import { getDevicePayload } from '../utils/deviceInfo';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const { InstalledAppsModule } = NativeModules;
@@ -166,7 +171,18 @@ export default function PermissionScreen({
   route,
 }: Props): React.JSX.Element {
   const child = route.params?.child;
+  const bindingCode = route.params?.bindingCode;
+  const parentEmailParam = route.params?.parentEmail;
+  const parentNameParam = route.params?.parentName;
   const initialStepIndex = route.params?.initialStepIndex ?? 0;
+
+  const [finalizingBinding, setFinalizingBinding] = useState(false);
+  const [boundConfirmation, setBoundConfirmation] = useState<{
+    child: ChildDeviceData;
+    parentEmail: string;
+    parentName: string;
+  } | null>(null);
+  const isFinalizingRef = useRef(false);
   const flatListRef = useRef<FlatList>(null);
   const [currentIndex, setCurrentIndex] = useState<number>(
     initialStepIndex >= 0 && initialStepIndex < STEPS.length
@@ -226,14 +242,76 @@ export default function PermissionScreen({
           updated.deviceAdmin;
 
         if (allDone) {
-          let resolvedChild: ChildDeviceData | undefined = child;
-          if (!resolvedChild) {
-            const localSession = await getChildSession();
-            resolvedChild = localSession?.child;
-          }
-          if (resolvedChild) {
-            navigation.replace('ChildHome', { child: resolvedChild });
+          if (bindingCode && !boundConfirmation && !isFinalizingRef.current) {
+            isFinalizingRef.current = true;
+            setFinalizingBinding(true);
+            try {
+              const deviceInfo = await getDevicePayload();
+              const res = await apiClient.post('/binding/complete', {
+                code: bindingCode,
+                hardwareId: deviceInfo.hardwareId,
+                deviceName: deviceInfo.deviceName,
+                deviceModel: deviceInfo.deviceModel,
+                isDeviceOwner: updated.deviceOwner,
+                permissionsGranted: true,
+              });
+              const data = res.data;
+              if (data?.success && data?.child) {
+                const tokenToSave =
+                  data.sessionToken || data.child.sessionToken || '';
+                if (tokenToSave) {
+                  await saveChildSession(tokenToSave, data.child);
+                }
+                if (InstalledAppsModule?.syncPolicyCache) {
+                  try {
+                    await InstalledAppsModule.syncPolicyCache({
+                      isLocked: Boolean(data.child.isLocked),
+                      allowAppInstall: Boolean(data.child.allowAppInstall),
+                      allowUninstall: Boolean(data.child.allowUninstall),
+                      installMode: data.child.installMode || 'BLOCK_ALL',
+                      uninstallMode: data.child.uninstallMode || 'BLOCK_ALL',
+                      alwaysAllowedPackages: [],
+                      blockedPackages: [],
+                      allowedPackages: [],
+                      appLimitRulesJson: '[]',
+                      serverBaseUrl: API_BASE_URL,
+                      childDeviceId: data.child.id,
+                      hardwareId: data.child.hardwareId,
+                      sessionToken: tokenToSave,
+                    });
+                  } catch {}
+                }
+                setBoundConfirmation({
+                  child: data.child,
+                  parentEmail:
+                    data.parent?.email || parentEmailParam || 'Parent',
+                  parentName: data.parent?.name || parentNameParam || 'Parent',
+                });
+                return updated;
+              }
+            } catch (err: any) {
+              isFinalizingRef.current = false;
+              Alert.alert(
+                'Binding Error',
+                err?.response?.data?.message ||
+                  'Could not complete final binding. Please try again.',
+              );
+            } finally {
+              setFinalizingBinding(false);
+            }
             return updated;
+          }
+
+          if (!bindingCode) {
+            let resolvedChild: ChildDeviceData | undefined = child;
+            if (!resolvedChild) {
+              const localSession = await getChildSession();
+              resolvedChild = localSession?.child;
+            }
+            if (resolvedChild) {
+              navigation.replace('ChildHome', { child: resolvedChild });
+              return updated;
+            }
           }
         }
 
@@ -254,7 +332,15 @@ export default function PermissionScreen({
         return null;
       }
     },
-    [child, navigation, goToIndex],
+    [
+      child,
+      navigation,
+      goToIndex,
+      bindingCode,
+      boundConfirmation,
+      parentEmailParam,
+      parentNameParam,
+    ],
   );
 
   useEffect(() => {
@@ -289,7 +375,40 @@ export default function PermissionScreen({
       if (currentIndex < STEPS.length - 1) {
         goToIndex(currentIndex + 1);
       } else {
-        await checkAllPermissions();
+        const latest = await checkAllPermissions();
+        if (latest) {
+          const ownerOk = latest.deviceOwner || allowWithoutOwnerRef.current;
+          const missingIdx = STEPS.findIndex(s => {
+            if (!s.permKey) return false;
+            if (s.permKey === 'deviceOwner') return !ownerOk;
+            return !latest[s.permKey];
+          });
+          if (missingIdx !== -1) {
+            const missingStep = STEPS[missingIdx];
+            if (missingStep.permKey === 'deviceOwner') {
+              Alert.alert(
+                'Device Owner Not Active',
+                'Device Owner is not enabled yet. You can go back to set it up via ADB, or continue with standard Device Admin.',
+                [
+                  { text: 'Go to Step', onPress: () => goToIndex(missingIdx) },
+                  {
+                    text: 'Continue Without Owner',
+                    onPress: () => {
+                      allowWithoutOwnerRef.current = true;
+                      checkAllPermissions(false);
+                    },
+                  },
+                ],
+              );
+            } else {
+              Alert.alert(
+                'Permission Missing',
+                `Please grant "${missingStep.title}" to finish binding.`,
+                [{ text: 'Go to Step', onPress: () => goToIndex(missingIdx) }],
+              );
+            }
+          }
+        }
       }
       return;
     }
@@ -473,6 +592,121 @@ export default function PermissionScreen({
         showsHorizontalScrollIndicator={false}
         keyExtractor={item => item.id}
       />
+
+      {finalizingBinding && (
+        <View
+          style={{
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            backgroundColor: 'rgba(15,23,42,0.45)',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: '#FFFFFF',
+              padding: 24,
+              borderRadius: 16,
+              alignItems: 'center',
+            }}
+          >
+            <ActivityIndicator size="large" color="#4F46E5" />
+            <Text style={{ marginTop: 12, fontWeight: '700', color: '#0F172A' }}>
+              Completing Final Binding...
+            </Text>
+          </View>
+        </View>
+      )}
+
+      <Modal
+        visible={Boolean(boundConfirmation)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (boundConfirmation) {
+            const target = boundConfirmation.child;
+            setBoundConfirmation(null);
+            navigation.reset({
+              index: 0,
+              routes: [{ name: 'ChildHome', params: { child: target } }],
+            });
+          }
+        }}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15,23,42,0.55)',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              backgroundColor: '#FFFFFF',
+              borderRadius: 20,
+              padding: 24,
+              alignItems: 'center',
+            }}
+          >
+            <Text style={{ fontSize: 40, marginBottom: 10 }}>✅</Text>
+            <Text
+              style={{
+                fontSize: 19,
+                fontWeight: '800',
+                color: '#0F172A',
+                textAlign: 'center',
+              }}
+            >
+              Binding Completed!
+            </Text>
+            <Text
+              style={{
+                fontSize: 14,
+                color: '#475569',
+                textAlign: 'center',
+                marginTop: 8,
+                lineHeight: 20,
+              }}
+            >
+              This device is now bound with parent:{'\n'}
+              <Text style={{ fontWeight: '800', color: '#4F46E5' }}>
+                {boundConfirmation?.parentEmail}
+              </Text>
+            </Text>
+            <TouchableOpacity
+              style={{
+                marginTop: 20,
+                width: '100%',
+                backgroundColor: '#4F46E5',
+                paddingVertical: 14,
+                borderRadius: 12,
+                alignItems: 'center',
+              }}
+              onPress={() => {
+                if (boundConfirmation) {
+                  const target = boundConfirmation.child;
+                  setBoundConfirmation(null);
+                  navigation.reset({
+                    index: 0,
+                    routes: [{ name: 'ChildHome', params: { child: target } }],
+                  });
+                }
+              }}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 16, fontWeight: '800' }}>
+                OK
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

@@ -1,12 +1,13 @@
 import { io, Socket } from 'socket.io-client';
 import apiClient from '../api/client';
+import { SERVER_URL } from '../config/server';
 
 const resolveSocketUrl = (): string => {
   const apiBase = apiClient?.defaults?.baseURL;
   if (typeof apiBase === 'string' && apiBase.trim().length > 0) {
     return apiBase.replace(/\/api\/?$/, '');
   }
-  return 'http://localhost:5000';
+  return SERVER_URL;
 };
 
 const SOCKET_URL = resolveSocketUrl();

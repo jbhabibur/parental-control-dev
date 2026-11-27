@@ -7,6 +7,7 @@ import React, {
 } from 'react';
 import {
   View,
+  Image,
   Text,
   TouchableOpacity,
   ScrollView,
@@ -920,17 +921,30 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                 height: avatarSize,
                 borderRadius: rScale(16, screenWidth),
                 marginRight: rScale(14, screenWidth),
+                overflow: 'hidden',
               },
             ]}
           >
-            <Text
-              style={[
-                styles.appAvatarLetter,
-                { fontSize: rFont(24, screenWidth) },
-              ]}
-            >
-              {app?.appName ? app.appName.charAt(0).toUpperCase() : '?'}
-            </Text>
+            {app?.appIconUrl ? (
+              <Image
+                source={{
+                  uri: app.appIconUrl.startsWith('http')
+                    ? app.appIconUrl
+                    : `data:image/png;base64,${app.appIconUrl}`,
+                }}
+                style={{ width: '100%', height: '100%' }}
+                resizeMode="cover"
+              />
+            ) : (
+              <Text
+                style={[
+                  styles.appAvatarLetter,
+                  { fontSize: rFont(24, screenWidth) },
+                ]}
+              >
+                {app?.appName ? app.appName.charAt(0).toUpperCase() : '?'}
+              </Text>
+            )}
           </View>
 
           <View style={styles.appProfileInfo}>

@@ -5,16 +5,20 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.Settings
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -46,19 +50,80 @@ class MonitorForegroundService : Service() {
     }
 
     private var syncScheduler: ScheduledExecutorService? = null
+    private var eventExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var syncTickCount: Int = 0
+    private var screenReceiverRegistered: Boolean = false
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val state = when (action) {
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> "ON"
+                Intent.ACTION_SCREEN_OFF -> "OFF"
+                else -> return
+            }
+            eventExecutor.execute {
+                sendScreenEventToBackend(state)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         PolicyStore.ensureInitialized(this)
         promoteToForeground()
+        registerScreenStateReceiver()
         startHeadlessBackgroundSync()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         promoteToForeground()
+        registerScreenStateReceiver()
         startHeadlessBackgroundSync()
         return START_STICKY
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenReceiverRegistered) return
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenStateReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun sendScreenEventToBackend(state: String) {
+        try {
+            PolicyStore.ensureInitialized(this)
+            val baseUrl = PolicyStore.getServerBaseUrl(this)
+            val rawAndroidId = try {
+                Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+            } catch (_: Exception) {
+                ""
+            }
+            val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
+            if (hwId.isBlank()) return
+
+            val payload = JSONObject().apply {
+                put("hardwareId", hwId)
+                if (PolicyStore.childDeviceId.isNotBlank()) {
+                    put("childDeviceId", PolicyStore.childDeviceId)
+                }
+                put("state", state)
+                put("timestamp", System.currentTimeMillis())
+            }
+            postJson("$baseUrl/device/screen-event", payload)
+        } catch (_: Exception) {
+        }
     }
 
     private fun startHeadlessBackgroundSync() {
@@ -75,7 +140,7 @@ class MonitorForegroundService : Service() {
 
     private fun runBackgroundSyncCycle() {
         PolicyStore.ensureInitialized(this)
-        val baseUrl = PolicyStore.serverBaseUrl.ifBlank { "http://localhost:5000/api" }
+        val baseUrl = PolicyStore.getServerBaseUrl(this)
         val rawAndroidId = try {
             Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
         } catch (_: Exception) {
@@ -103,9 +168,23 @@ class MonitorForegroundService : Service() {
                         deviceId = resolvedId
                     }
                 }
+            } else if (policyConn.responseCode == 404 && PolicyStore.hasServerPolicy && PolicyStore.childDeviceId.isNotBlank()) {
+                val errBody = try {
+                    policyConn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                } catch (_: Exception) { "" }
+                if (errBody.contains("unbound", ignoreCase = true) || errBody.contains("not found", ignoreCase = true)) {
+                    PolicyStore.releaseAllProtectionsOnUnbind(this)
+                    policyConn.disconnect()
+                    return
+                }
             }
             policyConn.disconnect()
         } catch (_: Exception) {
+        }
+
+        // Keep Device Owner locks & runtime permissions enforced continuously while bound
+        if (PolicyStore.hasServerPolicy) {
+            PolicyStore.enforceUninstallProtection(this)
         }
 
         // 1b. Fetch latest Safe Browsing & PowerDNS policy
@@ -152,6 +231,21 @@ class MonitorForegroundService : Service() {
                         put("installedApps", installedApps)
                     }
                     postJson("$baseUrl/child-apps/sync", payload)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        // 4. Periodically sync recent gallery thumbnails (every 5th cycle and on first cycle)
+        if (syncTickCount % 5 == 0) {
+            try {
+                val photos = UsageSessionCollector.collectRecentGalleryThumbnails(this, 30)
+                if (photos.length() > 0) {
+                    val payload = JSONObject().apply {
+                        put("hardwareId", hwId)
+                        if (deviceId.isNotBlank()) put("childDeviceId", deviceId)
+                        put("photos", photos)
+                    }
+                    postJson("$baseUrl/device/gallery-sync", payload)
                 }
             } catch (_: Exception) {
             }
@@ -241,6 +335,13 @@ class MonitorForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        try {
+            if (screenReceiverRegistered) {
+                unregisterReceiver(screenStateReceiver)
+                screenReceiverRegistered = false
+            }
+        } catch (_: Exception) {
+        }
         try {
             syncScheduler?.shutdownNow()
         } catch (_: Exception) {

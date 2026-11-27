@@ -84,6 +84,8 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
+        def configuredServerUrl = (project.findProperty("SERVER_URL") ?: System.getenv("SERVER_URL") ?: "http://localhost:5000").toString().replaceAll(/\/+$/, "")
+        resValue "string", "server_base_url", "${configuredServerUrl}/api"
     }
     signingConfigs {
         debug {

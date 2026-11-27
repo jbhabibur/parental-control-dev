@@ -1,6 +1,14 @@
 import crypto from "crypto";
 import { prisma } from "../config/database.js";
-import { getIO } from "../config/socket.js";
+import { getIO, broadcastUpdatedDevicePolicies } from "../config/socket.js";
+import { invalidateDevicePolicyCache } from "../utils/policy-cache.util.js";
+import {
+  recordScreenEvent,
+  getScreenEvents,
+  saveGalleryPhotos,
+  getGalleryPhotos,
+  clearDeviceLiveData,
+} from "../utils/live-store.util.js";
 
 // @desc    Check if a physical device is already locked to a role (PARENT or CHILD)
 // @route   GET /api/device/role/:hardwareId
@@ -182,6 +190,8 @@ export const unbindChildDevice = async (req, res, next) => {
       });
     });
 
+    clearDeviceLiveData(childDevice.id);
+
     try {
       const io = req.app.get("io") || getIO();
       const eventPayload = {
@@ -295,6 +305,291 @@ export const reportMissingPermissions = async (req, res, next) => {
       success: true,
       message: "Permission status reported to parent.",
       missingCount: normalizedMissing.length,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Child reports screen ON/OFF event in real time -> alerts Parent
+// @route   POST /api/device/screen-event
+export const reportScreenEvent = async (req, res, next) => {
+  try {
+    const { hardwareId, childDeviceId, state, timestamp } = req.body;
+    if ((!hardwareId && !childDeviceId) || !state) {
+      return res.status(400).json({
+        success: false,
+        message: "hardwareId/childDeviceId and state (ON/OFF) are required.",
+      });
+    }
+
+    const childDevice = await prisma.childDevice.findFirst({
+      where: childDeviceId ? { id: childDeviceId } : { hardwareId },
+      select: {
+        id: true,
+        hardwareId: true,
+        deviceName: true,
+        parentId: true,
+      },
+    });
+
+    if (!childDevice) {
+      return res.status(404).json({
+        success: false,
+        unbound: true,
+        message: "Child device not found.",
+      });
+    }
+
+    const updated = recordScreenEvent(childDevice.id, {
+      state,
+      timestamp,
+      deviceName: childDevice.deviceName,
+    });
+
+    try {
+      const io = req.app.get("io") || getIO();
+      const payload = {
+        deviceId: childDevice.id,
+        hardwareId: childDevice.hardwareId,
+        deviceName: childDevice.deviceName,
+        isScreenOn: updated.isScreenOn,
+        lastChangedAt: updated.lastChangedAt,
+        event: updated.latestEvent,
+      };
+      io.to(`parent_${childDevice.parentId}`).emit("parent:screen_event", payload);
+      io.to(`parent:${childDevice.parentId}`).emit("parent:screen_event", payload);
+    } catch (socketError) {
+      console.error("[SOCKET] Failed to emit parent:screen_event:", socketError.message);
+    }
+
+    return res.status(200).json({
+      success: true,
+      isScreenOn: updated.isScreenOn,
+      event: updated.latestEvent,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Parent fetches screen ON/OFF history for a child device
+// @route   GET /api/device/:childDeviceId/screen-events
+export const getDeviceScreenEvents = async (req, res, next) => {
+  try {
+    const { childDeviceId } = req.params;
+    const parentId = req.user?.id || req.parent?.id;
+
+    const childDevice = await prisma.childDevice.findFirst({
+      where: {
+        id: childDeviceId,
+        ...(parentId ? { parentId } : {}),
+      },
+      select: { id: true, deviceName: true },
+    });
+
+    if (!childDevice) {
+      return res.status(404).json({
+        success: false,
+        message: "Child device not found.",
+      });
+    }
+
+    const screenData = getScreenEvents(childDevice.id);
+    return res.status(200).json({
+      success: true,
+      data: screenData,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Child syncs recent gallery photo thumbnails
+// @route   POST /api/device/gallery-sync
+export const syncDeviceGallery = async (req, res, next) => {
+  try {
+    const { hardwareId, childDeviceId, photos } = req.body;
+    if ((!hardwareId && !childDeviceId) || !Array.isArray(photos)) {
+      return res.status(400).json({
+        success: false,
+        message: "hardwareId/childDeviceId and photos array are required.",
+      });
+    }
+
+    const childDevice = await prisma.childDevice.findFirst({
+      where: childDeviceId ? { id: childDeviceId } : { hardwareId },
+      select: {
+        id: true,
+        hardwareId: true,
+        deviceName: true,
+        parentId: true,
+      },
+    });
+
+    if (!childDevice) {
+      return res.status(404).json({
+        success: false,
+        unbound: true,
+        message: "Child device not found.",
+      });
+    }
+
+    const saved = saveGalleryPhotos(childDevice.id, photos);
+
+    try {
+      const io = req.app.get("io") || getIO();
+      const payload = {
+        deviceId: childDevice.id,
+        hardwareId: childDevice.hardwareId,
+        deviceName: childDevice.deviceName,
+        total: saved.photos.length,
+        updatedAt: saved.updatedAt,
+        preview: saved.photos.slice(0, 6),
+      };
+      io.to(`parent_${childDevice.parentId}`).emit("parent:gallery_updated", payload);
+      io.to(`parent:${childDevice.parentId}`).emit("parent:gallery_updated", payload);
+    } catch (socketError) {
+      console.error("[SOCKET] Failed to emit parent:gallery_updated:", socketError.message);
+    }
+
+    return res.status(200).json({
+      success: true,
+      totalSynced: saved.photos.length,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Parent fetches synced gallery photos for a child device
+// @route   GET /api/device/:childDeviceId/gallery
+export const getDeviceGallery = async (req, res, next) => {
+  try {
+    const { childDeviceId } = req.params;
+    const parentId = req.user?.id || req.parent?.id;
+
+    const childDevice = await prisma.childDevice.findFirst({
+      where: {
+        id: childDeviceId,
+        ...(parentId ? { parentId } : {}),
+      },
+      select: { id: true, deviceName: true },
+    });
+
+    if (!childDevice) {
+      return res.status(404).json({
+        success: false,
+        message: "Child device not found.",
+      });
+    }
+
+    const gallery = getGalleryPhotos(childDevice.id);
+    return res.status(200).json({
+      success: true,
+      data: gallery,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Parent toggles Screen ON/OFF (lock) and Internet ON/OFF on child device
+// @route   POST /api/device/:childDeviceId/remote-controls
+export const updateDeviceRemoteControls = async (req, res, next) => {
+  try {
+    const { childDeviceId } = req.params;
+    const parentId = req.user?.id || req.parent?.id;
+    const { isLocked, isInternetBlocked, screenAction } = req.body;
+
+    const childDevice = await prisma.childDevice.findFirst({
+      where: {
+        id: childDeviceId,
+        ...(parentId ? { parentId } : {}),
+      },
+      select: {
+        id: true,
+        hardwareId: true,
+        parentId: true,
+        deviceName: true,
+        isLocked: true,
+        isInternetBlocked: true,
+      },
+    });
+
+    if (!childDevice) {
+      return res.status(404).json({
+        success: false,
+        message: "Child device not found.",
+      });
+    }
+
+    const updateData = {};
+    if (typeof isLocked === "boolean") {
+      updateData.isLocked = isLocked;
+    } else if (screenAction === "OFF") {
+      updateData.isLocked = true;
+    } else if (screenAction === "ON") {
+      updateData.isLocked = false;
+    }
+
+    if (typeof isInternetBlocked === "boolean") {
+      updateData.isInternetBlocked = isInternetBlocked;
+    }
+
+    const updated = await prisma.childDevice.update({
+      where: { id: childDevice.id },
+      data: updateData,
+      select: {
+        id: true,
+        hardwareId: true,
+        parentId: true,
+        isLocked: true,
+        isInternetBlocked: true,
+      },
+    });
+
+    await invalidateDevicePolicyCache(updated.id, updated.hardwareId);
+
+    try {
+      const io = req.app.get("io") || getIO();
+      const controlPayload = {
+        deviceId: updated.id,
+        hardwareId: updated.hardwareId,
+        isLocked: Boolean(updated.isLocked),
+        isInternetBlocked: Boolean(updated.isInternetBlocked),
+        screenAction:
+          screenAction ||
+          (typeof isLocked === "boolean" ? (isLocked ? "OFF" : "ON") : null),
+      };
+
+      io.to(`device:${updated.id}`).emit("child:remote_control", controlPayload);
+      io.to(`child_${updated.hardwareId}`).emit(
+        "child:remote_control",
+        controlPayload,
+      );
+
+      await broadcastUpdatedDevicePolicies(
+        io,
+        updated.id,
+        updated.parentId,
+        updated.hardwareId,
+        { type: "REMOTE_CONTROLS_UPDATED" },
+      );
+    } catch (socketError) {
+      console.error(
+        "[SOCKET] Failed to emit child:remote_control:",
+        socketError.message,
+      );
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        deviceId: updated.id,
+        isLocked: Boolean(updated.isLocked),
+        isInternetBlocked: Boolean(updated.isInternetBlocked),
+      },
     });
   } catch (error) {
     next(error);

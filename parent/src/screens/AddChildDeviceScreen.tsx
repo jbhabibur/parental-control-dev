@@ -298,10 +298,10 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
             <View style={styles.modalIconCircle}>
               <Text style={styles.modalIconText}>✅</Text>
             </View>
-            <Text style={styles.modalTitle}>Child Device Added!</Text>
+            <Text style={styles.modalTitle}>Added Device</Text>
             <Text style={styles.modalSubtitle}>
-              The child device has been verified and linked to your Parent
-              Dashboard.
+              {boundDeviceInfo?.deviceName} ({boundDeviceInfo?.deviceModel}) has
+              granted all permissions and is now bound to your Parent Dashboard.
             </Text>
 
             <View style={styles.modalInfoCard}>
@@ -333,7 +333,7 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
                 navigation.goBack();
               }}
             >
-              <Text style={styles.modalDoneText}>Go to Dashboard</Text>
+              <Text style={styles.modalDoneText}>OK</Text>
             </TouchableOpacity>
           </View>
         </View>

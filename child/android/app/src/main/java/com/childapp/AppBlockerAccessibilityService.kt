@@ -1,14 +1,18 @@
 package com.childapp
 
 import android.accessibilityservice.AccessibilityService
+import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.location.Location
+import android.location.LocationManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -122,6 +126,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        suppressUntilMs = 0L
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         PolicyStore.reloadFromDisk(this)
         MonitorForegroundService.startIfNeeded(this)
@@ -143,7 +148,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         networkExecutor.execute {
             try {
                 PolicyStore.ensureInitialized(this)
-                val baseUrl = PolicyStore.serverBaseUrl.ifBlank { "http://localhost:5000/api" }
+                val baseUrl = PolicyStore.getServerBaseUrl(this)
                 val rawAndroidId = try {
                     Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
                 } catch (_: Exception) {
@@ -196,6 +201,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                             }
                             reevaluateActiveForegroundApp()
                         }
+                    }
+                } else if (code == 404 && PolicyStore.hasServerPolicy) {
+                    val errBody = try {
+                        conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                    } catch (_: Exception) { "" }
+                    if (errBody.contains("unbound", ignoreCase = true) || errBody.contains("not found", ignoreCase = true)) {
+                        PolicyStore.releaseAllProtectionsOnUnbind(this)
                     }
                 }
                 conn.disconnect()
@@ -306,6 +318,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
 
         if (PolicyStore.isDeviceLocked) {
+            try {
+                val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+                if (dpm.isDeviceOwnerApp(packageName)) {
+                    dpm.lockNow()
+                }
+            } catch (_: Exception) {
+            }
             return "This device is currently locked by your Parent."
         }
 
@@ -390,6 +409,14 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     else -> true
                 }
                 if (!dayActive) continue
+                if (!isInsideGeofence(rule)) continue
+
+                val zoneSuffix = if (rule.optBoolean("geofenceEnabled", false)) {
+                    val zName = rule.optString("geofenceName", "").trim()
+                    if (zName.isNotEmpty()) " [$zName]" else ""
+                } else {
+                    ""
+                }
 
                 val limitType = rule.optString("limitType", "TOTAL_TIME")
                 if (limitType == "DOWNTIME") {
@@ -404,7 +431,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                             nowMinutesOfDay >= startMins || nowMinutesOfDay <= endMins
                         }
                         if (inDowntime) {
-                            return "Downtime schedule active ($startStr - $endStr)."
+                            return "Downtime schedule active ($startStr - $endStr)$zoneSuffix."
                         }
                     }
                 } else if (limitType == "INDIVIDUAL_TIME") {
@@ -413,7 +440,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                         ?: rule.optInt("totalMinutes", 60)
                     val usedMins = usageMap.optInt(pkg, 0)
                     if (usedMins >= limitMins) {
-                        return "Daily time limit reached (${limitMins}m)."
+                        return "Daily time limit reached (${limitMins}m)$zoneSuffix."
                     }
                 } else if (limitType == "TOTAL_TIME") {
                     val totalLimitMins = rule.optInt("totalMinutes", 60)
@@ -422,7 +449,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                         groupUsedMins += usageMap.optInt(tPkg, 0)
                     }
                     if (groupUsedMins >= totalLimitMins) {
-                        return "Group daily time limit reached (${totalLimitMins}m)."
+                        return "Group daily time limit reached (${totalLimitMins}m)$zoneSuffix."
                     }
                 }
             }
@@ -430,6 +457,54 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun isInsideGeofence(rule: JSONObject): Boolean {
+        if (!rule.optBoolean("geofenceEnabled", false)) return true
+
+        val targetLat = rule.optDouble("geofenceLatitude", Double.NaN)
+        val targetLng = rule.optDouble("geofenceLongitude", Double.NaN)
+        if (targetLat.isNaN() || targetLng.isNaN()) return true
+
+        val radiusMeters = rule.optDouble("geofenceRadiusMeters", 200.0).coerceAtLeast(10.0)
+
+        val hasFine = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val hasCoarse = checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return false
+
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+        val providers = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        )
+
+        var bestLocation: Location? = null
+        for (provider in providers) {
+            val loc = try {
+                lm.getLastKnownLocation(provider)
+            } catch (_: SecurityException) {
+                null
+            } catch (_: Exception) {
+                null
+            }
+            if (loc != null && (bestLocation == null || loc.time > bestLocation.time)) {
+                bestLocation = loc
+            }
+        }
+        if (bestLocation == null) return false
+
+        val results = FloatArray(1)
+        Location.distanceBetween(
+            bestLocation.latitude,
+            bestLocation.longitude,
+            targetLat,
+            targetLng,
+            results
+        )
+        return results[0] <= radiusMeters
     }
 
     private fun parseTimeSlotToMinutes(slot: String): Int? {
@@ -490,6 +565,9 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (isSettingsPackage(pkg) && guardProtectedSettingsScreen(pkg)) {
+                return
+            }
             if (PolicyStore.externalBrowserProtection && isExternalBrowserPackage(pkg)) {
                 inspectExternalBrowserUrlBar(pkg)
             }
@@ -512,6 +590,10 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
 
         activeForegroundPackage = pkg
+
+        if (isSettingsPackage(pkg) && guardProtectedSettingsScreen(pkg)) {
+            return
+        }
 
         if (CrashSafeAppFilter.isCrashSafeApp(this, pkg)) {
             removeOverlay()
@@ -652,7 +734,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         networkExecutor.execute {
             try {
                 PolicyStore.ensureInitialized(this)
-                val baseUrl = PolicyStore.serverBaseUrl.ifBlank { "http://localhost:5000/api" }
+                val baseUrl = PolicyStore.getServerBaseUrl(this)
                 val rawAndroidId = try {
                     Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
                 } catch (_: Exception) { "" }
@@ -884,7 +966,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         networkExecutor.execute {
             try {
                 PolicyStore.ensureInitialized(this)
-                val baseUrl = PolicyStore.serverBaseUrl.ifBlank { "http://localhost:5000/api" }
+                val baseUrl = PolicyStore.getServerBaseUrl(this)
                 val rawAndroidId = try {
                     Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
                 } catch (_: Exception) {
@@ -1239,6 +1321,117 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {
             try {
                 wm?.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private var lastSettingsGuardToastMs: Long = 0L
+
+    private fun isSettingsPackage(pkg: String): Boolean {
+        return pkg == "com.android.settings" ||
+            pkg == "com.miui.securitycenter" ||
+            pkg == "com.samsung.android.lool" ||
+            pkg == "com.coloros.safecenter" ||
+            pkg == "com.oplus.safecenter"
+    }
+
+    /**
+     * Prevents child from disabling Accessibility, Usage Access, Overlay, Device Admin,
+     * or clearing storage/cache/permissions for the Child App inside Settings unless Parent unbinds.
+     */
+    private fun guardProtectedSettingsScreen(pkg: String): Boolean {
+        if (System.currentTimeMillis() < suppressUntilMs) return false
+        if (!PolicyStore.hasServerPolicy || PolicyStore.childDeviceId.isBlank()) return false
+        val root = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        } ?: return false
+
+        val collectedText = StringBuilder()
+        var visited = 0
+        val queue = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty() && visited < 85) {
+            val node = queue.removeFirst()
+            visited++
+            val t = node.text?.toString()
+            val d = node.contentDescription?.toString()
+            if (!t.isNullOrBlank()) collectedText.append(t.lowercase(Locale.ROOT)).append(' ')
+            if (!d.isNullOrBlank()) collectedText.append(d.lowercase(Locale.ROOT)).append(' ')
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+
+        val screenText = collectedText.toString()
+        if (screenText.isBlank()) return false
+
+        val mentionsOurApp = screenText.contains("childapp") ||
+            screenText.contains("parental control") ||
+            screenText.contains("com.childapp")
+
+        val isDeviceAdminScreen = screenText.contains("device admin")
+        if (isDeviceAdminScreen &&
+            !screenText.contains("uninstall") &&
+            !screenText.contains("clear data") &&
+            !screenText.contains("clear storage") &&
+            !screenText.contains("force stop")
+        ) {
+            val isAdminActive = try {
+                val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+                dpm.isAdminActive(ChildDeviceAdminReceiver.getComponentName(this))
+            } catch (_: Exception) {
+                false
+            }
+            // Allow activating Device Admin during setup/re-bind; only guard deactivation when already active.
+            if (!isAdminActive) return false
+        }
+
+        val isCriticalPermissionPage = screenText.contains("accessibility") ||
+            screenText.contains("usage access") ||
+            screenText.contains("display over other apps") ||
+            screenText.contains("appear on top") ||
+            screenText.contains("device admin") ||
+            screenText.contains("clear data") ||
+            screenText.contains("clear storage") ||
+            screenText.contains("clear cache") ||
+            screenText.contains("force stop") ||
+            screenText.contains("uninstall") ||
+            screenText.contains("app permissions") ||
+            screenText.contains("permissions")
+
+        if (mentionsOurApp && isCriticalPermissionPage) {
+            try {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            } catch (_: Exception) {
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastSettingsGuardToastMs > 2500L) {
+                lastSettingsGuardToastMs = now
+                mainHandler.post {
+                    Toast.makeText(
+                        this,
+                        "🔒 Protected by Parent. Only parent unbind can change these settings.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            return true
+        }
+        return false
+    }
+
+    fun disableSelfOnUnbind() {
+        suppressUntilMs = Long.MAX_VALUE
+        mainHandler.removeCallbacks(watchdogRunnable)
+        mainHandler.post {
+            removeOverlayImmediate()
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    disableSelf()
+                }
             } catch (_: Exception) {
             }
         }

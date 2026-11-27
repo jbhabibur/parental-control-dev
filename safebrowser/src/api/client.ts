@@ -1,7 +1,6 @@
 import axios from 'axios';
 import * as Keychain from 'react-native-keychain';
-
-const API_BASE_URL = 'http://localhost:5000/api';
+import { API_BASE_URL } from '../config/server';
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,

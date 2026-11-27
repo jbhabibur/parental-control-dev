@@ -11,6 +11,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import DeviceInfo from 'react-native-device-info';
 import apiClient from '../api/client';
 import { getChildSession, saveChildSession } from '../utils/childSession';
+import { clearChildSession } from '../storage/sessionStorage';
 import JoinFamilyScreen from '../screens/JoinFamilyScreen';
 import PermissionScreen, {
   PermissionStatusMap,
@@ -41,7 +42,10 @@ export interface ChildDeviceData {
 export type RootStackParamList = {
   JoinFamily: undefined;
   ChildPermissions: {
-    child: ChildDeviceData;
+    child?: ChildDeviceData;
+    bindingCode?: string;
+    parentEmail?: string;
+    parentName?: string;
     initialStepIndex?: number;
   };
   ChildHome: { child: ChildDeviceData };
@@ -146,6 +150,20 @@ const checkChildDeviceStatusService = async (): Promise<{
         isParentDevice: false,
         boundChild: res.data.child,
         missingPermissionIndex: missingIdx,
+      };
+    }
+
+    if (res.data && res.data.isPaired === false) {
+      try {
+        await NativeModules.InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
+      } catch {}
+      try {
+        await clearChildSession();
+      } catch {}
+      return {
+        isParentDevice: false,
+        boundChild: null,
+        missingPermissionIndex: -1,
       };
     }
   } catch (err: any) {

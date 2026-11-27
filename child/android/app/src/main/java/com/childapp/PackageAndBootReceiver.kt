@@ -34,6 +34,8 @@ class PackageAndBootReceiver : BroadcastReceiver() {
         when (action) {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            "android.intent.action.QUICKBOOT_POWERON",
+            "com.htc.intent.action.QUICKBOOT_POWERON",
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 MonitorForegroundService.startIfNeeded(context)
                 ioExecutor.execute {
@@ -84,7 +86,7 @@ class PackageAndBootReceiver : BroadcastReceiver() {
 
     private fun notifyBackendUninstallCompleted(context: Context, packageName: String) {
         try {
-            val baseUrl = PolicyStore.serverBaseUrl.ifBlank { "http://localhost:5000/api" }
+            val baseUrl = PolicyStore.getServerBaseUrl(context)
             val rawAndroidId = try {
                 Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
             } catch (_: Exception) {

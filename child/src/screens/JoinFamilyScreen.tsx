@@ -18,7 +18,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import apiClient from '../api/client';
 import { getDevicePayload } from '../utils/deviceInfo';
-import { saveChildSession } from '../utils/childSession';
+import { clearChildSession } from '../storage/sessionStorage';
 import {
   RootStackParamList,
   ChildDeviceData,
@@ -84,6 +84,12 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
   } | null>(null);
   const inputRefs = useRef<Array<TextInputInstance | null>>([]);
 
+  // Safety net: whenever JoinFamily (unbound binding screen) is shown, ensure all protections & session are reset
+  React.useEffect(() => {
+    InstalledAppsModule?.releaseAllProtectionsOnUnbind?.().catch?.(() => null);
+    clearChildSession().catch(() => null);
+  }, []);
+
   const handleChangeText = (text: string, index: number): void => {
     const cleaned = text.replace(/[^0-9]/g, '');
 
@@ -133,38 +139,17 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
 
     try {
       setLoading(true);
-      const data = await bindChildDeviceService(fullCode);
+      const { hardwareId } = await getDevicePayload();
+      const verifyRes = await apiClient.post('/binding/verify-code', {
+        code: fullCode,
+        hardwareId,
+      });
 
-      if (data.success && data.child) {
-        const tokenToSave = data.sessionToken || data.child.sessionToken || '';
-        if (tokenToSave) {
-          await saveChildSession(tokenToSave, data.child);
-        }
-
-        // Persist device IDs into native PolicyStore immediately so headless background sync starts right away
-        if (InstalledAppsModule?.syncPolicyCache) {
-          try {
-            await InstalledAppsModule.syncPolicyCache({
-              isLocked: Boolean(data.child.isLocked),
-              allowAppInstall: Boolean(data.child.allowAppInstall),
-              allowUninstall: Boolean(data.child.allowUninstall),
-              installMode: data.child.installMode || 'BLOCK_ALL',
-              uninstallMode: data.child.uninstallMode || 'BLOCK_ALL',
-              alwaysAllowedPackages: [],
-              blockedPackages: [],
-              allowedPackages: [],
-              appLimitRulesJson: '[]',
-              serverBaseUrl: 'http://localhost:5000/api',
-              childDeviceId: data.child.id,
-              hardwareId: data.child.hardwareId,
-              sessionToken: tokenToSave,
-            });
-          } catch {}
-        }
-
-        setPairedInfo({
-          child: data.child,
-          parentName: data.parent?.name || 'Parent',
+      if (verifyRes.data?.success) {
+        navigation.replace('ChildPermissions', {
+          bindingCode: fullCode,
+          parentEmail: verifyRes.data?.parent?.email || '',
+          parentName: verifyRes.data?.parent?.name || 'Parent',
         });
       }
     } catch (error: any) {

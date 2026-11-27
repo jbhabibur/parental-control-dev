@@ -4,6 +4,11 @@ import {
   verifyChildDevice,
   unbindChildDevice,
   reportMissingPermissions,
+  reportScreenEvent,
+  getDeviceScreenEvents,
+  syncDeviceGallery,
+  getDeviceGallery,
+  updateDeviceRemoteControls,
 } from "../controllers/device.controller.js";
 import {
   createPermissionRequest,
@@ -26,6 +31,21 @@ deviceRouter.delete("/:childDeviceId/unbind", protectParent, unbindChildDevice);
 
 // Child reports disabled/missing permissions -> alerts parent_${parentId}
 deviceRouter.post("/permission-status", reportMissingPermissions);
+
+// Child reports screen ON/OFF events & syncs gallery thumbnails
+deviceRouter.post("/screen-event", reportScreenEvent);
+deviceRouter.post("/gallery-sync", syncDeviceGallery);
+
+// Parent fetches screen ON/OFF events & gallery photos
+deviceRouter.get("/:childDeviceId/screen-events", protectParent, getDeviceScreenEvents);
+deviceRouter.get("/:childDeviceId/gallery", protectParent, getDeviceGallery);
+
+// Parent toggles Screen ON/OFF (lock) and Internet ON/OFF on child device
+deviceRouter.post(
+  "/:childDeviceId/remote-controls",
+  protectParent,
+  updateDeviceRemoteControls,
+);
 
 // ==========================================
 // PERMISSION & UNINSTALL REQUESTS (Child <-> Parent)

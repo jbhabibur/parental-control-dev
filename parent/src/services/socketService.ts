@@ -1,14 +1,15 @@
 import { io, Socket } from 'socket.io-client';
 import * as Keychain from 'react-native-keychain';
 import apiClient from '../api/client';
+import { SERVER_URL } from '../config/server';
+import { isSocketAuthError, triggerSessionExpired } from './authSession';
 
-// Derive socket URL from apiClient baseURL when available, falling back to localhost:5000
 const resolveSocketUrl = (): string => {
   const apiBase = apiClient?.defaults?.baseURL;
   if (typeof apiBase === 'string' && apiBase.trim().length > 0) {
     return apiBase.replace(/\/api\/?$/, '');
   }
-  return 'http://localhost:5000';
+  return SERVER_URL;
 };
 
 const SOCKET_URL = resolveSocketUrl();
@@ -24,6 +25,10 @@ export const socket: Socket = io(SOCKET_URL, {
 
 socket.on('connect_error', err => {
   console.warn('[SOCKET] Parent connection error:', err.message);
+  // Token expired / invalid -> global logout flow (loading + redirect to SignIn)
+  if (isSocketAuthError(err?.message)) {
+    triggerSessionExpired('SOCKET_AUTH');
+  }
 });
 
 let currentParentToken: string | null = null;
