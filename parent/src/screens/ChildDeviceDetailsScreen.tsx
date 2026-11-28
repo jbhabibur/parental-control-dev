@@ -151,7 +151,6 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
           apiClient
             .get(`/device/permission-requests/${device.id}`, {
               headers,
-              params: { type: 'APP_UNINSTALL' },
             })
             .catch(() => null),
         ]);
@@ -167,12 +166,15 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
         if (reqRes?.data?.requests && Array.isArray(reqRes.data.requests)) {
           setUninstallRequests(
             reqRes.data.requests.filter(
-              (r: PermissionRequestItem) => r.type === 'APP_UNINSTALL',
+              (r: PermissionRequestItem) =>
+                r.type === 'APP_UNINSTALL' || r.type === 'APP_INSTALL',
             ),
           );
         } else if (updated?.permissionRequests) {
           setUninstallRequests(
-            updated.permissionRequests.filter(r => r.type === 'APP_UNINSTALL'),
+            updated.permissionRequests.filter(
+              r => r.type === 'APP_UNINSTALL' || r.type === 'APP_INSTALL',
+            ),
           );
         }
       } catch (error) {
@@ -232,7 +234,11 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
       device?: { id?: string };
     }) => {
       const req = payload?.request;
-      if (!req || req.childDeviceId !== device.id || req.type !== 'APP_UNINSTALL')
+      if (
+        !req ||
+        req.childDeviceId !== device.id ||
+        (req.type !== 'APP_UNINSTALL' && req.type !== 'APP_INSTALL')
+      )
         return;
       setUninstallRequests(prev => {
         const exists = prev.some(r => r.id === req.id);
@@ -245,7 +251,11 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
       deviceId?: string;
     }) => {
       const req = payload?.request;
-      if (!req || req.childDeviceId !== device.id || req.type !== 'APP_UNINSTALL')
+      if (
+        !req ||
+        req.childDeviceId !== device.id ||
+        (req.type !== 'APP_UNINSTALL' && req.type !== 'APP_INSTALL')
+      )
         return;
       setUninstallRequests(prev => {
         const exists = prev.some(r => r.id === req.id);
@@ -317,15 +327,17 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
   const handleRespondToUninstallRequest = async (
     requestId: string,
     status: 'APPROVED' | 'REJECTED',
+    reqType: 'APP_INSTALL' | 'APP_UNINSTALL' = 'APP_UNINSTALL',
   ) => {
     try {
       setRespondingReqId(requestId);
+      const durationMinutes = reqType === 'APP_INSTALL' ? 15 : 10;
       const res = await apiClient.post(
         `/device/permission-request/${requestId}/respond`,
         {
           status,
           approvalType: 'TEMPORARY',
-          durationMinutes: 10,
+          durationMinutes,
         },
       );
       if (res.data?.success && res.data?.request) {
@@ -333,21 +345,22 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
         setUninstallRequests(prev =>
           prev.map(r => (r.id === updatedReq.id ? updatedReq : r)),
         );
+        const actionLabel = reqType === 'APP_INSTALL' ? 'Install' : 'Uninstall';
         Alert.alert(
           status === 'APPROVED'
-            ? 'Uninstall Approved (10m Window) ✅'
-            : 'Uninstall Request Rejected',
+            ? `${actionLabel} Approved (${durationMinutes}m Window) ✅`
+            : `${actionLabel} Request Rejected`,
           res.data?.message ||
             (status === 'APPROVED'
-              ? 'Temporary 10-minute uninstall window granted for this specific package.'
-              : 'Uninstall protection remains enforced.'),
+              ? `Temporary ${durationMinutes}-minute ${actionLabel.toLowerCase()} window granted.`
+              : `${actionLabel} protection remains enforced.`),
         );
         fetchDeviceAndRequests(false);
       }
     } catch (err: any) {
       Alert.alert(
         'Action Failed',
-        err?.response?.data?.message || 'Could not process uninstall request.',
+        err?.response?.data?.message || 'Could not process request.',
       );
     } finally {
       setRespondingReqId(null);
@@ -596,9 +609,9 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
           }
           ListEmptyComponent={
             <View style={styles.emptyCard}>
-              <Text style={styles.emptyTitle}>No Uninstall Requests Yet</Text>
+              <Text style={styles.emptyTitle}>No Install / Uninstall Requests Yet</Text>
               <Text style={styles.emptySubtitle}>
-                When the child requests permission to uninstall a protected app
+                When the child requests permission to install or uninstall an app
                 on {device.deviceName}, it will appear here for your approval.
               </Text>
             </View>
@@ -607,7 +620,14 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
             const isPending = item.status === 'PENDING';
             const isApproved = item.status === 'APPROVED';
             const isBusy = respondingReqId === item.id;
-            const appTitle = item.appName || item.packageName || 'Protected App';
+            const isInstallReq = item.type === 'APP_INSTALL';
+            const rawTitle =
+              item.appName ||
+              item.packageName ||
+              (isInstallReq ? 'App Installation' : 'Protected App');
+            const appTitle = isInstallReq
+              ? `📥 Install • ${rawTitle}`
+              : `🗑️ Uninstall • ${rawTitle}`;
 
             const expiresMs = item.expiresAt
               ? new Date(item.expiresAt).getTime()
@@ -683,7 +703,11 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
                     <TouchableOpacity
                       disabled={isBusy}
                       onPress={() =>
-                        handleRespondToUninstallRequest(item.id, 'REJECTED')
+                        handleRespondToUninstallRequest(
+                          item.id,
+                          'REJECTED',
+                          isInstallReq ? 'APP_INSTALL' : 'APP_UNINSTALL',
+                        )
                       }
                       style={styles.rejectBtn}
                     >
@@ -693,7 +717,11 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
                     <TouchableOpacity
                       disabled={isBusy}
                       onPress={() =>
-                        handleRespondToUninstallRequest(item.id, 'APPROVED')
+                        handleRespondToUninstallRequest(
+                          item.id,
+                          'APPROVED',
+                          isInstallReq ? 'APP_INSTALL' : 'APP_UNINSTALL',
+                        )
                       }
                       style={styles.approveBtn}
                     >
@@ -701,7 +729,9 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
                         <ActivityIndicator size="small" color="#FFFFFF" />
                       ) : (
                         <Text style={styles.approveBtnText}>
-                          APPROVE (10m Window)
+                          {isInstallReq
+                            ? 'APPROVE (15m Window)'
+                            : 'APPROVE (10m Window)'}
                         </Text>
                       )}
                     </TouchableOpacity>

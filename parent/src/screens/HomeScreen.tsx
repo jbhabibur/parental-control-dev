@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  Linking,
   StyleSheet,
   StatusBar,
   useWindowDimensions,
@@ -23,6 +24,7 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
 import * as Keychain from 'react-native-keychain';
 import apiClient from '../api/client';
+import { SERVER_URL } from '../config/server';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { socket, connectParentSocket } from '../services/socketService';
 
@@ -82,10 +84,17 @@ export interface ScreenEventItem {
 export interface GalleryPhotoItem {
   id: string;
   filename: string;
+  mediaType?: 'IMAGE' | 'VIDEO';
+  mimeType?: string;
   takenAt: number;
   width?: number;
   height?: number;
+  durationMs?: number;
+  fileSize?: number;
   thumbnailBase64: string;
+  hasHighRes?: boolean;
+  highResBase64?: string | null;
+  fileUrl?: string | null;
 }
 
 export interface ChildDevice {
@@ -96,6 +105,7 @@ export interface ChildDevice {
   isActive: boolean;
   isLocked?: boolean;
   isInternetBlocked?: boolean;
+  preventGalleryDelete?: boolean;
   allowAppInstall?: boolean;
   allowUninstall?: boolean;
   installMode?: AppManagementMode;
@@ -310,6 +320,17 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const [loadingGallery, setLoadingGallery] = useState(false);
   const [selectedGalleryPhoto, setSelectedGalleryPhoto] =
     useState<GalleryPhotoItem | null>(null);
+  const [selectedPhotoHighRes, setSelectedPhotoHighRes] = useState<
+    string | null
+  >(null);
+  const [loadingHighRes, setLoadingHighRes] = useState(false);
+  const [gallerySelectMode, setGallerySelectMode] = useState(false);
+  const [selectedGalleryIds, setSelectedGalleryIds] = useState<string[]>([]);
+  const [galleryMediaFilter, setGalleryMediaFilter] = useState<'ALL' | 'IMAGE' | 'VIDEO'>('ALL');
+  const [deletingGalleryPhotos, setDeletingGalleryPhotos] = useState(false);
+  const [preventGalleryDelete, setPreventGalleryDelete] = useState(true);
+  const [togglingGalleryProtection, setTogglingGalleryProtection] =
+    useState(false);
   const [updatingRemoteControl, setUpdatingRemoteControl] = useState(false);
 
   const handleToggleRemoteControl = async (
@@ -374,8 +395,67 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     }
   };
 
-  const openGalleryModal = async (child: ChildDevice) => {
+  const openGalleryPhotoViewer = async (
+    child: ChildDevice,
+    photo: GalleryPhotoItem,
+  ) => {
+    setSelectedGalleryPhoto(photo);
+    setSelectedPhotoHighRes(photo.highResBase64 || null);
+    setLoadingHighRes(!photo.highResBase64 && !photo.fileUrl);
+    try {
+      const res = await apiClient.get(
+        `/device/${child.id}/gallery/${encodeURIComponent(photo.id)}/highres`,
+      );
+      const data = res.data?.data;
+      if (data?.highResBase64 || data?.fileUrl) {
+        if (data.highResBase64) {
+          setSelectedPhotoHighRes(data.highResBase64);
+        }
+        setLoadingHighRes(false);
+        setGalleryPhotos(prev =>
+          prev.map(p =>
+            p.id === photo.id
+              ? {
+                  ...p,
+                  hasHighRes: true,
+                  highResBase64: data.highResBase64 || p.highResBase64,
+                  fileUrl: data.fileUrl || p.fileUrl,
+                }
+              : p,
+          ),
+        );
+        setSelectedGalleryPhoto(curr =>
+          curr && curr.id === photo.id
+            ? {
+                ...curr,
+                hasHighRes: true,
+                highResBase64: data.highResBase64 || curr.highResBase64,
+                fileUrl: data.fileUrl || curr.fileUrl,
+              }
+            : curr,
+        );
+      } else {
+        setTimeout(() => setLoadingHighRes(false), 12000);
+      }
+    } catch {
+      setLoadingHighRes(false);
+    }
+  };
+
+  const openGalleryModal = async (
+    child: ChildDevice,
+    initialPhoto?: GalleryPhotoItem,
+  ) => {
     setGalleryPhotos(child.gallerySummary?.preview || []);
+    setPreventGalleryDelete(child.preventGalleryDelete ?? true);
+    setGallerySelectMode(false);
+    setSelectedGalleryIds([]);
+    if (initialPhoto) {
+      openGalleryPhotoViewer(child, initialPhoto);
+    } else {
+      setSelectedGalleryPhoto(null);
+      setSelectedPhotoHighRes(null);
+    }
     setGalleryModalVisible(true);
     setLoadingGallery(true);
     try {
@@ -383,10 +463,98 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       if (Array.isArray(res.data?.data?.photos)) {
         setGalleryPhotos(res.data.data.photos);
       }
+      if (typeof res.data?.data?.preventGalleryDelete === 'boolean') {
+        setPreventGalleryDelete(res.data.data.preventGalleryDelete);
+      }
     } catch {
       // keep preview
     } finally {
       setLoadingGallery(false);
+    }
+  };
+
+  const handleDeleteGalleryPhotos = (
+    child: ChildDevice,
+    mediaIds: string[],
+  ) => {
+    if (!mediaIds.length || deletingGalleryPhotos) return;
+    Alert.alert(
+      'Delete Media',
+      `Delete ${mediaIds.length} item${mediaIds.length > 1 ? 's' : ''} from Parent Gallery & Child device?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setDeletingGalleryPhotos(true);
+            try {
+              await apiClient.post(`/device/${child.id}/gallery/delete`, {
+                mediaIds,
+              });
+              const idSet = new Set(mediaIds);
+              setGalleryPhotos(prev => prev.filter(p => !idSet.has(p.id)));
+              if (selectedGalleryPhoto && idSet.has(selectedGalleryPhoto.id)) {
+                setSelectedGalleryPhoto(null);
+                setSelectedPhotoHighRes(null);
+              }
+              setSelectedGalleryIds([]);
+              setGallerySelectMode(false);
+              setDevices(prev =>
+                prev.map(d => {
+                  if (d.id !== child.id || !d.gallerySummary) return d;
+                  const nextPreview = d.gallerySummary.preview.filter(
+                    p => !idSet.has(p.id),
+                  );
+                  return {
+                    ...d,
+                    gallerySummary: {
+                      ...d.gallerySummary,
+                      total: Math.max(
+                        0,
+                        d.gallerySummary.total - mediaIds.length,
+                      ),
+                      preview: nextPreview,
+                    },
+                  };
+                }),
+              );
+            } catch (err: any) {
+              Alert.alert(
+                'Delete Failed',
+                err?.response?.data?.message || 'Could not delete photo(s).',
+              );
+            } finally {
+              setDeletingGalleryPhotos(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const handleToggleGalleryProtection = async (child: ChildDevice) => {
+    if (togglingGalleryProtection) return;
+    const nextValue = !preventGalleryDelete;
+    setTogglingGalleryProtection(true);
+    try {
+      await apiClient.post(`/device/${child.id}/gallery-protection`, {
+        preventGalleryDelete: nextValue,
+      });
+      setPreventGalleryDelete(nextValue);
+      setDevices(prev =>
+        prev.map(d =>
+          d.id === child.id ? { ...d, preventGalleryDelete: nextValue } : d,
+        ),
+      );
+    } catch (err: any) {
+      Alert.alert(
+        'Update Failed',
+        err?.response?.data?.message ||
+          'Could not update child delete protection.',
+      );
+    } finally {
+      setTogglingGalleryProtection(false);
     }
   };
   const [childDropdownOpen, setChildDropdownOpen] = useState<boolean>(false);
@@ -746,8 +914,47 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       );
     };
 
+    const handleGalleryHighResReady = (payload: {
+      deviceId?: string;
+      mediaId?: string;
+      mediaType?: 'IMAGE' | 'VIDEO';
+      mimeType?: string;
+      fileUrl?: string;
+      highResBase64?: string;
+    }) => {
+      if (!payload?.mediaId || (!payload?.highResBase64 && !payload?.fileUrl)) return;
+      setGalleryPhotos(prev =>
+        prev.map(p =>
+          p.id === payload.mediaId
+            ? {
+                ...p,
+                hasHighRes: true,
+                highResBase64: payload.highResBase64 || p.highResBase64,
+                fileUrl: payload.fileUrl || p.fileUrl,
+              }
+            : p,
+        ),
+      );
+      setSelectedGalleryPhoto(curr => {
+        if (curr && curr.id === payload.mediaId) {
+          if (payload.highResBase64) {
+            setSelectedPhotoHighRes(payload.highResBase64);
+          }
+          setLoadingHighRes(false);
+          return {
+            ...curr,
+            hasHighRes: true,
+            highResBase64: payload.highResBase64 || curr.highResBase64,
+            fileUrl: payload.fileUrl || curr.fileUrl,
+          };
+        }
+        return curr;
+      });
+    };
+
     socket.on('parent:screen_event', handleScreenEvent);
     socket.on('parent:gallery_updated', handleGalleryUpdated);
+    socket.on('parent:gallery_highres_ready', handleGalleryHighResReady);
 
     return () => {
       socket.off('family:sync', handleFamilySync);
@@ -766,6 +973,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       socket.off('parent:device_unbound', handleDeviceUnbound);
       socket.off('parent:screen_event', handleScreenEvent);
       socket.off('parent:gallery_updated', handleGalleryUpdated);
+      socket.off('parent:gallery_highres_ready', handleGalleryHighResReady);
     };
   }, [loadDashboard]);
 
@@ -2565,8 +2773,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             key={photo.id}
                             activeOpacity={0.8}
                             onPress={() => {
-                              setSelectedGalleryPhoto(photo);
-                              openGalleryModal(selectedChild);
+                              openGalleryModal(selectedChild, photo);
                             }}
                           >
                             <Image
@@ -2978,32 +3185,50 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
         </View>
       </Modal>
 
-      {/* Child Gallery Modal */}
+      {/* Child Gallery Modal — Styled cleanly matching SignUpScreen.tsx */}
       <Modal
         visible={galleryModalVisible}
         transparent
         animationType="slide"
         onRequestClose={() => {
           setSelectedGalleryPhoto(null);
+          setSelectedPhotoHighRes(null);
+          setGallerySelectMode(false);
+          setSelectedGalleryIds([]);
           setGalleryModalVisible(false);
         }}
       >
         <View
           style={{
             flex: 1,
-            backgroundColor: 'rgba(0,0,0,0.55)',
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
             justifyContent: 'flex-end',
           }}
         >
           <View
             style={{
-              backgroundColor: theme.cardBg,
-              borderTopLeftRadius: 22,
-              borderTopRightRadius: 22,
-              maxHeight: '85%',
-              padding: 18,
+              backgroundColor: '#FFFFFF',
+              borderTopLeftRadius: 24,
+              borderTopRightRadius: 24,
+              maxHeight: '92%',
+              paddingHorizontal: 20,
+              paddingTop: 14,
+              paddingBottom: 20,
             }}
           >
+            {/* Top Drag Handle */}
+            <View
+              style={{
+                width: 42,
+                height: 4,
+                borderRadius: 2,
+                backgroundColor: '#E5E7EB',
+                alignSelf: 'center',
+                marginBottom: 12,
+              }}
+            />
+
+            {/* Header */}
             <View
               style={{
                 flexDirection: 'row',
@@ -3012,102 +3237,675 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 marginBottom: 12,
               }}
             >
-              <Text
-                style={{
-                  fontSize: 17,
-                  fontWeight: '800',
-                  color: theme.textPrimary,
-                }}
-              >
-                🖼️ Child Gallery ({galleryPhotos.length})
-              </Text>
-              <TouchableOpacity
-                onPress={() => {
-                  setSelectedGalleryPhoto(null);
-                  setGalleryModalVisible(false);
-                }}
-              >
-                <Text style={{ fontSize: 16, fontWeight: '700', color: theme.primary }}>
-                  Close
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            {selectedGalleryPhoto ? (
-              <View style={{ alignItems: 'center', paddingVertical: 8 }}>
-                <Image
-                  source={{
-                    uri: `data:image/jpeg;base64,${selectedGalleryPhoto.thumbnailBase64}`,
-                  }}
-                  style={{
-                    width: '100%',
-                    height: 320,
-                    borderRadius: 14,
-                    backgroundColor: '#111827',
-                  }}
-                  resizeMode="contain"
-                />
+              <View style={{ flex: 1, paddingRight: 10 }}>
                 <Text
                   style={{
-                    marginTop: 8,
-                    fontSize: 13,
-                    fontWeight: '600',
-                    color: theme.textPrimary,
+                    fontSize: 20,
+                    fontWeight: '700',
+                    color: '#1F2937',
                   }}
                 >
-                  {selectedGalleryPhoto.filename}
+                  Child Gallery ({galleryPhotos.length})
                 </Text>
-                <TouchableOpacity
-                  onPress={() => setSelectedGalleryPhoto(null)}
+                <Text
                   style={{
-                    marginTop: 10,
-                    paddingHorizontal: 16,
-                    paddingVertical: 8,
-                    borderRadius: 10,
-                    backgroundColor: theme.primarySoft,
+                    fontSize: 12.5,
+                    color: '#6B7280',
+                    marginTop: 2,
                   }}
                 >
-                  <Text style={{ color: theme.primary, fontWeight: '700' }}>
-                    ← Back to Grid
+                  {selectedGalleryPhoto
+                    ? selectedGalleryPhoto.mediaType === 'VIDEO'
+                      ? 'Full High-Resolution Video'
+                      : 'Full High-Resolution Image'
+                    : 'Tap for real full-res view or long-press to delete'}
+                </Text>
+              </View>
+
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                {!selectedGalleryPhoto && galleryPhotos.length > 0 && (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setGallerySelectMode(prev => !prev);
+                      setSelectedGalleryIds([]);
+                    }}
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 7,
+                      borderRadius: 20,
+                      backgroundColor: gallerySelectMode
+                        ? '#FEE2E2'
+                        : '#EFF6FF',
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: '700',
+                        color: gallerySelectMode ? '#DC2626' : '#3B66F5',
+                      }}
+                    >
+                      {gallerySelectMode ? 'Cancel' : 'Select'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  onPress={() => {
+                    setSelectedGalleryPhoto(null);
+                    setSelectedPhotoHighRes(null);
+                    setGallerySelectMode(false);
+                    setSelectedGalleryIds([]);
+                    setGalleryModalVisible(false);
+                  }}
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 7,
+                    borderRadius: 20,
+                    backgroundColor: '#F3F4F6',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '700',
+                      color: '#1F2937',
+                    }}
+                  >
+                    Close
                   </Text>
                 </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Media Type Filter Pills (All / Photos / Videos) */}
+            {!selectedGalleryPhoto && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  gap: 8,
+                  marginBottom: 12,
+                }}
+              >
+                {(
+                  [
+                    { key: 'ALL', label: 'All Media' },
+                    { key: 'IMAGE', label: 'Photos' },
+                    { key: 'VIDEO', label: 'Videos' },
+                  ] as const
+                ).map(tab => {
+                  const active = galleryMediaFilter === tab.key;
+                  return (
+                    <TouchableOpacity
+                      key={tab.key}
+                      onPress={() => setGalleryMediaFilter(tab.key)}
+                      style={{
+                        paddingHorizontal: 14,
+                        paddingVertical: 7,
+                        borderRadius: 20,
+                        backgroundColor: active ? '#3B66F5' : '#F3F4F6',
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: '700',
+                          color: active ? '#FFFFFF' : '#4B5563',
+                        }}
+                      >
+                        {tab.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+
+            {/* Child Delete Protection Banner */}
+            {selectedChild && !selectedGalleryPhoto && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  backgroundColor: '#F3F4F6',
+                  borderRadius: 12,
+                  paddingHorizontal: 14,
+                  paddingVertical: 11,
+                  marginBottom: 12,
+                }}
+              >
+                <View style={{ flex: 1, paddingRight: 8 }}>
+                  <Text
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: '700',
+                      color: '#1F2937',
+                    }}
+                  >
+                    {preventGalleryDelete
+                      ? '🛡️ Child Delete Protection: ON'
+                      : '⚠️ Child Delete Protection: OFF'}
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 11.5,
+                      color: '#6B7280',
+                      marginTop: 2,
+                    }}
+                  >
+                    {preventGalleryDelete
+                      ? 'Child cannot delete photos/videos on their phone'
+                      : 'Child is allowed to delete media from their gallery'}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  disabled={togglingGalleryProtection}
+                  onPress={() => handleToggleGalleryProtection(selectedChild)}
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 7,
+                    borderRadius: 20,
+                    backgroundColor: preventGalleryDelete
+                      ? '#3B66F5'
+                      : '#E5E7EB',
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: preventGalleryDelete ? '#FFFFFF' : '#1F2937',
+                      fontSize: 12,
+                      fontWeight: '700',
+                    }}
+                  >
+                    {togglingGalleryProtection
+                      ? '...'
+                      : preventGalleryDelete
+                      ? 'Enabled'
+                      : 'Disabled'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {/* Multi-select Action Bar */}
+            {gallerySelectMode && !selectedGalleryPhoto && selectedChild && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  backgroundColor: '#EFF6FF',
+                  borderRadius: 12,
+                  paddingHorizontal: 14,
+                  paddingVertical: 10,
+                  marginBottom: 12,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: '700',
+                    color: '#3B66F5',
+                  }}
+                >
+                  {selectedGalleryIds.length} selected
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TouchableOpacity
+                    onPress={() => {
+                      if (selectedGalleryIds.length === galleryPhotos.length) {
+                        setSelectedGalleryIds([]);
+                      } else {
+                        setSelectedGalleryIds(galleryPhotos.map(p => p.id));
+                      }
+                    }}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 6,
+                      borderRadius: 18,
+                      backgroundColor: '#FFFFFF',
+                      borderWidth: 1,
+                      borderColor: '#E5E7EB',
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '700',
+                        color: '#1F2937',
+                      }}
+                    >
+                      {selectedGalleryIds.length === galleryPhotos.length
+                        ? 'Deselect All'
+                        : 'Select All'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={
+                      selectedGalleryIds.length === 0 || deletingGalleryPhotos
+                    }
+                    onPress={() =>
+                      handleDeleteGalleryPhotos(
+                        selectedChild,
+                        selectedGalleryIds,
+                      )
+                    }
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 6,
+                      borderRadius: 18,
+                      backgroundColor:
+                        selectedGalleryIds.length > 0 ? '#DC2626' : '#FCA5A5',
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '700',
+                        color: '#FFFFFF',
+                      }}
+                    >
+                      {deletingGalleryPhotos
+                        ? 'Deleting...'
+                        : `Delete (${selectedGalleryIds.length})`}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+
+            {selectedGalleryPhoto ? (
+              <View style={{ paddingVertical: 4 }}>
+                <View
+                  style={{
+                    position: 'relative',
+                    width: '100%',
+                    height: 370,
+                    borderRadius: 14,
+                    backgroundColor: '#0F172A',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <Image
+                    source={{
+                      uri:
+                        selectedGalleryPhoto.mediaType !== 'VIDEO' &&
+                        selectedPhotoHighRes
+                          ? `data:${
+                              selectedGalleryPhoto.mimeType || 'image/jpeg'
+                            };base64,${selectedPhotoHighRes}`
+                          : selectedGalleryPhoto.mediaType !== 'VIDEO' &&
+                            selectedGalleryPhoto.fileUrl
+                          ? `${SERVER_URL}${selectedGalleryPhoto.fileUrl}`
+                          : `data:image/jpeg;base64,${selectedGalleryPhoto.thumbnailBase64}`,
+                    }}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                    }}
+                    resizeMode="contain"
+                  />
+
+                  {/* Video Play Overlay when mediaType === 'VIDEO' */}
+                  {selectedGalleryPhoto.mediaType === 'VIDEO' && (
+                    <View
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        backgroundColor: 'rgba(15, 23, 42, 0.35)',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <TouchableOpacity
+                        activeOpacity={0.85}
+                        onPress={() => {
+                          const streamUrl = selectedGalleryPhoto.fileUrl
+                            ? `${SERVER_URL}${selectedGalleryPhoto.fileUrl}`
+                            : selectedChild
+                            ? `${SERVER_URL}/api/device/${
+                                selectedChild.id
+                              }/gallery/${encodeURIComponent(
+                                selectedGalleryPhoto.id,
+                              )}/file`
+                            : null;
+                          if (streamUrl) {
+                            Linking.openURL(streamUrl).catch(() =>
+                              Alert.alert(
+                                'Video Player',
+                                'Video stream is being prepared from the Child device. Please try again in a few seconds.',
+                              ),
+                            );
+                          }
+                        }}
+                        style={{
+                          backgroundColor: '#3B66F5',
+                          paddingHorizontal: 22,
+                          paddingVertical: 12,
+                          borderRadius: 28,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 8,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: '#FFFFFF',
+                            fontSize: 15,
+                            fontWeight: '700',
+                          }}
+                        >
+                          ▶ Play Full-Res Video
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+
+                  <View
+                    style={{
+                      position: 'absolute',
+                      top: 10,
+                      right: 10,
+                      paddingHorizontal: 11,
+                      paddingVertical: 5,
+                      borderRadius: 20,
+                      backgroundColor:
+                        selectedPhotoHighRes || selectedGalleryPhoto.fileUrl
+                          ? '#059669'
+                          : 'rgba(15, 23, 42, 0.78)',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    {loadingHighRes && (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    )}
+                    <Text
+                      style={{
+                        color: '#FFFFFF',
+                        fontSize: 11,
+                        fontWeight: '800',
+                      }}
+                    >
+                      {selectedGalleryPhoto.mediaType === 'VIDEO'
+                        ? selectedPhotoHighRes || selectedGalleryPhoto.fileUrl
+                          ? 'VIDEO READY'
+                          : loadingHighRes
+                          ? 'Syncing Video...'
+                          : 'VIDEO'
+                        : selectedPhotoHighRes || selectedGalleryPhoto.fileUrl
+                        ? 'FULL HD'
+                        : loadingHighRes
+                        ? 'Loading Full HD...'
+                        : 'Preview'}
+                    </Text>
+                  </View>
+                </View>
+
+                <View
+                  style={{
+                    marginTop: 12,
+                    padding: 13,
+                    borderRadius: 12,
+                    backgroundColor: '#F3F4F6',
+                  }}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontSize: 14.5,
+                      fontWeight: '700',
+                      color: '#1F2937',
+                    }}
+                  >
+                    {selectedGalleryPhoto.filename}
+                  </Text>
+                  <Text
+                    style={{
+                      marginTop: 4,
+                      fontSize: 12,
+                      color: '#6B7280',
+                    }}
+                  >
+                    {selectedGalleryPhoto.mediaType === 'VIDEO'
+                      ? 'VIDEO • '
+                      : 'IMAGE • '}
+                    {selectedGalleryPhoto.width && selectedGalleryPhoto.height
+                      ? `${selectedGalleryPhoto.width} × ${selectedGalleryPhoto.height} px • `
+                      : ''}
+                    {selectedGalleryPhoto.takenAt
+                      ? new Date(selectedGalleryPhoto.takenAt).toLocaleString()
+                      : ''}
+                  </Text>
+                </View>
+
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    gap: 10,
+                    marginTop: 14,
+                  }}
+                >
+                  <TouchableOpacity
+                    onPress={() => {
+                      setSelectedGalleryPhoto(null);
+                      setSelectedPhotoHighRes(null);
+                      setLoadingHighRes(false);
+                    }}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 13,
+                      borderRadius: 28,
+                      backgroundColor: '#FFFFFF',
+                      borderWidth: 1,
+                      borderColor: '#E5E7EB',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: '#1F2937',
+                        fontWeight: '700',
+                        fontSize: 14,
+                      }}
+                    >
+                      ← Back to Gallery
+                    </Text>
+                  </TouchableOpacity>
+                  {selectedChild && (
+                    <TouchableOpacity
+                      disabled={deletingGalleryPhotos}
+                      onPress={() =>
+                        handleDeleteGalleryPhotos(selectedChild, [
+                          selectedGalleryPhoto.id,
+                        ])
+                      }
+                      style={{
+                        flex: 1,
+                        paddingVertical: 13,
+                        borderRadius: 28,
+                        backgroundColor: '#DC2626',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: '#FFFFFF',
+                          fontWeight: '700',
+                          fontSize: 14,
+                        }}
+                      >
+                        {deletingGalleryPhotos
+                          ? 'Deleting...'
+                          : 'Delete Media'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
               </View>
             ) : (
               <>
                 {loadingGallery && (
-                  <ActivityIndicator color={theme.primary} style={{ marginVertical: 10 }} />
+                  <ActivityIndicator
+                    color="#3B66F5"
+                    style={{ marginVertical: 10 }}
+                  />
                 )}
                 <FlatList
-                  data={galleryPhotos}
+                  data={galleryPhotos.filter(item =>
+                    galleryMediaFilter === 'ALL'
+                      ? true
+                      : (item.mediaType || 'IMAGE') === galleryMediaFilter,
+                  )}
                   keyExtractor={item => item.id}
                   numColumns={3}
                   columnWrapperStyle={{ gap: 8 }}
                   contentContainerStyle={{ gap: 8, paddingBottom: 20 }}
                   ListEmptyComponent={
-                    <Text style={{ color: theme.textSecondary, textAlign: 'center', paddingVertical: 20 }}>
-                      No gallery photos synced yet.
+                    <Text
+                      style={{
+                        color: '#6B7280',
+                        textAlign: 'center',
+                        paddingVertical: 28,
+                      }}
+                    >
+                      No gallery media found for this filter.
                     </Text>
                   }
-                  renderItem={({ item }) => (
-                    <TouchableOpacity
-                      style={{ flex: 1 / 3, aspectRatio: 1 }}
-                      activeOpacity={0.8}
-                      onPress={() => setSelectedGalleryPhoto(item)}
-                    >
-                      <Image
-                        source={{
-                          uri: `data:image/jpeg;base64,${item.thumbnailBase64}`,
-                        }}
+                  renderItem={({ item }) => {
+                    const isSelected = selectedGalleryIds.includes(item.id);
+                    const isVideo = item.mediaType === 'VIDEO';
+                    const durSec = Math.round((item.durationMs || 0) / 1000);
+                    const durFormatted =
+                      durSec > 0
+                        ? `${Math.floor(durSec / 60)}:${String(
+                            durSec % 60,
+                          ).padStart(2, '0')}`
+                        : 'VIDEO';
+                    return (
+                      <TouchableOpacity
                         style={{
-                          width: '100%',
-                          height: '100%',
-                          borderRadius: 10,
-                          backgroundColor: '#E5E7EB',
+                          flex: 1 / 3,
+                          aspectRatio: 1,
+                          position: 'relative',
                         }}
-                        resizeMode="cover"
-                      />
-                    </TouchableOpacity>
-                  )}
+                        activeOpacity={0.85}
+                        onLongPress={() => {
+                          if (!gallerySelectMode) {
+                            setGallerySelectMode(true);
+                            setSelectedGalleryIds([item.id]);
+                          }
+                        }}
+                        onPress={() => {
+                          if (gallerySelectMode) {
+                            setSelectedGalleryIds(prev =>
+                              prev.includes(item.id)
+                                ? prev.filter(id => id !== item.id)
+                                : [...prev, item.id],
+                            );
+                          } else if (selectedChild) {
+                            openGalleryPhotoViewer(selectedChild, item);
+                          }
+                        }}
+                      >
+                        <Image
+                          source={{
+                            uri: `data:image/jpeg;base64,${item.thumbnailBase64}`,
+                          }}
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            borderRadius: 12,
+                            backgroundColor: '#F3F4F6',
+                            borderWidth: isSelected ? 2.5 : 0,
+                            borderColor: '#3B66F5',
+                          }}
+                          resizeMode="cover"
+                        />
+                        {isVideo && (
+                          <View
+                            style={{
+                              position: 'absolute',
+                              bottom: 5,
+                              left: 5,
+                              paddingHorizontal: 6,
+                              paddingVertical: 2,
+                              borderRadius: 6,
+                              backgroundColor: 'rgba(15, 23, 42, 0.78)',
+                            }}
+                          >
+                            <Text
+                              style={{
+                                color: '#FFFFFF',
+                                fontSize: 9.5,
+                                fontWeight: '800',
+                              }}
+                            >
+                              ▶ {durFormatted}
+                            </Text>
+                          </View>
+                        )}
+                        {item.hasHighRes && !gallerySelectMode && (
+                          <View
+                            style={{
+                              position: 'absolute',
+                              bottom: 5,
+                              right: 5,
+                              paddingHorizontal: 5,
+                              paddingVertical: 2,
+                              borderRadius: 5,
+                              backgroundColor: '#3B66F5',
+                            }}
+                          >
+                            <Text
+                              style={{
+                                color: '#FFFFFF',
+                                fontSize: 9,
+                                fontWeight: '800',
+                              }}
+                            >
+                              HD
+                            </Text>
+                          </View>
+                        )}
+                        {gallerySelectMode && (
+                          <View
+                            style={{
+                              position: 'absolute',
+                              top: 6,
+                              right: 6,
+                              width: 22,
+                              height: 22,
+                              borderRadius: 11,
+                              backgroundColor: isSelected
+                                ? '#3B66F5'
+                                : 'rgba(15, 23, 42, 0.5)',
+                              borderWidth: 1.5,
+                              borderColor: '#FFFFFF',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            {isSelected && (
+                              <Text
+                                style={{
+                                  color: '#FFFFFF',
+                                  fontSize: 12,
+                                  fontWeight: '900',
+                                }}
+                              >
+                                ✓
+                              </Text>
+                            )}
+                          </View>
+                        )}
+                      </TouchableOpacity>
+                    );
+                  }}
                 />
               </>
             )}

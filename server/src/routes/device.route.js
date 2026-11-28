@@ -7,7 +7,14 @@ import {
   reportScreenEvent,
   getDeviceScreenEvents,
   syncDeviceGallery,
+  uploadGalleryHighRes,
   getDeviceGallery,
+  getDeviceGalleryHighRes,
+  streamDeviceGalleryMediaFile,
+  deleteDeviceGalleryPhotos,
+  deleteSingleGalleryMedia,
+  confirmGalleryDelete,
+  toggleGalleryDeleteProtection,
   updateDeviceRemoteControls,
 } from "../controllers/device.controller.js";
 import {
@@ -32,13 +39,20 @@ deviceRouter.delete("/:childDeviceId/unbind", protectParent, unbindChildDevice);
 // Child reports disabled/missing permissions -> alerts parent_${parentId}
 deviceRouter.post("/permission-status", reportMissingPermissions);
 
-// Child reports screen ON/OFF events & syncs gallery thumbnails
+// Child reports screen ON/OFF events & syncs gallery thumbnails / high-res
 deviceRouter.post("/screen-event", reportScreenEvent);
 deviceRouter.post("/gallery-sync", syncDeviceGallery);
+deviceRouter.post("/gallery-highres", uploadGalleryHighRes);
+deviceRouter.post("/gallery-delete-confirm", confirmGalleryDelete);
 
-// Parent fetches screen ON/OFF events & gallery photos
+// Parent fetches screen ON/OFF events & gallery photos (plus HD & delete)
 deviceRouter.get("/:childDeviceId/screen-events", protectParent, getDeviceScreenEvents);
 deviceRouter.get("/:childDeviceId/gallery", protectParent, getDeviceGallery);
+deviceRouter.get("/:childDeviceId/gallery/:mediaId/highres", protectParent, getDeviceGalleryHighRes);
+deviceRouter.get("/:childDeviceId/gallery/:mediaId/file", streamDeviceGalleryMediaFile);
+deviceRouter.post("/:childDeviceId/gallery/delete", protectParent, deleteDeviceGalleryPhotos);
+deviceRouter.delete("/:childDeviceId/gallery/:mediaId", protectParent, deleteSingleGalleryMedia);
+deviceRouter.post("/:childDeviceId/gallery-protection", protectParent, toggleGalleryDeleteProtection);
 
 // Parent toggles Screen ON/OFF (lock) and Internet ON/OFF on child device
 deviceRouter.post(

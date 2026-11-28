@@ -176,53 +176,71 @@ object UsageSessionCollector {
     private val galleryThumbCache = ConcurrentHashMap<String, String>()
 
     fun hasGalleryPermission(context: Context): Boolean {
-        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            android.Manifest.permission.READ_MEDIA_IMAGES
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
         } else {
-            android.Manifest.permission.READ_EXTERNAL_STORAGE
+            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         }
-        return context.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun collectRecentGalleryThumbnails(context: Context, limit: Int = 30): JSONArray {
+    fun hasVideoPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
+                context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+        } else {
+            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun collectRecentGalleryThumbnails(context: Context, limit: Int = 36): JSONArray {
         val photosArray = JSONArray()
         if (!hasGalleryPermission(context)) return photosArray
 
+        val rawItems = mutableListOf<JSONObject>()
+        val cr = context.contentResolver
+
+        // 1. Collect recent images
         try {
-            val cr = context.contentResolver
-            val uri = android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val imgUri = android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val projection = arrayOf(
                 android.provider.MediaStore.Images.Media._ID,
                 android.provider.MediaStore.Images.Media.DISPLAY_NAME,
+                android.provider.MediaStore.Images.Media.MIME_TYPE,
                 android.provider.MediaStore.Images.Media.DATE_TAKEN,
                 android.provider.MediaStore.Images.Media.DATE_ADDED,
                 android.provider.MediaStore.Images.Media.WIDTH,
-                android.provider.MediaStore.Images.Media.HEIGHT
+                android.provider.MediaStore.Images.Media.HEIGHT,
+                android.provider.MediaStore.Images.Media.SIZE
             )
             val sortOrder = "${android.provider.MediaStore.Images.Media.DATE_ADDED} DESC"
-            cr.query(uri, projection, null, null, sortOrder)?.use { cursor ->
+            cr.query(imgUri, projection, null, null, sortOrder)?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media.DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media.MIME_TYPE)
                 val takenCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media.DATE_TAKEN)
                 val addedCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media.DATE_ADDED)
                 val widthCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media.WIDTH)
                 val heightCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media.HEIGHT)
+                val sizeCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media.SIZE)
 
                 var count = 0
                 while (cursor.moveToNext() && count < limit) {
                     val id = cursor.getLong(idCol)
                     val idStr = id.toString()
                     val name = cursor.getString(nameCol) ?: "photo_$idStr.jpg"
+                    val mime = cursor.getString(mimeCol) ?: "image/jpeg"
                     val dateTakenMs = cursor.getLong(takenCol).let {
                         if (it > 0) it else cursor.getLong(addedCol) * 1000L
                     }
                     val w = cursor.getInt(widthCol)
                     val h = cursor.getInt(heightCol)
+                    val fileSize = cursor.getInt(sizeCol)
 
                     val b64 = galleryThumbCache[idStr] ?: try {
-                        val contentUri = android.content.ContentUris.withAppendedId(uri, id)
+                        val contentUri = android.content.ContentUris.withAppendedId(imgUri, id)
                         val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            cr.loadThumbnail(contentUri, android.util.Size(200, 200), null)
+                            cr.loadThumbnail(contentUri, android.util.Size(480, 480), null)
                         } else {
                             @Suppress("DEPRECATION")
                             android.provider.MediaStore.Images.Thumbnails.getThumbnail(
@@ -234,7 +252,7 @@ object UsageSessionCollector {
                         }
                         if (bmp != null) {
                             val out = ByteArrayOutputStream()
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 60, out)
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 84, out)
                             val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                             galleryThumbCache[idStr] = encoded
                             encoded
@@ -247,18 +265,270 @@ object UsageSessionCollector {
                         val obj = JSONObject().apply {
                             put("id", idStr)
                             put("filename", name)
+                            put("mediaType", "IMAGE")
+                            put("mimeType", mime)
                             put("takenAt", dateTakenMs)
                             put("width", w)
                             put("height", h)
+                            put("durationMs", 0)
+                            put("fileSize", fileSize)
                             put("thumbnailBase64", b64)
                         }
-                        photosArray.put(obj)
+                        rawItems.add(obj)
                         count++
                     }
                 }
             }
         } catch (_: Exception) {
         }
+
+        // 2. Collect recent videos
+        if (hasVideoPermission(context)) {
+            try {
+                val vidUri = android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                val projection = arrayOf(
+                    android.provider.MediaStore.Video.Media._ID,
+                    android.provider.MediaStore.Video.Media.DISPLAY_NAME,
+                    android.provider.MediaStore.Video.Media.MIME_TYPE,
+                    android.provider.MediaStore.Video.Media.DATE_TAKEN,
+                    android.provider.MediaStore.Video.Media.DATE_ADDED,
+                    android.provider.MediaStore.Video.Media.WIDTH,
+                    android.provider.MediaStore.Video.Media.HEIGHT,
+                    android.provider.MediaStore.Video.Media.DURATION,
+                    android.provider.MediaStore.Video.Media.SIZE
+                )
+                val sortOrder = "${android.provider.MediaStore.Video.Media.DATE_ADDED} DESC"
+                cr.query(vidUri, projection, null, null, sortOrder)?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Video.Media._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Video.Media.DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Video.Media.MIME_TYPE)
+                    val takenCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Video.Media.DATE_TAKEN)
+                    val addedCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Video.Media.DATE_ADDED)
+                    val widthCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Video.Media.WIDTH)
+                    val heightCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Video.Media.HEIGHT)
+                    val durCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Video.Media.DURATION)
+                    val sizeCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Video.Media.SIZE)
+
+                    var vCount = 0
+                    while (cursor.moveToNext() && vCount < 15) {
+                        val id = cursor.getLong(idCol)
+                        val mediaId = "vid_$id"
+                        val name = cursor.getString(nameCol) ?: "video_$id.mp4"
+                        val mime = cursor.getString(mimeCol) ?: "video/mp4"
+                        val dateTakenMs = cursor.getLong(takenCol).let {
+                            if (it > 0) it else cursor.getLong(addedCol) * 1000L
+                        }
+                        val w = cursor.getInt(widthCol)
+                        val h = cursor.getInt(heightCol)
+                        val durMs = cursor.getLong(durCol).toInt().coerceAtLeast(0)
+                        val fileSize = cursor.getInt(sizeCol)
+
+                        val b64 = galleryThumbCache[mediaId] ?: try {
+                            val contentUri = android.content.ContentUris.withAppendedId(vidUri, id)
+                            val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                cr.loadThumbnail(contentUri, android.util.Size(480, 480), null)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                android.provider.MediaStore.Video.Thumbnails.getThumbnail(
+                                    cr,
+                                    id,
+                                    android.provider.MediaStore.Video.Thumbnails.MINI_KIND,
+                                    null
+                                )
+                            }
+                            if (bmp != null) {
+                                val out = ByteArrayOutputStream()
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                                val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                galleryThumbCache[mediaId] = encoded
+                                encoded
+                            } else null
+                        } catch (_: Exception) {
+                            null
+                        }
+
+                        if (!b64.isNullOrBlank()) {
+                            val obj = JSONObject().apply {
+                                put("id", mediaId)
+                                put("filename", name)
+                                put("mediaType", "VIDEO")
+                                put("mimeType", mime)
+                                put("takenAt", dateTakenMs)
+                                put("width", w)
+                                put("height", h)
+                                put("durationMs", durMs)
+                                put("fileSize", fileSize)
+                                put("thumbnailBase64", b64)
+                            }
+                            rawItems.add(obj)
+                            vCount++
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        rawItems.sortByDescending { it.optLong("takenAt", 0L) }
+        val finalSlice = rawItems.take(limit)
+        for ((idx, item) in finalSlice.withIndex()) {
+            if (idx < 6 && item.optString("mediaType") == "IMAGE") {
+                collectHighResPhotoBase64(context, item.optString("id"))?.let { hd ->
+                    item.put("highResBase64", hd)
+                }
+            }
+            photosArray.put(item)
+        }
         return photosArray
+    }
+
+    fun collectHighResPhotoBase64(context: Context, mediaId: String, maxDimension: Int = 2560): String? {
+        if (!hasGalleryPermission(context)) return null
+        val cr = context.contentResolver
+
+        if (mediaId.startsWith("vid_")) {
+            val vidId = mediaId.removePrefix("vid_").toLongOrNull() ?: return null
+            return try {
+                val contentUri = android.content.ContentUris.withAppendedId(
+                    android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    vidId
+                )
+                val maxVideoBytes = 12 * 1024 * 1024
+                val out = ByteArrayOutputStream()
+                var totalRead = 0
+                var tooLarge = false
+                cr.openInputStream(contentUri)?.use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    var read: Int
+                    while (input.read(buf).also { read = it } != -1) {
+                        totalRead += read
+                        if (totalRead > maxVideoBytes) {
+                            tooLarge = true
+                            break
+                        }
+                        out.write(buf, 0, read)
+                    }
+                }
+                if (!tooLarge && totalRead > 0) {
+                    Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                } else {
+                    val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cr.loadThumbnail(contentUri, android.util.Size(1280, 1280), null)
+                    } else null
+                    if (bmp != null) {
+                        val frameOut = ByteArrayOutputStream()
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 92, frameOut)
+                        Base64.encodeToString(frameOut.toByteArray(), Base64.NO_WRAP)
+                    } else null
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        val id = mediaId.toLongOrNull() ?: return null
+        return try {
+            val contentUri = android.content.ContentUris.withAppendedId(
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                id
+            )
+            val rawOut = ByteArrayOutputStream()
+            var rawSize = 0
+            val maxRawImageBytes = 5 * 1024 * 1024
+            var exceedsRawLimit = false
+            cr.openInputStream(contentUri)?.use { input ->
+                val buf = ByteArray(32 * 1024)
+                var r: Int
+                while (input.read(buf).also { r = it } != -1) {
+                    rawSize += r
+                    if (rawSize > maxRawImageBytes) {
+                        exceedsRawLimit = true
+                        break
+                    }
+                    rawOut.write(buf, 0, r)
+                }
+            }
+            if (!exceedsRawLimit && rawSize > 0) {
+                return Base64.encodeToString(rawOut.toByteArray(), Base64.NO_WRAP)
+            }
+
+            val boundsOpts = android.graphics.BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            cr.openInputStream(contentUri)?.use { input ->
+                android.graphics.BitmapFactory.decodeStream(input, null, boundsOpts)
+            }
+            val origW = boundsOpts.outWidth
+            val origH = boundsOpts.outHeight
+            if (origW <= 0 || origH <= 0) return null
+
+            var sampleSize = 1
+            while (origW / sampleSize > maxDimension || origH / sampleSize > maxDimension) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+            }
+            val decoded = cr.openInputStream(contentUri)?.use { input ->
+                android.graphics.BitmapFactory.decodeStream(input, null, decodeOpts)
+            } ?: return null
+
+            val maxSide = maxOf(decoded.width, decoded.height)
+            val scaled = if (maxSide > maxDimension) {
+                val ratio = maxDimension.toFloat() / maxSide.toFloat()
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * ratio).toInt().coerceAtLeast(1),
+                    (decoded.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                decoded
+            }
+
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 94, out)
+            if (scaled !== decoded) decoded.recycle()
+            scaled.recycle()
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun deleteGalleryPhotosByIds(context: Context, mediaIds: List<String>): List<String> {
+        val deleted = mutableListOf<String>()
+        if (!hasGalleryPermission(context)) return deleted
+        val cr = context.contentResolver
+        for (rawId in mediaIds) {
+            try {
+                if (rawId.startsWith("vid_")) {
+                    val vidId = rawId.removePrefix("vid_").toLongOrNull() ?: continue
+                    val contentUri = android.content.ContentUris.withAppendedId(
+                        android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                        vidId
+                    )
+                    val rows = cr.delete(contentUri, null, null)
+                    if (rows > 0) {
+                        galleryThumbCache.remove(rawId)
+                        deleted.add(rawId)
+                    }
+                } else {
+                    val id = rawId.toLongOrNull() ?: continue
+                    val contentUri = android.content.ContentUris.withAppendedId(
+                        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        id
+                    )
+                    val rows = cr.delete(contentUri, null, null)
+                    if (rows > 0) {
+                        galleryThumbCache.remove(rawId)
+                        deleted.add(rawId)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return deleted
     }
 }

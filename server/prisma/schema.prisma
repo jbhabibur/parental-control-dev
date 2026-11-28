@@ -105,9 +105,10 @@ model ChildDevice {
   osVersion          String?             // Helpful for handling Android/iOS permission differences
   fcmToken           String?             @unique
   isActive           Boolean             @default(true)
-  isLocked           Boolean             @default(false) // Instant remote lock/unlock feature
-  isInternetBlocked  Boolean             @default(false) // Remote internet kill-switch
-  permissionsGranted Boolean             @default(false) // True once all child permissions granted
+  isLocked             Boolean             @default(false) // Instant remote lock/unlock feature
+  isInternetBlocked    Boolean             @default(false) // Remote internet kill-switch
+  preventGalleryDelete Boolean             @default(true)  // Prevent child from deleting gallery photos
+  permissionsGranted   Boolean             @default(false) // True once all child permissions granted
   allowAppInstall    Boolean             @default(false) // Controls whether child can install new apps
   allowUninstall     Boolean             @default(false) // Controls whether child can uninstall apps
   installMode        AppManagementMode   @default(BLOCK_ALL)
@@ -128,6 +129,7 @@ model ChildDevice {
   safeBrowsingConfig SafeBrowsingConfig?
   websiteRules       WebsiteRule[]
   browsingHistory    BrowsingHistory[]
+  galleryPhotos      ChildGalleryPhoto[]
 
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
@@ -265,4 +267,29 @@ model BrowsingHistory {
 
   @@index([childDeviceId, visitedAt])
   @@index([childDeviceId, action])
+}
+
+model ChildGalleryPhoto {
+  id              String      @id @default(uuid())
+  childDeviceId   String
+  childDevice     ChildDevice @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  mediaId         String
+  mediaType       String      @default("IMAGE")
+  mimeType        String      @default("image/jpeg")
+  filename        String
+  takenAt         BigInt      @default(0)
+  width           Int         @default(0)
+  height          Int         @default(0)
+  durationMs      Int         @default(0)
+  fileSize        Int         @default(0)
+  thumbnailBase64 String
+  highResBase64   String?
+  filePath        String?
+  pendingDelete   Boolean     @default(false)
+  deletedAt       DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@unique([childDeviceId, mediaId])
+  @@index([childDeviceId, deletedAt, takenAt])
 }

@@ -703,7 +703,10 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
         </View>
 
         {/* Package Pill & Live Temporary Access Countdown */}
-        {item.packageName ? (
+        {item.packageName ||
+        (item.requestStatus === 'APPROVED' &&
+          item.approvalType === 'TEMPORARY' &&
+          item.expiresAt) ? (
           <View
             style={{
               flexDirection: 'row',
@@ -713,14 +716,21 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
               gap: 6,
             }}
           >
-            <View style={styles.packagePill}>
-              <Text
-                style={[styles.packageTag, { fontSize: rFont(11, screenWidth) }]}
-                numberOfLines={1}
-              >
-                {item.packageName}
-              </Text>
-            </View>
+            {item.packageName ? (
+              <View style={styles.packagePill}>
+                <Text
+                  style={[
+                    styles.packageTag,
+                    { fontSize: rFont(11, screenWidth) },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {item.packageName}
+                </Text>
+              </View>
+            ) : (
+              <View />
+            )}
 
             {item.requestStatus === 'APPROVED' &&
               item.approvalType === 'TEMPORARY' &&

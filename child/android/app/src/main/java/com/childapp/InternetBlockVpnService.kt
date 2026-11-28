@@ -68,6 +68,12 @@ class InternetBlockVpnService : VpnService() {
                 .addDnsServer("127.0.0.1")
                 .setMtu(1500)
 
+            // Keep ChildApp exempt so it can still receive "Internet ON" from Parent.
+            try {
+                builder.addDisallowedApplication(packageName)
+            } catch (_: Exception) {
+            }
+
             vpnInterface = builder.establish()
             isRunning = vpnInterface != null
         } catch (_: Exception) {

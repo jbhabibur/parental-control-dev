@@ -201,7 +201,57 @@ export const getParentDashboard = async (req, res) => {
         } = device;
 
         const screenState = getScreenEvents(device.id);
-        const galleryData = getGalleryPhotos(device.id);
+        const dbGalleryRows = await prisma.childGalleryPhoto.findMany({
+          where: {
+            childDeviceId: device.id,
+            deletedAt: null,
+            pendingDelete: false,
+          },
+          orderBy: { takenAt: "desc" },
+          take: 6,
+          select: {
+            mediaId: true,
+            filename: true,
+            mediaType: true,
+            mimeType: true,
+            takenAt: true,
+            width: true,
+            height: true,
+            durationMs: true,
+            fileSize: true,
+            thumbnailBase64: true,
+            highResBase64: true,
+            filePath: true,
+          },
+        });
+        const dbGalleryTotal = await prisma.childGalleryPhoto.count({
+          where: {
+            childDeviceId: device.id,
+            deletedAt: null,
+            pendingDelete: false,
+          },
+        });
+        const fallbackGallery = getGalleryPhotos(device.id);
+        const galleryPreview =
+          dbGalleryRows.length > 0
+            ? dbGalleryRows.map((r) => ({
+                id: r.mediaId,
+                filename: r.filename,
+                mediaType: r.mediaType || "IMAGE",
+                mimeType: r.mimeType || "image/jpeg",
+                takenAt: Number(r.takenAt || 0),
+                width: r.width || 0,
+                height: r.height || 0,
+                durationMs: Number(r.durationMs || 0),
+                fileSize: Number(r.fileSize || 0),
+                thumbnailBase64: r.thumbnailBase64,
+                hasHighRes: Boolean(r.highResBase64 || r.filePath),
+                fileUrl:
+                  r.filePath || r.highResBase64
+                    ? `/api/device/${device.id}/gallery/${encodeURIComponent(r.mediaId)}/file`
+                    : null,
+              }))
+            : fallbackGallery.photos.slice(0, 6);
 
         return {
           ...deviceMeta,
@@ -209,11 +259,12 @@ export const getParentDashboard = async (req, res) => {
           uninstallMode: device.uninstallMode || "BLOCK_ALL",
           isDeviceOwner: Boolean(device.isDeviceOwner),
           isInternetBlocked: Boolean(device.isInternetBlocked),
+          preventGalleryDelete: Boolean(device.preventGalleryDelete ?? true),
           screenState,
           gallerySummary: {
-            total: galleryData.photos.length,
-            updatedAt: galleryData.updatedAt,
-            preview: galleryData.photos.slice(0, 6),
+            total: dbGalleryTotal || fallbackGallery.photos.length,
+            updatedAt: dbGalleryRows.length > 0 ? new Date().toISOString() : fallbackGallery.updatedAt,
+            preview: galleryPreview,
           },
           permissionRequests: allRequests,
           appSummary: {

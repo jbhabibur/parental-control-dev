@@ -1,6 +1,7 @@
 package com.childapp
 
 import android.Manifest
+import android.app.Activity
 import android.app.AppOpsManager
 import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
@@ -18,6 +19,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process
@@ -25,6 +27,7 @@ import android.provider.Settings
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -41,6 +44,29 @@ import java.util.concurrent.Executors
 
 class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
+
+    companion object {
+        private const val VPN_REQUEST_CODE = 9104
+    }
+
+    private var pendingVpnPromise: Promise? = null
+
+    init {
+        reactContext.addActivityEventListener(object : BaseActivityEventListener() {
+            override fun onActivityResult(
+                activity: Activity,
+                requestCode: Int,
+                resultCode: Int,
+                data: Intent?
+            ) {
+                if (requestCode == VPN_REQUEST_CODE) {
+                    val granted = resultCode == Activity.RESULT_OK || VpnService.prepare(reactContext) == null
+                    pendingVpnPromise?.resolve(granted)
+                    pendingVpnPromise = null
+                }
+            }
+        })
+    }
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
@@ -435,6 +461,12 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 "APPROVAL_REQUIRED"
             }
 
+            val installUnlockUntilMs = if (policyMap.hasKey("installUnlockUntilMs") && !policyMap.isNull("installUnlockUntilMs")) {
+                policyMap.getDouble("installUnlockUntilMs").toLong()
+            } else {
+                PolicyStore.installUnlockUntilMs
+            }
+
             val rulesJson = if (policyMap.hasKey("appLimitRulesJson") && !policyMap.isNull("appLimitRulesJson")) {
                 policyMap.getString("appLimitRulesJson") ?: "[]"
             } else {
@@ -527,6 +559,7 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 allowUninst = allowUninstall,
                 instMode = installMode,
                 uninstMode = uninstallMode,
+                instUnlockUntilMs = installUnlockUntilMs,
                 alwaysAllowed = alwaysAllowedSet,
                 blocked = blockedSet,
                 allowed = allowedSet,
@@ -706,6 +739,7 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 putBoolean("isDeviceAdmin", deviceAdmin)
                 putBoolean("isBatteryOptimizationIgnored", batteryIgnored)
                 putBoolean("canPostNotifications", notificationsAllowed)
+                putBoolean("canVpn", VpnService.prepare(reactContext) == null)
             }
             promise.resolve(map)
         } catch (e: Exception) {
@@ -751,6 +785,29 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
         } catch (_: Exception) {
             val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             reactContext.startActivity(fallback)
+        }
+    }
+
+    @ReactMethod
+    fun requestVpnPermission(promise: Promise) {
+        try {
+            val prepareIntent = VpnService.prepare(reactContext)
+            if (prepareIntent == null) {
+                promise.resolve(true)
+                return
+            }
+            val activity = reactContext.currentActivity
+            if (activity != null) {
+                pendingVpnPromise?.resolve(false)
+                pendingVpnPromise = promise
+                activity.startActivityForResult(prepareIntent, VPN_REQUEST_CODE)
+            } else {
+                prepareIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                reactContext.startActivity(prepareIntent)
+                promise.resolve(false)
+            }
+        } catch (e: Exception) {
+            promise.reject("VPN_PERMISSION_ERROR", e.message, e)
         }
     }
 
@@ -858,7 +915,7 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun getRecentGalleryPhotos(limit: Int = 30, promise: Promise) {
+    fun getRecentGalleryPhotos(limit: Int = 36, promise: Promise) {
         ioExecutor.execute {
             try {
                 val arr = UsageSessionCollector.collectRecentGalleryThumbnails(reactContext, limit)
@@ -868,16 +925,53 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                     val map = Arguments.createMap().apply {
                         putString("id", obj.optString("id"))
                         putString("filename", obj.optString("filename"))
+                        putString("mediaType", obj.optString("mediaType", "IMAGE"))
+                        putString("mimeType", obj.optString("mimeType", "image/jpeg"))
                         putDouble("takenAt", obj.optDouble("takenAt"))
                         putInt("width", obj.optInt("width"))
                         putInt("height", obj.optInt("height"))
+                        putInt("durationMs", obj.optInt("durationMs", 0))
+                        putInt("fileSize", obj.optInt("fileSize", 0))
                         putString("thumbnailBase64", obj.optString("thumbnailBase64"))
+                        if (obj.has("highResBase64")) {
+                            putString("highResBase64", obj.optString("highResBase64"))
+                        }
                     }
                     writable.pushMap(map)
                 }
                 promise.resolve(writable)
             } catch (e: Exception) {
                 promise.reject("GALLERY_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun getGalleryPhotoHighRes(mediaId: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val b64 = UsageSessionCollector.collectHighResPhotoBase64(reactContext, mediaId)
+                promise.resolve(b64)
+            } catch (e: Exception) {
+                promise.reject("GALLERY_HIGHRES_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun deleteGalleryPhotos(mediaIds: ReadableArray, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val ids = mutableListOf<String>()
+                for (i in 0 until mediaIds.size()) {
+                    mediaIds.getString(i)?.let { ids.add(it) }
+                }
+                val deleted = UsageSessionCollector.deleteGalleryPhotosByIds(reactContext, ids)
+                val writable = Arguments.createArray()
+                deleted.forEach { writable.pushString(it) }
+                promise.resolve(writable)
+            } catch (e: Exception) {
+                promise.reject("GALLERY_DELETE_ERROR", e.message, e)
             }
         }
     }

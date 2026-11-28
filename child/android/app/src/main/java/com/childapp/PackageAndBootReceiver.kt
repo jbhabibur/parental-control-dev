@@ -48,6 +48,7 @@ class PackageAndBootReceiver : BroadcastReceiver() {
                 val addedPkg = intent.data?.schemeSpecificPart ?: return
                 if (!isReplacing && addedPkg.isNotBlank()) {
                     ioExecutor.execute {
+                        PolicyStore.markNewlyInstalledPackageBlocked(context, addedPkg)
                         PolicyStore.enforceUninstallProtectionForSinglePackage(context, addedPkg)
                     }
                 }

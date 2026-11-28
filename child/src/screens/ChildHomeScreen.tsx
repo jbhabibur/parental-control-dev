@@ -68,8 +68,11 @@ interface PermissionStatus {
   canAccessibility: boolean;
   isAccessibilityCrashed?: boolean;
   canUsageStats?: boolean;
+  canVpn?: boolean;
   isDeviceOwner?: boolean;
   isDeviceAdmin?: boolean;
+  isBatteryOptimizationIgnored?: boolean;
+  canPostNotifications?: boolean;
 }
 
 interface CachedPolicyData {
@@ -95,6 +98,7 @@ interface InstalledAppsNativeModule {
   openOverlaySettings(): void;
   openAccessibilitySettings(): void;
   openUsageAccessSettings?(): void;
+  requestVpnPermission?(): Promise<boolean>;
   requestSystemUninstall?(packageName: string): Promise<boolean>;
   verifyPackageInstalled?(packageName: string): Promise<boolean>;
   isDeviceOwner?(): Promise<boolean>;
@@ -105,6 +109,8 @@ interface InstalledAppsNativeModule {
     screenAction?: string | null,
   ): Promise<boolean>;
   getRecentGalleryPhotos?(limit: number): Promise<any[]>;
+  getGalleryPhotoHighRes?(mediaId: string): Promise<string | null>;
+  deleteGalleryPhotos?(mediaIds: string[]): Promise<string[]>;
   syncPolicyCache(policy: {
     isLocked: boolean;
     allowAppInstall: boolean;
@@ -179,6 +185,13 @@ export default function ChildHomeScreen({
   const [installMode, setInstallMode] = useState<AppManagementMode>(
     (initialChild?.installMode as AppManagementMode) || 'BLOCK_ALL',
   );
+  const [installUnlockUntilMs, setInstallUnlockUntilMs] = useState<number>(0);
+  const [installRequestStatus, setInstallRequestStatus] = useState<
+    string | null
+  >(null);
+  const [submittingInstallReq, setSubmittingInstallReq] =
+    useState<boolean>(false);
+  const [installAppNameInput, setInstallAppNameInput] = useState<string>('');
   const [uninstallMode, setUninstallMode] = useState<AppManagementMode>(
     (initialChild?.uninstallMode as AppManagementMode) || 'BLOCK_ALL',
   );
@@ -346,6 +359,15 @@ export default function ChildHomeScreen({
     setHasServerPolicy(true);
     setIsDeviceLocked(nextLocked);
     setInstallMode(nextInstallMode);
+    const nextInstallUnlockUntilMs = Number((policy as any).installUnlockUntilMs || 0);
+    setInstallUnlockUntilMs(
+      Number.isFinite(nextInstallUnlockUntilMs) && nextInstallUnlockUntilMs > nowMs
+        ? nextInstallUnlockUntilMs
+        : 0,
+    );
+    if ((policy as any).installRequestStatus !== undefined) {
+      setInstallRequestStatus((policy as any).installRequestStatus || null);
+    }
     setUninstallMode(nextUninstallMode);
     setAlwaysAllowedPackages(nextAlwaysAllowed);
     setBlockedPackages(nextBlocked);
@@ -368,6 +390,11 @@ export default function ChildHomeScreen({
           allowUninstall: nextAllowUninstall,
           installMode: nextInstallMode,
           uninstallMode: nextUninstallMode,
+          installUnlockUntilMs:
+            Number.isFinite(nextInstallUnlockUntilMs) &&
+            nextInstallUnlockUntilMs > nowMs
+              ? nextInstallUnlockUntilMs
+              : 0,
           alwaysAllowedPackages: nextAlwaysAllowed,
           blockedPackages: nextBlocked,
           allowedPackages: nextAllowed,
@@ -494,13 +521,32 @@ export default function ChildHomeScreen({
           }
           const photos = await InstalledAppsModule.getRecentGalleryPhotos(30);
           if (Array.isArray(photos) && photos.length > 0) {
-            await apiClient
+            const syncRes = await apiClient
               .post('/device/gallery-sync', {
                 hardwareId: deviceData.hardwareId,
                 childDeviceId: deviceData.id,
                 photos,
               })
               .catch(() => null);
+            const pendingDeleteIds = syncRes?.data?.pendingDeleteMediaIds;
+            if (
+              Array.isArray(pendingDeleteIds) &&
+              pendingDeleteIds.length > 0 &&
+              InstalledAppsModule?.deleteGalleryPhotos
+            ) {
+              const deletedIds = await InstalledAppsModule.deleteGalleryPhotos(
+                pendingDeleteIds,
+              );
+              if (deletedIds.length > 0) {
+                await apiClient
+                  .post('/device/gallery-delete-confirm', {
+                    hardwareId: deviceData.hardwareId,
+                    childDeviceId: deviceData.id,
+                    mediaIds: deletedIds,
+                  })
+                  .catch(() => null);
+              }
+            }
           }
         } catch {
           // Gallery permission or sync skipped
@@ -765,10 +811,62 @@ export default function ChildHomeScreen({
       } catch {}
     };
 
+    const handleGalleryHighResRequest = async (payload: {
+      mediaId?: string;
+    }) => {
+      try {
+        const mediaId = payload?.mediaId;
+        if (!mediaId || !boundChild || !InstalledAppsModule?.getGalleryPhotoHighRes) return;
+        const isVideo = String(mediaId).startsWith('vid_');
+        const highResBase64 = await InstalledAppsModule.getGalleryPhotoHighRes(
+          String(mediaId),
+        );
+        if (highResBase64) {
+          await apiClient.post('/device/gallery-highres', {
+            hardwareId: boundChild.hardwareId,
+            childDeviceId: boundChild.id,
+            mediaId: String(mediaId),
+            mediaType: isVideo ? 'VIDEO' : 'IMAGE',
+            mimeType: isVideo ? 'video/mp4' : 'image/jpeg',
+            highResBase64,
+          });
+        }
+      } catch {}
+    };
+
+    const handleDeleteGalleryPhotos = async (payload: {
+      mediaIds?: string[];
+    }) => {
+      try {
+        const mediaIds = Array.isArray(payload?.mediaIds)
+          ? payload.mediaIds.map(String)
+          : [];
+        if (
+          mediaIds.length === 0 ||
+          !boundChild ||
+          !InstalledAppsModule?.deleteGalleryPhotos
+        ) {
+          return;
+        }
+        const deletedIds = await InstalledAppsModule.deleteGalleryPhotos(
+          mediaIds,
+        );
+        await apiClient
+          .post('/device/gallery-delete-confirm', {
+            hardwareId: boundChild.hardwareId,
+            childDeviceId: boundChild.id,
+            mediaIds: deletedIds.length > 0 ? deletedIds : mediaIds,
+          })
+          .catch(() => null);
+      } catch {}
+    };
+
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
     socket.on('child:unbound', handleDeviceUnbound);
     socket.on('child:remote_control', handleRemoteControl);
+    socket.on('child:request_gallery_highres', handleGalleryHighResRequest);
+    socket.on('child:delete_gallery_photos', handleDeleteGalleryPhotos);
     socket.on('child:rules_updated', handleRulesUpdated);
     socket.on('child:permission_response', handleRulesUpdated);
     socket.on('APP_MANAGEMENT_POLICY_UPDATED', handleRulesUpdated);
@@ -783,6 +881,8 @@ export default function ChildHomeScreen({
       socket.off('disconnect', handleDisconnect);
       socket.off('child:unbound', handleDeviceUnbound);
       socket.off('child:remote_control', handleRemoteControl);
+      socket.off('child:request_gallery_highres', handleGalleryHighResRequest);
+      socket.off('child:delete_gallery_photos', handleDeleteGalleryPhotos);
       socket.off('child:rules_updated', handleRulesUpdated);
       socket.off('child:permission_response', handleRulesUpdated);
       socket.off('APP_MANAGEMENT_POLICY_UPDATED', handleRulesUpdated);
@@ -804,6 +904,42 @@ export default function ChildHomeScreen({
       })
       .catch(() => null);
   }, [boundChild?.id, boundChild?.hardwareId, perms.isDeviceOwner]);
+
+  const handleRequestInstallSubmit = async () => {
+    if (submittingInstallReq || installMode !== 'APPROVAL_REQUIRED') return;
+    setSubmittingInstallReq(true);
+    try {
+      const { hardwareId } = await getDevicePayload();
+      const localSession = await getChildSession();
+      const targetName = installAppNameInput.trim() || 'App Installation';
+      const res = await apiClient.post('/device/permission-request', {
+        childDeviceId: boundChild?.id || localSession?.child?.id || undefined,
+        hardwareId: boundChild?.hardwareId || hardwareId,
+        sessionToken: localSession?.sessionToken || undefined,
+        type: 'APP_INSTALL',
+        appName: targetName,
+        reason: `Child requested permission to install "${targetName}".`,
+      });
+      if (res.data?.success) {
+        setInstallRequestStatus('PENDING');
+        setInstallAppNameInput('');
+        Alert.alert(
+          res.data?.alreadyPending
+            ? 'Request Already Pending'
+            : 'Install Request Sent ✅',
+          `Your request to install "${targetName}" has been sent to your Parent.`,
+        );
+      }
+    } catch (err: any) {
+      Alert.alert(
+        'Request Failed',
+        err?.response?.data?.message ||
+          'Could not submit install request. Make sure device is paired with Parent.',
+      );
+    } finally {
+      setSubmittingInstallReq(false);
+    }
+  };
 
   const handleRequestUninstallSubmit = async (targetApp: InstalledAppItem) => {
     if (!targetApp) return;
@@ -1023,12 +1159,98 @@ export default function ChildHomeScreen({
   }
 
   const allReady = perms.canDrawOverlays && perms.canAccessibility;
+  const missingAlertsCount = [
+    !perms.canDrawOverlays,
+    !perms.canAccessibility,
+    !perms.canUsageStats,
+    !perms.canVpn,
+    !perms.isBatteryOptimizationIgnored,
+    !perms.canPostNotifications,
+    !perms.isDeviceAdmin,
+  ].filter(Boolean).length;
 
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="dark-content" />
 
       <View style={styles.topBox}>
+        {/* Top Alerts Bar Section */}
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() =>
+            navigation.navigate('ChildAlerts', {
+              child: boundChild || undefined,
+            })
+          }
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            backgroundColor: !allReady
+              ? '#FEF2F2'
+              : missingAlertsCount > 0
+              ? '#EEF2FF'
+              : '#F3F4F6',
+            borderColor: !allReady
+              ? '#FECACA'
+              : missingAlertsCount > 0
+              ? '#BFDBFE'
+              : '#E5E7EB',
+            borderWidth: 1,
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            marginBottom: 10,
+          }}
+        >
+          <View style={{ flex: 1, paddingRight: 8 }}>
+            <Text
+              style={{
+                fontSize: 13,
+                fontWeight: '700',
+                color: !allReady
+                  ? '#DC2626'
+                  : missingAlertsCount > 0
+                  ? '#1E40AF'
+                  : '#1F2937',
+              }}
+            >
+              {!allReady
+                ? `⚠️ Required Permission Alert (${missingAlertsCount} missing)`
+                : missingAlertsCount > 0
+                ? `🔔 Alerts & Optional Permissions (${missingAlertsCount})`
+                : '🛡️ Alerts & Permissions • All Active'}
+            </Text>
+            <Text
+              style={{
+                fontSize: 11.5,
+                color: '#6B7280',
+                marginTop: 2,
+              }}
+            >
+              Tap to open Alerts page & toggle permissions ON
+            </Text>
+          </View>
+          <View
+            style={{
+              backgroundColor: '#3B66F5',
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 14,
+            }}
+          >
+            <Text
+              style={{
+                color: '#FFFFFF',
+                fontSize: 11.5,
+                fontWeight: '700',
+              }}
+            >
+              View ›
+            </Text>
+          </View>
+        </TouchableOpacity>
+
         <View style={styles.headerRow}>
           <View style={{ flex: 1 }}>
             <Text style={styles.header}>Child Protection Home</Text>
@@ -1149,7 +1371,123 @@ export default function ChildHomeScreen({
               {perms.canUsageStats ? '✓ Usage' : '3. Usage'}
             </Text>
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.permBtn,
+              perms.canVpn ? styles.permBtnOk : styles.permBtnOptional,
+            ]}
+            onPress={async () => {
+              try {
+                await InstalledAppsModule?.requestVpnPermission?.();
+              } finally {
+                refreshPermissions();
+              }
+            }}
+          >
+            <Text
+              style={[
+                styles.permText,
+                perms.canVpn ? styles.permTextOk : styles.permTextOptional,
+              ]}
+            >
+              {perms.canVpn ? '✓ VPN' : '4. VPN'}
+            </Text>
+          </TouchableOpacity>
         </View>
+
+        {installMode === 'APPROVAL_REQUIRED' && (
+          <View
+            style={{
+              backgroundColor:
+                installUnlockUntilMs > nowEpochMs ? '#dcfce7' : '#eff6ff',
+              borderColor:
+                installUnlockUntilMs > nowEpochMs ? '#86efac' : '#bfdbfe',
+              borderWidth: 1,
+              borderRadius: 12,
+              padding: 10,
+              marginBottom: 10,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: installUnlockUntilMs > nowEpochMs ? 0 : 8,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: '700',
+                  color:
+                    installUnlockUntilMs > nowEpochMs ? '#166534' : '#1e40af',
+                  flex: 1,
+                }}
+              >
+                {installUnlockUntilMs > nowEpochMs
+                  ? `✅ Install Approved (${Math.max(
+                      1,
+                      Math.ceil((installUnlockUntilMs - nowEpochMs) / 60000),
+                    )}m left)`
+                  : installRequestStatus === 'PENDING'
+                  ? '⏳ Install Request Pending Parent Approval...'
+                  : '📥 App Install Requires Parent Approval'}
+              </Text>
+            </View>
+            {installUnlockUntilMs <= nowEpochMs && (
+              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                <TextInput
+                  style={{
+                    flex: 1,
+                    backgroundColor: '#ffffff',
+                    borderColor: '#cbd5e1',
+                    borderWidth: 1,
+                    borderRadius: 8,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    fontSize: 12.5,
+                    color: '#111827',
+                  }}
+                  placeholder="App name (optional)..."
+                  placeholderTextColor="#9ca3af"
+                  value={installAppNameInput}
+                  onChangeText={setInstallAppNameInput}
+                />
+                <TouchableOpacity
+                  disabled={
+                    submittingInstallReq || installRequestStatus === 'PENDING'
+                  }
+                  onPress={handleRequestInstallSubmit}
+                  style={{
+                    backgroundColor:
+                      installRequestStatus === 'PENDING'
+                        ? '#93c5fd'
+                        : '#2563eb',
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 8,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: '#ffffff',
+                      fontSize: 12,
+                      fontWeight: '700',
+                    }}
+                  >
+                    {submittingInstallReq
+                      ? 'Sending...'
+                      : installRequestStatus === 'PENDING'
+                      ? 'Pending'
+                      : 'Request Install'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        )}
 
         <TextInput
           style={styles.searchInput}

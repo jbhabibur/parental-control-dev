@@ -28,6 +28,9 @@ object PolicyStore {
 
     @Volatile
     var isInternetBlocked: Boolean = false
+
+    @Volatile
+    var preventGalleryDelete: Boolean = true
         private set
 
     @Volatile
@@ -40,6 +43,10 @@ object PolicyStore {
 
     @Volatile
     var installMode: String = "BLOCK_ALL"
+        private set
+
+    @Volatile
+    var installUnlockUntilMs: Long = 0L
         private set
 
     @Volatile
@@ -164,9 +171,11 @@ object PolicyStore {
         hasServerPolicy = prefs.getBoolean("hasServerPolicy", false)
         isDeviceLocked = prefs.getBoolean("isDeviceLocked", false)
         isInternetBlocked = prefs.getBoolean("isInternetBlocked", false)
+        preventGalleryDelete = prefs.getBoolean("preventGalleryDelete", true)
         allowAppInstall = prefs.getBoolean("allowAppInstall", false)
         allowUninstall = prefs.getBoolean("allowUninstall", false)
         installMode = prefs.getString("installMode", "BLOCK_ALL") ?: "BLOCK_ALL"
+        installUnlockUntilMs = prefs.getLong("installUnlockUntilMs", 0L)
         uninstallMode = prefs.getString("uninstallMode", "BLOCK_ALL") ?: "BLOCK_ALL"
 
         alwaysAllowedPackages = readSetFromPrefs(prefs, "alwaysAllowedJson", "alwaysAllowedPackages")
@@ -307,9 +316,9 @@ object PolicyStore {
             } catch (_: Exception) {
             }
 
-            // Apply OS user restrictions for App Installation based on installMode
+            // Apply OS user restrictions for App Installation based on installMode / temporary approval
             try {
-                if (installMode == "BLOCK_ALL" || installMode == "APPROVAL_REQUIRED") {
+                if (!isInstallAllowedNow()) {
                     dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_APPS)
                     dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
                 } else {
@@ -499,35 +508,81 @@ object PolicyStore {
     }
 
     /**
+     * Fallback protection when Device Owner is absent: if a new package is installed while
+     * installMode != "ALLOW_ALL", immediately add it to blockedPackages so it cannot be opened.
+     */
+    @Synchronized
+    fun markNewlyInstalledPackageBlocked(context: Context, packageName: String) {
+        try {
+            ensureInitialized(context)
+            val appCtx = context.applicationContext
+            if (packageName == appCtx.packageName) return
+            if (CrashSafeAppFilter.isCrashSafeApp(appCtx, packageName)) return
+            if (isInstallAllowedNow()) return
+            if (alwaysAllowedPackages.contains(packageName) || allowedPackages.contains(packageName)) return
+
+            if (!blockedPackages.contains(packageName)) {
+                val updated = blockedPackages.toMutableSet().apply { add(packageName) }
+                blockedPackages = updated
+                appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("blockedJson", setToJson(updated))
+                    .apply()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
      * Checks if any local 10-minute uninstall approvals have expired and immediately re-applies
      * DevicePolicyManager.setUninstallBlocked(admin, pkg, true) even if the device is offline.
      */
     @Synchronized
     fun checkAndExpireLocalUninstallUnlocks(context: Context) {
         ensureInitialized(context)
-        if (uninstallUnlocks.isEmpty()) return
-
         val now = System.currentTimeMillis()
-        val expiredPkgs = uninstallUnlocks.filterValues { it <= now }.keys
-        if (expiredPkgs.isEmpty()) return
+        var changed = false
+        var installExpired = false
+        var expiredPkgs: Set<String> = emptySet()
 
-        val remainingUnlocks = uninstallUnlocks.filterValues { it > now }
-        val updatedStatuses = uninstallRequestStatusByPkg.toMutableMap()
-        for (pkg in expiredPkgs) {
-            if (updatedStatuses[pkg] == "APPROVED") {
-                updatedStatuses[pkg] = "EXPIRED"
+        if (installUnlockUntilMs in 1L..now) {
+            installUnlockUntilMs = 0L
+            installExpired = true
+            changed = true
+            try {
+                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong("installUnlockUntilMs", 0L)
+                    .apply()
+            } catch (_: Exception) {}
+        }
+
+        if (uninstallUnlocks.isNotEmpty()) {
+            expiredPkgs = uninstallUnlocks.filterValues { it <= now }.keys
+            if (expiredPkgs.isNotEmpty()) {
+                val remainingUnlocks = uninstallUnlocks.filterValues { it > now }
+                val updatedStatuses = uninstallRequestStatusByPkg.toMutableMap()
+                for (pkg in expiredPkgs) {
+                    if (updatedStatuses[pkg] == "APPROVED") {
+                        updatedStatuses[pkg] = "EXPIRED"
+                    }
+                }
+                uninstallUnlocks = remainingUnlocks
+                uninstallRequestStatusByPkg = updatedStatuses.toMap()
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                prefs.edit()
+                    .putString("uninstallUnlocksJson", longMapToJson(uninstallUnlocks))
+                    .putString("uninstallRequestStatusJson", stringMapToJson(uninstallRequestStatusByPkg))
+                    .commit()
+                changed = true
             }
         }
 
-        uninstallUnlocks = remainingUnlocks
-        uninstallRequestStatusByPkg = updatedStatuses.toMap()
+        if (!changed) return
 
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString("uninstallUnlocksJson", longMapToJson(uninstallUnlocks))
-            .putString("uninstallRequestStatusJson", stringMapToJson(uninstallRequestStatusByPkg))
-            .commit()
-
+        if (installExpired) {
+            enforceUninstallProtection(context)
+        }
         for (pkg in expiredPkgs) {
             enforceUninstallProtectionForSinglePackage(context, pkg)
         }
@@ -596,6 +651,7 @@ object PolicyStore {
         allowUninst: Boolean,
         instMode: String = "APPROVAL_REQUIRED",
         uninstMode: String = "APPROVAL_REQUIRED",
+        instUnlockUntilMs: Long = installUnlockUntilMs,
         alwaysAllowed: Set<String>,
         blocked: Set<String>,
         allowed: Set<String>,
@@ -650,6 +706,11 @@ object PolicyStore {
         allowAppInstall = allowInstall
         allowUninstall = allowUninst
         installMode = instMode.ifBlank { "BLOCK_ALL" }
+        installUnlockUntilMs = if (installMode == "APPROVAL_REQUIRED" && instUnlockUntilMs > System.currentTimeMillis()) {
+            instUnlockUntilMs
+        } else {
+            0L
+        }
         uninstallMode = uninstMode.ifBlank { "BLOCK_ALL" }
         alwaysAllowedPackages = cleanAlways
         blockedPackages = cleanBlocked
@@ -671,6 +732,7 @@ object PolicyStore {
             .putBoolean("allowAppInstall", allowInstall)
             .putBoolean("allowUninstall", allowUninst)
             .putString("installMode", installMode)
+            .putLong("installUnlockUntilMs", installUnlockUntilMs)
             .putString("uninstallMode", uninstallMode)
             .putString("alwaysAllowedJson", setToJson(cleanAlways))
             .putString("blockedJson", setToJson(cleanBlocked))
@@ -716,20 +778,29 @@ object PolicyStore {
         // 1. Screen OFF / Lock or Screen ON / Wake
         try {
             val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            val admin = ChildDeviceAdminReceiver.getComponentName(appCtx)
             val isOwner = dpm.isDeviceOwnerApp(appCtx.packageName)
+            val isAdmin = dpm.isAdminActive(admin)
             if (locked || screenAction == "OFF") {
-                if (isOwner) {
+                if (isOwner || isAdmin) {
                     dpm.lockNow()
                 }
             } else if ((!locked && wasLocked) || screenAction == "ON") {
                 val pm = appCtx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
                 @Suppress("DEPRECATION")
                 val wl = pm.newWakeLock(
-                    android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
-                        android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    android.os.PowerManager.FULL_WAKE_LOCK or
+                        android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        android.os.PowerManager.ON_AFTER_RELEASE,
                     "ParentalControl:ScreenWakeLock"
                 )
                 wl.acquire(3000L)
+                try {
+                    val wakeIntent = Intent(appCtx, ScreenWakeActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    appCtx.startActivity(wakeIntent)
+                } catch (_: Exception) {
+                }
             }
         } catch (_: Exception) {}
 
@@ -744,6 +815,16 @@ object PolicyStore {
                 } else {
                     dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_WIFI)
                     dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS)
+                }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                    try {
+                        dpm.setAlwaysOnVpnPackage(
+                            admin,
+                            if (internetBlocked) appCtx.packageName else null,
+                            false
+                        )
+                    } catch (_: Exception) {
+                    }
                 }
             }
             if (internetBlocked) {
@@ -783,8 +864,38 @@ object PolicyStore {
             saveDeviceCredentials(context, serverBaseUrl, devId, hwId, sessionToken)
         }
 
+        val remoteInstallUnlockUntilMs = data.optLong("installUnlockUntilMs", 0L)
+        installUnlockUntilMs = remoteInstallUnlockUntilMs
+        try {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong("installUnlockUntilMs", remoteInstallUnlockUntilMs)
+                .apply()
+        } catch (_: Exception) {}
+
         val remoteLocked = data.optBoolean("isLocked", false)
         val remoteInternetBlocked = data.optBoolean("isInternetBlocked", false)
+        val remotePreventGalleryDelete = data.optBoolean("preventGalleryDelete", true)
+        preventGalleryDelete = remotePreventGalleryDelete
+        try {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("preventGalleryDelete", remotePreventGalleryDelete)
+                .apply()
+        } catch (_: Exception) {}
+
+        val pendingDeleteArr = data.optJSONArray("pendingDeleteGalleryIds")
+        if (pendingDeleteArr != null && pendingDeleteArr.length() > 0) {
+            val ids = mutableListOf<String>()
+            for (i in 0 until pendingDeleteArr.length()) {
+                val id = pendingDeleteArr.optString(i, "")
+                if (id.isNotBlank()) ids.add(id)
+            }
+            if (ids.isNotEmpty()) {
+                UsageSessionCollector.deleteGalleryPhotosByIds(context.applicationContext, ids)
+            }
+        }
+
         if (remoteLocked != isDeviceLocked || remoteInternetBlocked != isInternetBlocked) {
             applyRemoteDeviceControls(
                 context,
@@ -801,6 +912,7 @@ object PolicyStore {
             allowUninst = data.optBoolean("allowUninstall", false),
             instMode = data.optString("installMode", installMode),
             uninstMode = data.optString("uninstallMode", uninstallMode),
+            instUnlockUntilMs = remoteInstallUnlockUntilMs,
             alwaysAllowed = alwaysSet,
             blocked = blockedSet,
             allowed = allowedSet,
@@ -821,6 +933,14 @@ object PolicyStore {
             if (!s.isNullOrBlank()) set.add(s)
         }
         return set
+    }
+
+    fun isInstallAllowedNow(): Boolean {
+        if (installMode == "ALLOW_ALL") return true
+        if (installMode == "APPROVAL_REQUIRED" && installUnlockUntilMs > System.currentTimeMillis()) {
+            return true
+        }
+        return false
     }
 
     fun isTemporarilyUnlockedNow(pkg: String): Boolean {

@@ -148,13 +148,14 @@ export const broadcastUpdatedDevicePolicies = async (
         allowUninstall: true,
         installMode: true,
         uninstallMode: true,
+        installUnlockUntil: true,
         isDeviceOwner: true,
       },
     }),
     prisma.permissionRequest.findMany({
       where: {
         childDeviceId: deviceId,
-        type: { in: ["APP_ACCESS", "APP_UNINSTALL"] },
+        type: { in: ["APP_ACCESS", "APP_UNINSTALL", "APP_INSTALL"] },
       },
       orderBy: { createdAt: "desc" },
       take: 60,
@@ -168,7 +169,12 @@ export const broadcastUpdatedDevicePolicies = async (
   );
   const latestStatusByPkg = new Map();
   const uninstallRequestStatusByPkg = {};
+  let installRequestStatus = null;
   for (const r of pendingReqs) {
+    if (r.type === "APP_INSTALL") {
+      if (!installRequestStatus) installRequestStatus = r.status;
+      continue;
+    }
     if (!r.packageName) continue;
     if (r.type === "APP_ACCESS" && !latestStatusByPkg.has(r.packageName)) {
       latestStatusByPkg.set(r.packageName, r.status);
@@ -199,6 +205,11 @@ export const broadcastUpdatedDevicePolicies = async (
     enrichedApps,
   } = computeEffectiveAppLists(installed, activeRules);
 
+  const installUnlockUntilMs = deviceState?.installUnlockUntil
+    ? new Date(deviceState.installUnlockUntil).getTime()
+    : 0;
+  const isInstallUnlockedNow = installUnlockUntilMs > Date.now();
+
   const cacheablePolicy = {
     deviceId,
     hardwareId,
@@ -208,6 +219,11 @@ export const broadcastUpdatedDevicePolicies = async (
     allowUninstall: Boolean(deviceState?.allowUninstall),
     installMode: deviceState?.installMode || "BLOCK_ALL",
     uninstallMode: deviceState?.uninstallMode || "BLOCK_ALL",
+    installUnlockUntilMs: isInstallUnlockedNow ? installUnlockUntilMs : 0,
+    installRequestStatus:
+      installRequestStatus === "APPROVED" && !isInstallUnlockedNow
+        ? "EXPIRED"
+        : installRequestStatus,
     isDeviceOwner: Boolean(deviceState?.isDeviceOwner),
     apps: enrichedApps,
     systemProtectedPackages,

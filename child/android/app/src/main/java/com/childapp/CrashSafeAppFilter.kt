@@ -27,6 +27,7 @@ object CrashSafeAppFilter {
         "com.google.android.apps.safetyhub",
         "com.google.android.permissioncontroller",
         "com.android.permissioncontroller",
+        "com.android.vpndialogs",
         "com.miui.securitycenter",
         "com.miui.home",
         "com.mi.android.globallauncher",
@@ -40,6 +41,7 @@ object CrashSafeAppFilter {
         "com.vivo.launcher",
         "com.huawei.android.launcher",
         "com.oneplus.launcher",
+        "com.transsion.hilauncher",
         "com.google.android.inputmethod.latin",
         "com.samsung.android.honeyboard",
         "ridmik.keyboard",
@@ -54,8 +56,24 @@ object CrashSafeAppFilter {
         "android",
         "com.android.systemui",
         "com.google.android.permissioncontroller",
-        "com.android.permissioncontroller"
+        "com.android.permissioncontroller",
+        "com.android.vpndialogs",
+        "com.transsion.smartpanel",
+        "com.transsion.personalizedService.hios",
+        "com.coloros.smartsidebar",
+        "com.oplus.smartsidebar",
+        "com.samsung.android.app.cocktailbarservice",
+        "com.vivo.smartmultiwindow"
     )
+
+    private fun isOemSidePanelPackage(packageName: String): Boolean {
+        val lower = packageName.lowercase()
+        return lower.contains("smartpanel") ||
+            lower.contains("smartsidebar") ||
+            lower.contains("cocktailbarservice") ||
+            lower.contains("smartmultiwindow") ||
+            lower.contains("personalizedservice.hios")
+    }
 
     fun isHomeLauncher(context: Context, packageName: String?): Boolean {
         if (packageName.isNullOrEmpty()) return false
@@ -128,6 +146,7 @@ object CrashSafeAppFilter {
         if (packageName.isNullOrEmpty()) return true
         if (packageName in backgroundSystemWindowPackages) return true
         if (packageName.lowercase().contains("systemui")) return true
+        if (isOemSidePanelPackage(packageName)) return true
         if (isInputMethodPackage(context, packageName)) return true
         return false
     }
@@ -140,6 +159,8 @@ object CrashSafeAppFilter {
         if (packageName.isNullOrEmpty()) return true
         if (packageName == context.packageName) return true
         if (packageName in exactSafePackages) return true
+        if (packageName in backgroundSystemWindowPackages) return true
+        if (isOemSidePanelPackage(packageName)) return true
         if (packageName == getDefaultDialerPackage(context)) return true
         if (isHomeLauncher(context, packageName)) return true
         if (isInputMethodPackage(context, packageName)) return true
@@ -158,6 +179,7 @@ object CrashSafeAppFilter {
             lower.contains("inputmethod") ||
             lower.contains("keyboard") ||
             lower.contains("permissioncontroller") ||
+            lower.contains("vpndialogs") ||
             lower.contains("cellbroadcastreceiver") ||
             lower.contains("ext.services") ||
             lower.contains("ext.shared")

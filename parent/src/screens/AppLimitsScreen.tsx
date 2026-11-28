@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   View,
   Image,
@@ -11,6 +11,7 @@ import {
   FlatList,
   StyleSheet,
   Alert,
+  ActivityIndicator,
   useWindowDimensions,
   PixelRatio,
 } from 'react-native';
@@ -50,7 +51,6 @@ export interface AppLimitRulePayload {
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AppLimits'>;
 
-// Responsive helpers adapted to screen width
 const BASE_WIDTH = 375;
 
 const rScale = (size: number, screenWidth: number, factor = 0.5): number => {
@@ -84,9 +84,9 @@ const TIME_SLOTS = [
 const formatMinutes = (mins: number) => {
   const h = Math.floor(mins / 60);
   const m = mins % 60;
-  if (h > 0 && m > 0) return `${h} h ${m} m`;
-  if (h > 0) return `${h} h`;
-  return `${m} m`;
+  if (h > 0 && m > 0) return `${h}h ${m}m`;
+  if (h > 0) return `${h}h`;
+  return `${m}m`;
 };
 
 const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
@@ -95,63 +95,87 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
   const isSmallScreen = screenWidth < 360;
   const isTablet = screenWidth >= 768;
   const contentMaxWidth = isTablet ? 640 : undefined;
-  const hPad = rScale(isSmallScreen ? 12 : 16, screenWidth);
+  const hPad = rScale(isSmallScreen ? 16 : 22, screenWidth);
 
   const device = route.params?.device as ChildDeviceItem;
   const existingRule = route.params?.existingRule as
     | AppLimitRulePayload
     | undefined;
 
-  const userApps = useMemo(
+  // Dynamic live state synced from backend Prisma
+  const [liveApps, setLiveApps] = useState<ChildAppItem[]>(
     () => (device?.installedApps || []).filter(app => !app.isSystemApp),
-    [device?.installedApps],
+  );
+  const [liveRules, setLiveRules] = useState<AppLimitRulePayload[]>(
+    () => (Array.isArray((device as any)?.appLimitRules) ? (device as any).appLimitRules : []),
+  );
+  const [liveBlockedPkgs, setLiveBlockedPkgs] = useState<string[]>(
+    () =>
+      Array.isArray(route.params?.blockedPackages)
+        ? route.params.blockedPackages
+        : (device?.installedApps || [])
+            .filter(a => a.isBlocked && !a.isAlwaysAllowed)
+            .map(a => a.packageName),
+  );
+  const [liveAlwaysAllowedPkgs, setLiveAlwaysAllowedPkgs] = useState<string[]>(
+    () =>
+      Array.isArray(route.params?.alwaysAllowedPackages)
+        ? route.params.alwaysAllowedPackages
+        : (device?.installedApps || [])
+            .filter(a => a.isAlwaysAllowed)
+            .map(a => a.packageName),
+  );
+  const [todayUsageByPkg, setTodayUsageByPkg] = useState<Record<string, number>>(
+    () => ((device as any)?.todayUsageByPackage || {}),
+  );
+  const [childGps, setChildGps] = useState<{
+    lat: number | null;
+    lng: number | null;
+  }>({
+    lat: (device as any)?.lastLatitude ?? null,
+    lng: (device as any)?.lastLongitude ?? null,
+  });
+  const [loadingSync, setLoadingSync] = useState(false);
+  const [savingRule, setSavingRule] = useState(false);
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(
+    existingRule?.id || null,
   );
 
-  const blockedPackagesSet = useMemo(() => {
-    if (Array.isArray(route.params?.blockedPackages)) {
-      return new Set(route.params.blockedPackages);
-    }
-    return new Set(
-      userApps
-        .filter(app => app.isBlocked && !app.isAlwaysAllowed)
-        .map(app => app.packageName),
-    );
-  }, [route.params?.blockedPackages, userApps]);
+  const userApps = useMemo(
+    () => liveApps.filter(app => !app.isSystemApp),
+    [liveApps],
+  );
 
-  const alwaysAllowedPackagesSet = useMemo(() => {
-    if (Array.isArray(route.params?.alwaysAllowedPackages)) {
-      return new Set(route.params.alwaysAllowedPackages);
-    }
-    return new Set(
-      userApps.filter(app => app.isAlwaysAllowed).map(app => app.packageName),
-    );
-  }, [route.params?.alwaysAllowedPackages, userApps]);
+  const blockedPackagesSet = useMemo(
+    () => new Set(liveBlockedPkgs),
+    [liveBlockedPkgs],
+  );
+  const alwaysAllowedPackagesSet = useMemo(
+    () => new Set(liveAlwaysAllowedPkgs),
+    [liveAlwaysAllowedPkgs],
+  );
 
-  // Condition 3: Only apps that are NEITHER in Always Allowed NOR in Blocked Apps can receive App Limits
-  const isAppEligibleForLimit = (packageName: string): boolean => {
-    return (
-      !alwaysAllowedPackagesSet.has(packageName) &&
-      !blockedPackagesSet.has(packageName)
-    );
-  };
+  const isAppEligibleForLimit = useCallback(
+    (packageName: string): boolean => {
+      return (
+        !alwaysAllowedPackagesSet.has(packageName) &&
+        !blockedPackagesSet.has(packageName)
+      );
+    },
+    [alwaysAllowedPackagesSet, blockedPackagesSet],
+  );
 
-  // 1. Remark
+  // Form states matching Prisma AppLimitRule
   const [remark, setRemark] = useState(existingRule?.remark || '');
-
-  // 2. Limit Type (Default: Total Time Limit)
   const [limitType, setLimitType] = useState<LimitType>(
     existingRule?.limitType || 'TOTAL_TIME',
   );
-
-  // 3. Customize Days
   const [dayPreset, setDayPreset] = useState<DayPreset>(
     existingRule?.dayPreset || 'EVERY_DAY',
   );
   const [customDays, setCustomDays] = useState<string[]>(
     existingRule?.customDays || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
   );
-
-  // 4. Time / Duration States
   const [totalMinutes, setTotalMinutes] = useState<number>(
     existingRule?.totalMinutes || 60,
   );
@@ -164,8 +188,6 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
   const [downtimeEnd, setDowntimeEnd] = useState(
     existingRule?.downtimeEnd || '07:00 AM',
   );
-
-  // 5. Geofence (includes geofenceLatitude & geofenceLongitude per Prisma AppLimitRule model)
   const [geofenceEnabled, setGeofenceEnabled] = useState<boolean>(
     existingRule?.geofenceEnabled || false,
   );
@@ -189,8 +211,10 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
   const [geofenceRadiusMeters, setGeofenceRadiusMeters] = useState<number>(
     existingRule?.geofenceRadiusMeters || 200,
   );
+  const [isActiveRule, setIsActiveRule] = useState<boolean>(
+    existingRule?.isActive !== false,
+  );
 
-  // 6. Selected Apps (supports both pre-hydrated apps array and backend targetPackages)
   const [selectedApps, setSelectedApps] = useState<ChildAppItem[]>(() => {
     if (Array.isArray(existingRule?.apps) && existingRule.apps.length > 0) {
       return existingRule.apps;
@@ -209,9 +233,187 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
   const [durationTargetPkg, setDurationTargetPkg] = useState<
     'TOTAL' | string | null
   >(null);
+  const [customMinuteInput, setCustomMinuteInput] = useState('');
   const [downtimePickerTarget, setDowntimePickerTarget] = useState<
     'START' | 'END' | null
   >(null);
+
+  const fetchLimitsFromBackend = useCallback(async () => {
+    if (!device?.id) return;
+    setLoadingSync(true);
+    try {
+      const res = await apiClient.get(`/app-management/${device.id}/limits`);
+      const data = res.data?.data;
+      if (data) {
+        if (Array.isArray(data.installedApps)) {
+          setLiveApps(data.installedApps);
+        }
+        if (Array.isArray(data.rules)) {
+          setLiveRules(data.rules);
+        }
+        if (Array.isArray(data.blockedPackages)) {
+          setLiveBlockedPkgs(data.blockedPackages);
+        }
+        if (Array.isArray(data.alwaysAllowedPackages)) {
+          setLiveAlwaysAllowedPkgs(data.alwaysAllowedPackages);
+        }
+        if (data.todayUsageByPackage && typeof data.todayUsageByPackage === 'object') {
+          setTodayUsageByPkg(data.todayUsageByPackage);
+        }
+        if (data.lastLatitude != null || data.lastLongitude != null) {
+          setChildGps({
+            lat: data.lastLatitude ?? null,
+            lng: data.lastLongitude ?? null,
+          });
+        }
+      }
+    } catch {
+      // keep existing fallback state
+    } finally {
+      setLoadingSync(false);
+    }
+  }, [device?.id]);
+
+  useEffect(() => {
+    fetchLimitsFromBackend();
+  }, [fetchLimitsFromBackend]);
+
+  useEffect(() => {
+    if (!device?.id) return;
+    const handlePolicyUpdate = (payload: any) => {
+      if (payload?.deviceId && payload.deviceId !== device.id) return;
+      fetchLimitsFromBackend();
+    };
+    const handleUsageSync = (payload: any) => {
+      if (payload?.deviceId !== device.id || !payload?.todayUsageByPackage) return;
+      setTodayUsageByPkg(prev => ({
+        ...prev,
+        ...payload.todayUsageByPackage,
+      }));
+    };
+    socket.on('APP_LIMIT_UPSERTED', handlePolicyUpdate);
+    socket.on('APP_LIMIT_DELETED', handlePolicyUpdate);
+    socket.on('APP_MANAGEMENT_POLICY_UPDATED', handlePolicyUpdate);
+    socket.on('parent:usage_synced', handleUsageSync);
+    return () => {
+      socket.off('APP_LIMIT_UPSERTED', handlePolicyUpdate);
+      socket.off('APP_LIMIT_DELETED', handlePolicyUpdate);
+      socket.off('APP_MANAGEMENT_POLICY_UPDATED', handlePolicyUpdate);
+      socket.off('parent:usage_synced', handleUsageSync);
+    };
+  }, [device?.id, fetchLimitsFromBackend]);
+
+  const loadRuleIntoForm = (rule: AppLimitRulePayload) => {
+    setEditingRuleId(rule.id);
+    setRemark(rule.remark || '');
+    setLimitType((rule.limitType as LimitType) || 'TOTAL_TIME');
+    setDayPreset((rule.dayPreset as DayPreset) || 'EVERY_DAY');
+    setCustomDays(
+      Array.isArray(rule.customDays) && rule.customDays.length > 0
+        ? rule.customDays
+        : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+    );
+    setTotalMinutes(Number(rule.totalMinutes || 60));
+    setIndividualLimits(
+      rule.individualLimits && typeof rule.individualLimits === 'object'
+        ? rule.individualLimits
+        : {},
+    );
+    setDowntimeStart(rule.downtimeStart || '10:00 PM');
+    setDowntimeEnd(rule.downtimeEnd || '07:00 AM');
+    setGeofenceEnabled(Boolean(rule.geofenceEnabled));
+    setGeofenceName(rule.geofenceName || 'Home / School Zone');
+    setGeofenceLatitude(
+      rule.geofenceLatitude != null ? String(rule.geofenceLatitude) : '',
+    );
+    setGeofenceLongitude(
+      rule.geofenceLongitude != null ? String(rule.geofenceLongitude) : '',
+    );
+    setGeofenceRadiusMeters(Number(rule.geofenceRadiusMeters || 200));
+    setIsActiveRule(rule.isActive !== false);
+
+    if (Array.isArray(rule.apps) && rule.apps.length > 0) {
+      setSelectedApps(rule.apps);
+    } else if (Array.isArray(rule.targetPackages)) {
+      setSelectedApps(
+        userApps.filter(a => rule.targetPackages!.includes(a.packageName)),
+      );
+    }
+  };
+
+  const resetFormForNewRule = () => {
+    setEditingRuleId(null);
+    setRemark('');
+    setLimitType('TOTAL_TIME');
+    setDayPreset('EVERY_DAY');
+    setCustomDays(['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
+    setTotalMinutes(60);
+    setIndividualLimits({});
+    setDowntimeStart('10:00 PM');
+    setDowntimeEnd('07:00 AM');
+    setGeofenceEnabled(false);
+    setGeofenceName('Home / School Zone');
+    setGeofenceRadiusMeters(200);
+    setIsActiveRule(true);
+    setSelectedApps([]);
+  };
+
+  const handleToggleRuleActive = async (rule: AppLimitRulePayload) => {
+    if (!device?.id) return;
+    const nextState = rule.isActive === false;
+    setLiveRules(prev =>
+      prev.map(r => (r.id === rule.id ? { ...r, isActive: nextState } : r)),
+    );
+    try {
+      await apiClient.post(`/app-management/${device.id}/limits`, {
+        ...rule,
+        targetPackages:
+          rule.targetPackages ||
+          (Array.isArray(rule.apps) ? rule.apps.map(a => a.packageName) : []),
+        isActive: nextState,
+      });
+    } catch {
+      try {
+        await apiClient.patch(
+          `/app-management/${device.id}/limits/${rule.id}/toggle`,
+          { isActive: nextState },
+        );
+      } catch {
+        fetchLimitsFromBackend();
+      }
+    }
+  };
+
+  const handleDeleteRule = (rule: AppLimitRulePayload) => {
+    if (!device?.id) return;
+    Alert.alert(
+      'Delete App Limit Rule',
+      `Are you sure you want to delete "${rule.remark || rule.limitType}"?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await apiClient.delete(
+                `/app-management/${device.id}/limits/${rule.id}`,
+              );
+              setLiveRules(prev => prev.filter(r => r.id !== rule.id));
+              if (editingRuleId === rule.id) {
+                resetFormForNewRule();
+              }
+            } catch (err: any) {
+              Alert.alert(
+                'Delete Failed',
+                err?.response?.data?.message || 'Could not delete rule.',
+              );
+            }
+          },
+        },
+      ],
+    );
+  };
 
   const toggleCustomDay = (day: string) => {
     setCustomDays(prev =>
@@ -256,7 +458,6 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
     );
     setSelectedApps(updatedApps);
 
-    // Initialize default 60m for any newly added app in Individual mode
     setIndividualLimits(prev => {
       const next = { ...prev };
       updatedApps.forEach(app => {
@@ -302,7 +503,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         : null;
 
     const rulePayload: AppLimitRulePayload = {
-      id: existingRule?.id || `limit_${Date.now()}`,
+      id: editingRuleId || `limit_${Date.now()}`,
       remark: remark.trim(),
       limitType,
       dayPreset,
@@ -318,11 +519,12 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
       geofenceRadiusMeters,
       apps: eligibleSelectedApps,
       targetPackages,
-      isActive: true,
+      isActive: isActiveRule,
     };
 
-    if (device?.id) {
-      try {
+    setSavingRule(true);
+    try {
+      if (device?.id) {
         const res = await apiClient.post(
           `/app-management/${device.id}/limits`,
           rulePayload,
@@ -330,44 +532,55 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         if (res.data?.data?.id) {
           rulePayload.id = res.data.data.id;
         }
-      } catch (err: any) {
-        if (err?.response?.data?.code === 'INVALID_LIMIT_TARGET_APPS') {
-          Alert.alert(
-            'Cannot Set Limit',
-            err.response.data.message ||
-              'Limits can only be set on apps not in Always Allowed or Blocked Apps.',
-          );
-          return;
-        }
-        if (socket.connected) {
-          socket.emit('parent:save_app_limits', {
-            deviceId: device.id,
-            rule: rulePayload,
-          });
-        }
       }
+      if (route.params?.onSaveRule) {
+        route.params.onSaveRule(rulePayload);
+      }
+      await fetchLimitsFromBackend();
+      navigation.goBack();
+    } catch (err: any) {
+      if (err?.response?.data?.code === 'INVALID_LIMIT_TARGET_APPS') {
+        Alert.alert(
+          'Cannot Set Limit',
+          err.response.data.message ||
+            'Limits can only be set on apps not in Always Allowed or Blocked Apps.',
+        );
+        return;
+      }
+      if (socket.connected && device?.id) {
+        socket.emit('parent:save_app_limits', {
+          deviceId: device.id,
+          rule: rulePayload,
+        });
+        if (route.params?.onSaveRule) {
+          route.params.onSaveRule(rulePayload);
+        }
+        navigation.goBack();
+        return;
+      }
+      Alert.alert(
+        'Save Failed',
+        err?.response?.data?.message || 'Failed to save app limit rule.',
+      );
+    } finally {
+      setSavingRule(false);
     }
-
-    if (route.params?.onSaveRule) {
-      route.params.onSaveRule(rulePayload);
-    }
-
-    navigation.goBack();
   };
 
   const dayPillSize = rScale(isSmallScreen ? 32 : 38, screenWidth);
   const radioSize = rScale(22, screenWidth);
-  const appIconSize = rScale(34, screenWidth);
+  const appIconSize = rScale(36, screenWidth);
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Top Header */}
+      {/* Top Bar styled like SignUpScreen */}
       <View
         style={[
-          styles.header,
+          styles.topBar,
           {
             paddingHorizontal: hPad,
-            paddingVertical: rScale(12, screenWidth),
+            paddingTop: rScale(8, screenWidth),
+            paddingBottom: rScale(10, screenWidth),
             maxWidth: contentMaxWidth,
             width: '100%',
             alignSelf: 'center',
@@ -376,77 +589,178 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
       >
         <TouchableOpacity
           onPress={() => navigation.goBack()}
-          style={styles.headerBtn}
+          style={styles.iconButton}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
-          <Text
-            style={[styles.backArrow, { fontSize: rFont(22, screenWidth) }]}
-          >
+          <Text style={[styles.backIcon, { fontSize: rFont(24, screenWidth) }]}>
             ←
           </Text>
         </TouchableOpacity>
 
-        <Text
-          style={[styles.headerTitle, { fontSize: rFont(18, screenWidth) }]}
-          numberOfLines={1}
-        >
-          App Limits
-        </Text>
-
-        <TouchableOpacity
-          onPress={handleDone}
-          style={styles.headerBtn}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-        >
-          <Text style={[styles.doneText, { fontSize: rFont(16, screenWidth) }]}>
-            Done
-          </Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          {loadingSync && <ActivityIndicator size="small" color="#3B66F5" />}
+          <TouchableOpacity
+            onPress={handleDone}
+            disabled={savingRule}
+            style={styles.topDonePill}
+          >
+            <Text
+              style={[styles.topDoneText, { fontSize: rFont(13.5, screenWidth) }]}
+            >
+              {savingRule ? 'Saving...' : 'Save Rule'}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.scrollContent,
           {
             paddingHorizontal: hPad,
-            paddingBottom: rScale(36, screenWidth),
+            paddingBottom: rScale(40, screenWidth),
             maxWidth: contentMaxWidth,
             width: '100%',
             alignSelf: 'center',
           },
         ]}
       >
-        {/* 1. Remark Card */}
-        <View
+        {/* Title & Subtitle matching SignUpScreen */}
+        <Text
           style={[
-            styles.card,
-            { paddingHorizontal: rScale(isSmallScreen ? 12 : 16, screenWidth) },
+            styles.pageTitle,
+            { fontSize: rFont(isSmallScreen ? 24 : 27, screenWidth) },
           ]}
         >
-          <View style={styles.remarkRow}>
-            <Text
-              style={[
-                styles.remarkLabel,
-                { fontSize: rFont(15.5, screenWidth) },
-              ]}
-            >
-              Remark
-            </Text>
-            <TextInput
-              style={[styles.remarkInput, { fontSize: rFont(15, screenWidth) }]}
-              placeholder="Optional"
-              placeholderTextColor="#9CA3AF"
-              value={remark}
-              onChangeText={setRemark}
-            />
+          App Limits & Schedules
+        </Text>
+        <Text
+          style={[
+            styles.pageSubtitle,
+            {
+              fontSize: rFont(14, screenWidth),
+              marginBottom: rScale(18, screenWidth),
+            },
+          ]}
+        >
+          Manage real-time daily screen limits, per-app timers, downtime
+          windows, and geofence rules for {device?.deviceName || 'Child Device'}.
+        </Text>
+
+        {/* Live Saved Rules Section from Prisma */}
+        {liveRules.length > 0 && (
+          <View style={{ marginBottom: 18 }}>
+            <View style={styles.sectionHeaderRow}>
+              <Text
+                style={[styles.label, { fontSize: rFont(15, screenWidth), marginBottom: 0 }]}
+              >
+                Active & Saved Rules ({liveRules.length})
+              </Text>
+              {editingRuleId && (
+                <TouchableOpacity onPress={resetFormForNewRule}>
+                  <Text style={styles.linkText}>+ Create New</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {liveRules.map(rule => {
+              const isEditingThis = editingRuleId === rule.id;
+              const targetCount =
+                rule.targetPackages?.length || rule.apps?.length || 0;
+              return (
+                <View
+                  key={rule.id}
+                  style={[
+                    styles.savedRuleCard,
+                    isEditingThis && styles.savedRuleCardEditing,
+                  ]}
+                >
+                  <View style={styles.savedRuleTopRow}>
+                    <View style={{ flex: 1, paddingRight: 10 }}>
+                      <Text
+                        style={[
+                          styles.savedRuleTitle,
+                          { fontSize: rFont(14.5, screenWidth) },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {rule.remark ||
+                          (rule.limitType === 'TOTAL_TIME'
+                            ? `Total Limit (${formatMinutes(rule.totalMinutes || 60)})`
+                            : rule.limitType === 'INDIVIDUAL_TIME'
+                            ? 'Individual App Limits'
+                            : `Downtime (${rule.downtimeStart} - ${rule.downtimeEnd})`)}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.savedRuleSub,
+                          { fontSize: rFont(12, screenWidth) },
+                        ]}
+                      >
+                        {rule.limitType.replace('_', ' ')} • {rule.dayPreset} •{' '}
+                        {targetCount} app{targetCount === 1 ? '' : 's'}
+                        {rule.geofenceEnabled ? ` • 📍 ${rule.geofenceName}` : ''}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={rule.isActive !== false}
+                      onValueChange={() => handleToggleRuleActive(rule)}
+                      trackColor={{ false: '#D1D5DB', true: '#93C5FD' }}
+                      thumbColor={
+                        rule.isActive !== false ? '#3B66F5' : '#F9FAFB'
+                      }
+                    />
+                  </View>
+
+                  <View style={styles.savedRuleActionRow}>
+                    <TouchableOpacity
+                      style={styles.ruleActionPill}
+                      onPress={() => loadRuleIntoForm(rule)}
+                    >
+                      <Text style={styles.ruleActionEditText}>
+                        {isEditingThis ? 'Editing Now' : 'Edit Rule'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[
+                        styles.ruleActionPill,
+                        { backgroundColor: '#FEE2E2' },
+                      ]}
+                      onPress={() => handleDeleteRule(rule)}
+                    >
+                      <Text style={styles.ruleActionDeleteText}>Delete</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })}
           </View>
-        </View>
+        )}
+
+        {/* 1. Remark Input matching SignUpScreen */}
+        <Text style={[styles.label, { fontSize: rFont(15, screenWidth) }]}>
+          Rule Name / Remark
+        </Text>
+        <TextInput
+          style={[
+            styles.input,
+            {
+              paddingHorizontal: rScale(16, screenWidth),
+              paddingVertical: rScale(13, screenWidth),
+              fontSize: rFont(15, screenWidth),
+              marginBottom: rScale(18, screenWidth),
+            },
+          ]}
+          placeholder="e.g. School Night Limit / Gaming Cap"
+          placeholderTextColor="#9CA3AF"
+          value={remark}
+          onChangeText={setRemark}
+        />
 
         {/* 2. Limit Type */}
-        <Text
-          style={[styles.sectionLabel, { fontSize: rFont(13.5, screenWidth) }]}
-        >
+        <Text style={[styles.label, { fontSize: rFont(15, screenWidth) }]}>
           Limit Type
         </Text>
         <View
@@ -455,7 +769,6 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             { paddingHorizontal: rScale(isSmallScreen ? 12 : 16, screenWidth) },
           ]}
         >
-          {/* Option 1: Total Time Limit */}
           <TouchableOpacity
             style={styles.radioOptionRow}
             activeOpacity={0.7}
@@ -465,7 +778,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
               <Text
                 style={[
                   styles.optionTitle,
-                  { fontSize: rFont(15.5, screenWidth) },
+                  { fontSize: rFont(15, screenWidth) },
                 ]}
               >
                 Total Time Limit
@@ -479,8 +792,8 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                   },
                 ]}
               >
-                Limit the total daily usage for the selected apps. Once the time
-                is up, your approval is needed for more time.
+                Combined daily usage cap across all selected apps. Blocks access
+                on Child device once total time is reached.
               </Text>
             </View>
             <View
@@ -509,7 +822,6 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
 
           <View style={styles.divider} />
 
-          {/* Option 2: Individual App Limits */}
           <TouchableOpacity
             style={styles.radioOptionRow}
             activeOpacity={0.7}
@@ -519,7 +831,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
               <Text
                 style={[
                   styles.optionTitle,
-                  { fontSize: rFont(15.5, screenWidth) },
+                  { fontSize: rFont(15, screenWidth) },
                 ]}
               >
                 Individual App Limits
@@ -533,8 +845,8 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                   },
                 ]}
               >
-                Set a custom time limit for each selected app. Approval is
-                required when an app's time is up.
+                Set a custom daily minute allowance for each selected app
+                individually.
               </Text>
             </View>
             <View
@@ -563,7 +875,6 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
 
           <View style={styles.divider} />
 
-          {/* Option 3: Downtime */}
           <TouchableOpacity
             style={styles.radioOptionRow}
             activeOpacity={0.7}
@@ -573,10 +884,10 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
               <Text
                 style={[
                   styles.optionTitle,
-                  { fontSize: rFont(15.5, screenWidth) },
+                  { fontSize: rFont(15, screenWidth) },
                 ]}
               >
-                Downtime
+                Downtime Schedule
               </Text>
               <Text
                 style={[
@@ -587,8 +898,8 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                   },
                 ]}
               >
-                Schedule a downtime, during which access to the app requires
-                your permission.
+                Block selected apps during a scheduled time window (e.g. bedtime
+                or study hours).
               </Text>
             </View>
             <View
@@ -616,11 +927,14 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
           </TouchableOpacity>
         </View>
 
-        {/* 3. Customize Days (Calendar Schedule) */}
+        {/* 3. Customize Days */}
         <Text
-          style={[styles.sectionLabel, { fontSize: rFont(13.5, screenWidth) }]}
+          style={[
+            styles.label,
+            { fontSize: rFont(15, screenWidth), marginTop: 18 },
+          ]}
         >
-          Customize Days
+          Active Days
         </Text>
         <View
           style={[
@@ -633,7 +947,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
               { key: 'EVERY_DAY', label: 'Every day' },
               { key: 'MON_TO_FRI', label: 'Monday to Friday' },
               { key: 'SAT_AND_SUN', label: 'Saturday and Sunday' },
-              { key: 'CUSTOMIZE', label: 'Customize' },
+              { key: 'CUSTOMIZE', label: 'Customize Days' },
             ] as { key: DayPreset; label: string }[]
           ).map((item, idx) => (
             <View key={item.key}>
@@ -646,7 +960,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 <Text
                   style={[
                     styles.dayLabel,
-                    { fontSize: rFont(15.5, screenWidth) },
+                    { fontSize: rFont(15, screenWidth) },
                   ]}
                 >
                   {item.label}
@@ -677,7 +991,6 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             </View>
           ))}
 
-          {/* Calendar Day Pills shown when 'Customize' is selected */}
           {dayPreset === 'CUSTOMIZE' && (
             <View style={styles.calendarDaysRow}>
               {WEEK_DAYS.map(day => {
@@ -718,58 +1031,73 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
           )}
         </View>
 
-        {/* 4. Dynamic Time Configuration Card (Changes based on Limit Type) */}
+        {/* 4. Time Configuration */}
         {limitType === 'TOTAL_TIME' && (
-          <View
-            style={[
-              styles.card,
-              {
-                marginTop: rScale(14, screenWidth),
-                paddingHorizontal: rScale(isSmallScreen ? 12 : 16, screenWidth),
-              },
-            ]}
-          >
-            <TouchableOpacity
-              style={styles.timeRow}
-              activeOpacity={0.7}
-              onPress={() => setDurationTargetPkg('TOTAL')}
+          <>
+            <Text
+              style={[
+                styles.label,
+                { fontSize: rFont(15, screenWidth), marginTop: 18 },
+              ]}
             >
-              <Text
-                style={[
-                  styles.timeLabel,
-                  { fontSize: rFont(15.5, screenWidth) },
-                ]}
+              Daily Total Allowance
+            </Text>
+            <View
+              style={[
+                styles.card,
+                {
+                  paddingHorizontal: rScale(
+                    isSmallScreen ? 12 : 16,
+                    screenWidth,
+                  ),
+                },
+              ]}
+            >
+              <TouchableOpacity
+                style={styles.timeRow}
+                activeOpacity={0.7}
+                onPress={() => {
+                  setCustomMinuteInput(String(totalMinutes));
+                  setDurationTargetPkg('TOTAL');
+                }}
               >
-                Time
-              </Text>
-              <View style={styles.timeValueRight}>
                 <Text
                   style={[
-                    styles.timeValueText,
+                    styles.timeLabel,
                     { fontSize: rFont(15, screenWidth) },
                   ]}
                 >
-                  {formatMinutes(totalMinutes)}
+                  Total Daily Time
                 </Text>
-                <Text
-                  style={[styles.chevron, { fontSize: rFont(19, screenWidth) }]}
-                >
-                  ›
-                </Text>
-              </View>
-            </TouchableOpacity>
-          </View>
+                <View style={styles.timeValueRight}>
+                  <Text
+                    style={[
+                      styles.timeValueText,
+                      { fontSize: rFont(15, screenWidth) },
+                    ]}
+                  >
+                    {formatMinutes(totalMinutes)}
+                  </Text>
+                  <Text
+                    style={[styles.chevron, { fontSize: rFont(19, screenWidth) }]}
+                  >
+                    ›
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            </View>
+          </>
         )}
 
         {limitType === 'DOWNTIME' && (
           <>
             <Text
               style={[
-                styles.sectionLabel,
-                { fontSize: rFont(13.5, screenWidth) },
+                styles.label,
+                { fontSize: rFont(15, screenWidth), marginTop: 18 },
               ]}
             >
-              Downtime Schedule
+              Downtime Window
             </Text>
             <View
               style={[
@@ -789,7 +1117,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 <Text
                   style={[
                     styles.timeLabel,
-                    { fontSize: rFont(15.5, screenWidth) },
+                    { fontSize: rFont(15, screenWidth) },
                   ]}
                 >
                   From (Start Time)
@@ -823,7 +1151,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 <Text
                   style={[
                     styles.timeLabel,
-                    { fontSize: rFont(15.5, screenWidth) },
+                    { fontSize: rFont(15, screenWidth) },
                   ]}
                 >
                   To (End Time)
@@ -853,9 +1181,12 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
 
         {/* 5. Geofence */}
         <Text
-          style={[styles.sectionLabel, { fontSize: rFont(13.5, screenWidth) }]}
+          style={[
+            styles.label,
+            { fontSize: rFont(15, screenWidth), marginTop: 18 },
+          ]}
         >
-          Geofence
+          Geofence Zone
         </Text>
         <View
           style={[
@@ -865,21 +1196,36 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         >
           <View style={styles.geofenceHeaderRow}>
             <Text
-              style={[styles.timeLabel, { fontSize: rFont(15.5, screenWidth) }]}
+              style={[styles.timeLabel, { fontSize: rFont(15, screenWidth) }]}
             >
-              Geofence Area
+              Apply Only Inside Geofence
             </Text>
             <Switch
               value={geofenceEnabled}
               onValueChange={setGeofenceEnabled}
               trackColor={{ false: '#D1D5DB', true: '#93C5FD' }}
-              thumbColor={geofenceEnabled ? '#2563EB' : '#F9FAFB'}
+              thumbColor={geofenceEnabled ? '#3B66F5' : '#F9FAFB'}
             />
           </View>
 
           {geofenceEnabled && (
             <View style={styles.geofenceDetails}>
               <View style={styles.divider} />
+              {childGps.lat != null && childGps.lng != null && (
+                <TouchableOpacity
+                  style={styles.useCurrentGpsBtn}
+                  onPress={() => {
+                    setGeofenceLatitude(String(childGps.lat));
+                    setGeofenceLongitude(String(childGps.lng));
+                  }}
+                >
+                  <Text style={styles.useCurrentGpsText}>
+                    📍 Use Child's Last Known GPS ({childGps.lat.toFixed(4)},{' '}
+                    {childGps.lng.toFixed(4)})
+                  </Text>
+                </TouchableOpacity>
+              )}
+
               <View style={styles.geoInputRow}>
                 <Text
                   style={[
@@ -970,7 +1316,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                         styles.radiusChip,
                         {
                           paddingHorizontal: rScale(
-                            isSmallScreen ? 8 : 10,
+                            isSmallScreen ? 8 : 11,
                             screenWidth,
                           ),
                         },
@@ -995,114 +1341,129 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             </View>
           )}
         </View>
-        <Text
-          style={[
-            styles.helperCaption,
-            {
-              fontSize: rFont(12, screenWidth),
-              lineHeight: rFont(17, screenWidth),
-            },
-          ]}
-        >
-          Turn on "Geofence Area" to apply the limit in the specific area.
-        </Text>
 
-        {/* 6. Category and App */}
-        <Text
-          style={[styles.sectionLabel, { fontSize: rFont(13.5, screenWidth) }]}
-        >
-          Category and App
-        </Text>
+        {/* 6. Target Apps */}
+        <View style={[styles.sectionHeaderRow, { marginTop: 18 }]}>
+          <Text
+            style={[
+              styles.label,
+              { fontSize: rFont(15, screenWidth), marginBottom: 0 },
+            ]}
+          >
+            Target Apps ({selectedApps.length})
+          </Text>
+          <TouchableOpacity onPress={openAddAppsModal}>
+            <Text style={styles.linkText}>+ Select Apps</Text>
+          </TouchableOpacity>
+        </View>
+
         <View
           style={[
             styles.card,
             { paddingHorizontal: rScale(isSmallScreen ? 12 : 16, screenWidth) },
           ]}
         >
-          {selectedApps.map((app, index) => (
-            <View key={app.packageName}>
-              {index > 0 && <View style={styles.divider} />}
-              <View style={styles.selectedAppRow}>
-                {/* Red Minus Remove Button */}
-                <TouchableOpacity
-                  style={styles.redMinusBtn}
-                  onPress={() => removeApp(app.packageName)}
-                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                >
-                  <Text
-                    style={[
-                      styles.redMinusText,
-                      { fontSize: rFont(15, screenWidth) },
-                    ]}
+          {selectedApps.map((app, index) => {
+            const usedMins = todayUsageByPkg[app.packageName] || 0;
+            return (
+              <View key={app.packageName}>
+                {index > 0 && <View style={styles.divider} />}
+                <View style={styles.selectedAppRow}>
+                  <TouchableOpacity
+                    style={styles.redMinusBtn}
+                    onPress={() => removeApp(app.packageName)}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   >
-                    −
-                  </Text>
-                </TouchableOpacity>
-
-                {/* App Icon */}
-                <View
-                  style={[
-                    styles.appIconBox,
-                    {
-                      width: appIconSize,
-                      height: appIconSize,
-                      borderRadius: rScale(9, screenWidth),
-                      overflow: 'hidden',
-                    },
-                  ]}
-                >
-                  {app.appIconUrl ? (
-                    <Image
-                      source={{
-                        uri: app.appIconUrl.startsWith('http')
-                          ? app.appIconUrl
-                          : `data:image/png;base64,${app.appIconUrl}`,
-                      }}
-                      style={{ width: '100%', height: '100%' }}
-                      resizeMode="cover"
-                    />
-                  ) : (
                     <Text
                       style={[
-                        styles.appIconLetter,
+                        styles.redMinusText,
                         { fontSize: rFont(15, screenWidth) },
                       ]}
                     >
-                      {app.appName ? app.appName.charAt(0).toUpperCase() : '?'}
-                    </Text>
-                  )}
-                </View>
-
-                {/* App Name */}
-                <Text
-                  style={[
-                    styles.selectedAppName,
-                    { fontSize: rFont(15.5, screenWidth) },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {app.appName}
-                </Text>
-
-                {/* Per-App Time Selector when Individual App Limits is selected */}
-                {limitType === 'INDIVIDUAL_TIME' && (
-                  <TouchableOpacity
-                    style={styles.individualTimeBadge}
-                    onPress={() => setDurationTargetPkg(app.packageName)}
-                  >
-                    <Text
-                      style={[
-                        styles.individualTimeText,
-                        { fontSize: rFont(13, screenWidth) },
-                      ]}
-                    >
-                      {formatMinutes(individualLimits[app.packageName] || 60)} ›
+                      −
                     </Text>
                   </TouchableOpacity>
-                )}
+
+                  <View
+                    style={[
+                      styles.appIconBox,
+                      {
+                        width: appIconSize,
+                        height: appIconSize,
+                        borderRadius: rScale(10, screenWidth),
+                        overflow: 'hidden',
+                      },
+                    ]}
+                  >
+                    {app.appIconUrl ? (
+                      <Image
+                        source={{
+                          uri: app.appIconUrl.startsWith('http')
+                            ? app.appIconUrl
+                            : `data:image/png;base64,${app.appIconUrl}`,
+                        }}
+                        style={{ width: '100%', height: '100%' }}
+                        resizeMode="cover"
+                      />
+                    ) : (
+                      <Text
+                        style={[
+                          styles.appIconLetter,
+                          { fontSize: rFont(15, screenWidth) },
+                        ]}
+                      >
+                        {app.appName ? app.appName.charAt(0).toUpperCase() : '?'}
+                      </Text>
+                    )}
+                  </View>
+
+                  <View style={{ flex: 1, marginRight: 8 }}>
+                    <Text
+                      style={[
+                        styles.selectedAppName,
+                        { fontSize: rFont(15, screenWidth) },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {app.appName}
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: rFont(11.5, screenWidth),
+                        color: usedMins > 0 ? '#3B66F5' : '#6B7280',
+                        fontWeight: '600',
+                        marginTop: 2,
+                      }}
+                    >
+                      Used today: {formatMinutes(usedMins)}
+                    </Text>
+                  </View>
+
+                  {limitType === 'INDIVIDUAL_TIME' && (
+                    <TouchableOpacity
+                      style={styles.individualTimeBadge}
+                      onPress={() => {
+                        setCustomMinuteInput(
+                          String(individualLimits[app.packageName] || 60),
+                        );
+                        setDurationTargetPkg(app.packageName);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.individualTimeText,
+                          { fontSize: rFont(13, screenWidth) },
+                        ]}
+                      >
+                        {formatMinutes(individualLimits[app.packageName] || 60)}{' '}
+                        ›
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
               </View>
-            </View>
-          ))}
+            );
+          })}
 
           {selectedApps.length > 0 && <View style={styles.divider} />}
 
@@ -1114,13 +1475,41 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             <Text
               style={[
                 styles.addAppsBtnText,
-                { fontSize: rFont(16, screenWidth) },
+                { fontSize: rFont(15.5, screenWidth) },
               ]}
             >
-              Add Apps
+              + Add or Remove Apps
             </Text>
           </TouchableOpacity>
         </View>
+
+        {/* Primary Pill Submit Button matching SignUpScreen */}
+        <TouchableOpacity
+          style={[
+            styles.primaryButton,
+            {
+              paddingVertical: rScale(isSmallScreen ? 13 : 15, screenWidth),
+              marginTop: rScale(22, screenWidth),
+            },
+            savingRule && { opacity: 0.65 },
+          ]}
+          activeOpacity={0.85}
+          disabled={savingRule}
+          onPress={handleDone}
+        >
+          {savingRule ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <Text
+              style={[
+                styles.primaryButtonText,
+                { fontSize: rFont(16, screenWidth) },
+              ]}
+            >
+              {editingRuleId ? 'Update App Limit Rule' : 'Save & Sync Rule'}
+            </Text>
+          )}
+        </TouchableOpacity>
       </ScrollView>
 
       {/* ========================================== */}
@@ -1147,7 +1536,17 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             <Text
               style={[styles.sheetTitle, { fontSize: rFont(18, screenWidth) }]}
             >
-              Add Apps
+              Select Eligible Apps
+            </Text>
+            <Text
+              style={{
+                fontSize: rFont(12.5, screenWidth),
+                color: '#6B7280',
+                textAlign: 'center',
+                marginBottom: 12,
+              }}
+            >
+              Apps in Always Allowed or Blocked list cannot have time limits.
             </Text>
 
             <View
@@ -1168,6 +1567,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                   const isRestricted = isAlways || isBlocked;
                   const checked =
                     !isRestricted && draftPackages.includes(item.packageName);
+                  const usedToday = todayUsageByPkg[item.packageName] || 0;
                   return (
                     <TouchableOpacity
                       style={[
@@ -1236,13 +1636,13 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                         <Text
                           style={[
                             styles.modalAppName,
-                            { fontSize: rFont(15, screenWidth) },
+                            { fontSize: rFont(14.5, screenWidth) },
                           ]}
                           numberOfLines={1}
                         >
                           {item.appName}
                         </Text>
-                        {isAlways && (
+                        {isAlways ? (
                           <Text
                             style={{
                               fontSize: rFont(11, screenWidth),
@@ -1250,10 +1650,9 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                               fontWeight: '600',
                             }}
                           >
-                            Priority 2 • Always Allowed (Disabled)
+                            Always Allowed (Exempt)
                           </Text>
-                        )}
-                        {!isAlways && isBlocked && (
+                        ) : isBlocked ? (
                           <Text
                             style={{
                               fontSize: rFont(11, screenWidth),
@@ -1261,53 +1660,19 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                               fontWeight: '600',
                             }}
                           >
-                            Priority 3 • Blocked App (Disabled)
+                            Blocked App (Unblock first)
+                          </Text>
+                        ) : (
+                          <Text
+                            style={{
+                              fontSize: rFont(11, screenWidth),
+                              color: '#6B7280',
+                            }}
+                          >
+                            Used today: {formatMinutes(usedToday)}
                           </Text>
                         )}
                       </View>
-
-                      {isAlways && (
-                        <View
-                          style={{
-                            backgroundColor: '#D1FAE5',
-                            paddingHorizontal: 9,
-                            paddingVertical: 4,
-                            borderRadius: 10,
-                            marginLeft: 8,
-                          }}
-                        >
-                          <Text
-                            style={{
-                              fontSize: rFont(11, screenWidth),
-                              fontWeight: '700',
-                              color: '#059669',
-                            }}
-                          >
-                            ∞ Always
-                          </Text>
-                        </View>
-                      )}
-                      {!isAlways && isBlocked && (
-                        <View
-                          style={{
-                            backgroundColor: '#FEE2E2',
-                            paddingHorizontal: 9,
-                            paddingVertical: 4,
-                            borderRadius: 10,
-                            marginLeft: 8,
-                          }}
-                        >
-                          <Text
-                            style={{
-                              fontSize: rFont(11, screenWidth),
-                              fontWeight: '700',
-                              color: '#DC2626',
-                            }}
-                          >
-                            🚫 Blocked
-                          </Text>
-                        </View>
-                      )}
                     </TouchableOpacity>
                   );
                 }}
@@ -1316,16 +1681,18 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
 
             <TouchableOpacity
               style={[
-                styles.okBtn,
-                { paddingVertical: rScale(13, screenWidth) },
-                draftPackages.length > 0 && styles.okBtnActive,
+                styles.primaryButton,
+                { paddingVertical: rScale(13, screenWidth), marginBottom: 10 },
               ]}
               onPress={confirmAddApps}
             >
               <Text
-                style={[styles.okBtnText, { fontSize: rFont(16, screenWidth) }]}
+                style={[
+                  styles.primaryButtonText,
+                  { fontSize: rFont(15.5, screenWidth) },
+                ]}
               >
-                OK{draftPackages.length > 0 ? ` (${draftPackages.length})` : ''}
+                Confirm Selection ({draftPackages.length})
               </Text>
             </TouchableOpacity>
 
@@ -1336,7 +1703,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
               <Text
                 style={[
                   styles.cancelBtnText,
-                  { fontSize: rFont(15, screenWidth) },
+                  { fontSize: rFont(14.5, screenWidth) },
                 ]}
               >
                 Cancel
@@ -1403,6 +1770,39 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 </TouchableOpacity>
               ))}
             </View>
+
+            {/* Custom Minutes Entry */}
+            <View style={styles.customMinutesRow}>
+              <TextInput
+                style={styles.customMinutesInput}
+                value={customMinuteInput}
+                onChangeText={setCustomMinuteInput}
+                keyboardType="number-pad"
+                placeholder="Custom minutes (e.g. 50)"
+                placeholderTextColor="#9CA3AF"
+              />
+              <TouchableOpacity
+                style={styles.customMinutesApplyBtn}
+                onPress={() => {
+                  const parsed = Math.max(
+                    1,
+                    Math.min(1440, parseInt(customMinuteInput || '60', 10) || 60),
+                  );
+                  if (durationTargetPkg === 'TOTAL') {
+                    setTotalMinutes(parsed);
+                  } else if (durationTargetPkg) {
+                    setIndividualLimits(prev => ({
+                      ...prev,
+                      [durationTargetPkg]: parsed,
+                    }));
+                  }
+                  setDurationTargetPkg(null);
+                }}
+              >
+                <Text style={styles.customMinutesApplyText}>Apply</Text>
+              </TouchableOpacity>
+            </View>
+
             <TouchableOpacity
               style={styles.cancelBtn}
               onPress={() => setDurationTargetPkg(null)}
@@ -1499,61 +1899,115 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F3F4F6',
+    backgroundColor: '#FFFFFF',
   },
-  header: {
+  topBar: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
+    alignItems: 'center',
   },
-  headerBtn: {
+  iconButton: {
     padding: 4,
   },
-  backArrow: {
-    color: '#111827',
+  backIcon: {
+    color: '#1F2937',
     fontWeight: '600',
   },
-  headerTitle: {
-    fontWeight: '700',
-    color: '#111827',
-    flex: 1,
-    marginLeft: 12,
+  topDonePill: {
+    backgroundColor: '#3B66F5',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 24,
   },
-  doneText: {
+  topDoneText: {
+    color: '#FFFFFF',
     fontWeight: '700',
-    color: '#2563EB',
   },
   scrollContent: {
     flexGrow: 1,
   },
-  sectionLabel: {
-    fontWeight: '500',
+  pageTitle: {
+    fontWeight: '700',
+    color: '#1F2937',
+    marginBottom: 6,
+  },
+  pageSubtitle: {
     color: '#6B7280',
-    marginTop: 18,
-    marginBottom: 8,
-    marginLeft: 4,
+    lineHeight: 20,
   },
-  card: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    paddingVertical: 4,
-  },
-  remarkRow: {
+  sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 10,
-    gap: 12,
+    marginBottom: 8,
   },
-  remarkLabel: {
-    fontWeight: '500',
-    color: '#111827',
+  label: {
+    fontWeight: '600',
+    color: '#1F2937',
+    marginBottom: 8,
   },
-  remarkInput: {
-    flex: 1,
-    textAlign: 'right',
-    color: '#111827',
+  linkText: {
+    color: '#3B66F5',
+    fontWeight: '700',
+    fontSize: 13.5,
+  },
+  input: {
+    backgroundColor: '#F3F4F6',
+    borderRadius: 10,
+    color: '#1F2937',
+  },
+  card: {
+    backgroundColor: '#F3F4F6',
+    borderRadius: 12,
     paddingVertical: 4,
+  },
+  savedRuleCard: {
+    backgroundColor: '#F3F4F6',
+    borderRadius: 12,
+    padding: 13,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  savedRuleCardEditing: {
+    borderColor: '#3B66F5',
+    backgroundColor: '#EFF6FF',
+  },
+  savedRuleTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  savedRuleTitle: {
+    fontWeight: '700',
+    color: '#1F2937',
+  },
+  savedRuleSub: {
+    color: '#6B7280',
+    marginTop: 3,
+  },
+  savedRuleActionRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+  },
+  ruleActionPill: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+  },
+  ruleActionEditText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#3B66F5',
+  },
+  ruleActionDeleteText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#DC2626',
   },
   radioOptionRow: {
     flexDirection: 'row',
@@ -1567,7 +2021,7 @@ const styles = StyleSheet.create({
   },
   optionTitle: {
     fontWeight: '600',
-    color: '#111827',
+    color: '#1F2937',
     marginBottom: 4,
   },
   optionDesc: {
@@ -1576,6 +2030,7 @@ const styles = StyleSheet.create({
   radioCircle: {
     borderWidth: 1.5,
     borderColor: '#D1D5DB',
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1589,7 +2044,7 @@ const styles = StyleSheet.create({
   },
   divider: {
     height: 1,
-    backgroundColor: '#F3F4F6',
+    backgroundColor: '#E5E7EB',
   },
   dayRow: {
     flexDirection: 'row',
@@ -1599,23 +2054,26 @@ const styles = StyleSheet.create({
   },
   dayLabel: {
     fontWeight: '500',
-    color: '#111827',
+    color: '#1F2937',
   },
   calendarDaysRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     paddingVertical: 12,
     borderTopWidth: 1,
-    borderTopColor: '#F3F4F6',
+    borderTopColor: '#E5E7EB',
     gap: 4,
   },
   dayPill: {
-    backgroundColor: '#F3F4F6',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
     alignItems: 'center',
     justifyContent: 'center',
   },
   dayPillActive: {
     backgroundColor: '#3B66F5',
+    borderColor: '#3B66F5',
   },
   dayPillText: {
     fontWeight: '600',
@@ -1632,8 +2090,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   timeLabel: {
-    fontWeight: '500',
-    color: '#111827',
+    fontWeight: '600',
+    color: '#1F2937',
     flexShrink: 1,
   },
   timeValueRight: {
@@ -1641,7 +2099,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   timeValueText: {
-    color: '#6B7280',
+    color: '#3B66F5',
+    fontWeight: '700',
     marginRight: 6,
   },
   chevron: {
@@ -1656,6 +2115,21 @@ const styles = StyleSheet.create({
   geofenceDetails: {
     paddingBottom: 12,
   },
+  useCurrentGpsBtn: {
+    marginTop: 10,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+  },
+  useCurrentGpsText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#3B66F5',
+  },
   geoInputRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1663,13 +2137,17 @@ const styles = StyleSheet.create({
     paddingTop: 12,
   },
   geoFieldLabel: {
-    fontWeight: '500',
+    fontWeight: '600',
     color: '#4B5563',
   },
   geoTextInput: {
     flex: 1,
     textAlign: 'right',
-    color: '#111827',
+    color: '#1F2937',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     marginLeft: 12,
   },
   geoRadiusRow: {
@@ -1683,12 +2161,15 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   radiusChip: {
-    paddingVertical: 5,
-    borderRadius: 12,
-    backgroundColor: '#F3F4F6',
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
   },
   radiusChipActive: {
-    backgroundColor: '#2563EB',
+    backgroundColor: '#3B66F5',
+    borderColor: '#3B66F5',
   },
   radiusChipText: {
     fontWeight: '600',
@@ -1696,11 +2177,6 @@ const styles = StyleSheet.create({
   },
   radiusChipTextActive: {
     color: '#FFFFFF',
-  },
-  helperCaption: {
-    color: '#6B7280',
-    marginTop: 8,
-    marginHorizontal: 4,
   },
   selectedAppRow: {
     flexDirection: 'row',
@@ -1722,42 +2198,51 @@ const styles = StyleSheet.create({
     lineHeight: 17,
   },
   appIconBox: {
-    backgroundColor: '#EFF6FF',
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 12,
   },
   appIconLetter: {
     fontWeight: '700',
-    color: '#2563EB',
+    color: '#3B66F5',
   },
   selectedAppName: {
-    flex: 1,
-    fontWeight: '500',
-    color: '#111827',
-    marginRight: 8,
+    fontWeight: '600',
+    color: '#1F2937',
   },
   individualTimeBadge: {
-    backgroundColor: '#EFF6FF',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 16,
   },
   individualTimeText: {
-    fontWeight: '600',
-    color: '#2563EB',
+    fontWeight: '700',
+    color: '#3B66F5',
   },
   addAppsBtn: {
     paddingVertical: 15,
     alignItems: 'center',
   },
   addAppsBtnText: {
-    fontWeight: '600',
-    color: '#2563EB',
+    fontWeight: '700',
+    color: '#3B66F5',
+  },
+  primaryButton: {
+    backgroundColor: '#3B66F5',
+    borderRadius: 28,
+    alignItems: 'center',
+  },
+  primaryButtonText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
     justifyContent: 'flex-end',
   },
   bottomSheet: {
@@ -1768,14 +2253,13 @@ const styles = StyleSheet.create({
   },
   sheetTitle: {
     fontWeight: '700',
-    color: '#111827',
+    color: '#1F2937',
     textAlign: 'center',
-    marginBottom: 14,
+    marginBottom: 4,
   },
   sheetListBox: {
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    borderRadius: 16,
+    backgroundColor: '#F3F4F6',
+    borderRadius: 12,
     paddingHorizontal: 14,
     marginBottom: 16,
   },
@@ -1786,25 +2270,11 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   modalAppName: {
-    flex: 1,
-    fontWeight: '500',
-    color: '#111827',
-  },
-  okBtn: {
-    backgroundColor: '#93B4F8',
-    borderRadius: 24,
-    alignItems: 'center',
-    marginBottom: 10,
-  },
-  okBtnActive: {
-    backgroundColor: '#2563EB',
-  },
-  okBtnText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
+    fontWeight: '600',
+    color: '#1F2937',
   },
   cancelBtn: {
-    paddingVertical: 8,
+    paddingVertical: 10,
     alignItems: 'center',
   },
   cancelBtnText: {
@@ -1813,7 +2283,7 @@ const styles = StyleSheet.create({
   },
   centerBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -1824,7 +2294,7 @@ const styles = StyleSheet.create({
   },
   pickerTitle: {
     fontWeight: '700',
-    color: '#111827',
+    color: '#1F2937',
     textAlign: 'center',
     marginBottom: 16,
   },
@@ -1839,11 +2309,37 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 12,
-    backgroundColor: '#EFF6FF',
+    backgroundColor: '#F3F4F6',
   },
   durationChipText: {
-    fontWeight: '600',
-    color: '#2563EB',
+    fontWeight: '700',
+    color: '#3B66F5',
+  },
+  customMinutesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 10,
+  },
+  customMinutesInput: {
+    flex: 1,
+    backgroundColor: '#F3F4F6',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    color: '#1F2937',
+    fontSize: 14,
+  },
+  customMinutesApplyBtn: {
+    backgroundColor: '#3B66F5',
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  customMinutesApplyText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 14,
   },
 });
 

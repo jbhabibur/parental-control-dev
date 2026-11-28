@@ -1,6 +1,6 @@
 import { prisma } from "../config/database.js";
 import {
-   getIO,
+  getIO,
   broadcastUpdatedDevicePolicies,
 } from "../config/socket.js";
 import {
@@ -70,10 +70,10 @@ export const pruneRestrictedPackagesFromLimitRules = async (
       const nextIndividual =
         rule.individualLimits && typeof rule.individualLimits === "object"
           ? Object.fromEntries(
-              Object.entries(rule.individualLimits).filter(
-                ([pkg]) => !restrictedPackagesSet.has(pkg),
-              ),
-            )
+            Object.entries(rule.individualLimits).filter(
+              ([pkg]) => !restrictedPackagesSet.has(pkg),
+            ),
+          )
           : {};
 
       if (filteredTargets.length === 0) {
@@ -149,7 +149,7 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       prisma.permissionRequest.findMany({
         where: {
           childDeviceId: device.id,
-          type: { in: ["APP_ACCESS", "APP_UNINSTALL"] },
+          type: { in: ["APP_ACCESS", "APP_UNINSTALL", "APP_INSTALL"] },
         },
         orderBy: { createdAt: "desc" },
         take: 60,
@@ -165,7 +165,12 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
 
     const latestStatusByPkg = new Map();
     const uninstallRequestStatusByPkg = {};
+    let installRequestStatus = null;
     for (const r of recentReqs) {
+      if (r.type === "APP_INSTALL") {
+        if (!installRequestStatus) installRequestStatus = r.status;
+        continue;
+      }
       if (!r.packageName) continue;
       if (r.type === "APP_ACCESS" && !latestStatusByPkg.has(r.packageName)) {
         latestStatusByPkg.set(r.packageName, r.status);
@@ -197,15 +202,35 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       enrichedApps,
     } = computeEffectiveAppLists(apps, appLimitRules);
 
+    const pendingDeleteRows = await prisma.childGalleryPhoto.findMany({
+      where: {
+        childDeviceId: device.id,
+        pendingDelete: true,
+      },
+      select: { mediaId: true },
+    });
+
+    const installUnlockUntilMs = device.installUnlockUntil
+      ? new Date(device.installUnlockUntil).getTime()
+      : 0;
+    const isInstallUnlockedNow = installUnlockUntilMs > Date.now();
+
     const policyPayload = {
       deviceId: device.id,
       hardwareId: device.hardwareId,
       isLocked: Boolean(device.isLocked),
       isInternetBlocked: Boolean(device.isInternetBlocked),
+      preventGalleryDelete: Boolean(device.preventGalleryDelete ?? true),
+      pendingDeleteGalleryIds: pendingDeleteRows.map((r) => r.mediaId),
       allowAppInstall: Boolean(device.allowAppInstall),
       allowUninstall: Boolean(device.allowUninstall),
       installMode: device.installMode || "BLOCK_ALL",
       uninstallMode: device.uninstallMode || "BLOCK_ALL",
+      installUnlockUntilMs: isInstallUnlockedNow ? installUnlockUntilMs : 0,
+      installRequestStatus:
+        installRequestStatus === "APPROVED" && !isInstallUnlockedNow
+          ? "EXPIRED"
+          : installRequestStatus,
       isDeviceOwner: Boolean(device.isDeviceOwner),
       apps: enrichedApps,
       systemProtectedPackages,
@@ -826,6 +851,7 @@ export const upsertAppLimitRule = async (req, res, next) => {
       geofenceRadiusMeters = 200,
       apps = [],
       targetPackages = [],
+      isActive = true,
     } = req.body;
 
     const device = await verifyDeviceOwnership(parentId, deviceId);
@@ -890,25 +916,25 @@ export const upsertAppLimitRule = async (req, res, next) => {
     const sanitizedIndividualLimits =
       individualLimits && typeof individualLimits === "object"
         ? Object.fromEntries(
-            Object.entries(individualLimits).filter(([pkg]) =>
-              eligiblePackages.includes(pkg),
-            ),
-          )
+          Object.entries(individualLimits).filter(([pkg]) =>
+            eligiblePackages.includes(pkg),
+          ),
+        )
         : {};
 
     const parsedLat =
       geofenceLatitude !== undefined &&
-      geofenceLatitude !== null &&
-      geofenceLatitude !== "" &&
-      Number.isFinite(Number(geofenceLatitude))
+        geofenceLatitude !== null &&
+        geofenceLatitude !== "" &&
+        Number.isFinite(Number(geofenceLatitude))
         ? Number(geofenceLatitude)
         : null;
 
     const parsedLng =
       geofenceLongitude !== undefined &&
-      geofenceLongitude !== null &&
-      geofenceLongitude !== "" &&
-      Number.isFinite(Number(geofenceLongitude))
+        geofenceLongitude !== null &&
+        geofenceLongitude !== "" &&
+        Number.isFinite(Number(geofenceLongitude))
         ? Number(geofenceLongitude)
         : null;
 
@@ -928,24 +954,24 @@ export const upsertAppLimitRule = async (req, res, next) => {
       geofenceLongitude: Boolean(geofenceEnabled) ? parsedLng : null,
       geofenceRadiusMeters: Number(geofenceRadiusMeters) || 200,
       targetPackages: eligiblePackages,
-      isActive: true,
+      isActive: typeof isActive === "boolean" ? isActive : true,
     };
 
     const existingRule =
       id && !String(id).startsWith("limit_")
         ? await prisma.appLimitRule.findFirst({
-            where: { id, childDeviceId: device.id },
-          })
+          where: { id, childDeviceId: device.id },
+        })
         : null;
 
     const savedRule = existingRule
       ? await prisma.appLimitRule.update({
-          where: { id: existingRule.id },
-          data: ruleData,
-        })
+        where: { id: existingRule.id },
+        data: ruleData,
+      })
       : await prisma.appLimitRule.create({
-          data: ruleData,
-        });
+        data: ruleData,
+      });
 
     try {
       const io = getIO();
@@ -1194,6 +1220,154 @@ export const deleteAppLimitRule = async (req, res, next) => {
 };
 
 /**
+ * GET /api/app-management/:deviceId/limits
+ * Fetch all AppLimitRules for a child device along with installed apps, usage, and GPS coordinates.
+ */
+export const getAppLimitRules = async (req, res, next) => {
+  try {
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
+    const { deviceId } = req.params;
+    const device = await verifyDeviceOwnership(parentId, deviceId);
+    if (!device) {
+      return res
+        .status(404)
+        .json({ success: false, unbound: true, message: "Child device not found" });
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const [installedApps, appLimitRules, todaySessions, childCoords] =
+      await Promise.all([
+        prisma.childApp.findMany({
+          where: { childDeviceId: device.id, isInstalled: true },
+          orderBy: { appName: "asc" },
+        }),
+        prisma.appLimitRule.findMany({
+          where: { childDeviceId: device.id },
+          orderBy: { createdAt: "desc" },
+        }),
+        prisma.appUsageSession.findMany({
+          where: { childDeviceId: device.id, date: todayStr },
+          select: { packageName: true, durationMinutes: true },
+        }),
+        prisma.childDevice.findUnique({
+          where: { id: device.id },
+          select: { lastLatitude: true, lastLongitude: true },
+        }),
+      ]);
+
+    const todayUsageByPackage = {};
+    for (const s of todaySessions) {
+      todayUsageByPackage[s.packageName] =
+        (todayUsageByPackage[s.packageName] || 0) + (s.durationMinutes || 0);
+    }
+
+    const {
+      systemProtectedPackages,
+      blockedPackages,
+      alwaysAllowedPackages,
+      enrichedApps,
+    } = computeEffectiveAppLists(installedApps, appLimitRules);
+
+    const appByPkg = new Map(enrichedApps.map((a) => [a.packageName, a]));
+    const hydratedRules = appLimitRules.map((r) => ({
+      ...r,
+      apps: (r.targetPackages || [])
+        .map((pkg) => appByPkg.get(pkg))
+        .filter(Boolean),
+    }));
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        deviceId: device.id,
+        lastLatitude: childCoords?.lastLatitude ?? null,
+        lastLongitude: childCoords?.lastLongitude ?? null,
+        rules: hydratedRules,
+        installedApps: enrichedApps,
+        systemProtectedPackages,
+        blockedPackages,
+        alwaysAllowedPackages,
+        todayUsageByPackage,
+      },
+    });
+  } catch (error) {
+    console.error("[getAppLimitRules ERROR]:", error);
+    next(error);
+  }
+};
+
+/**
+ * PATCH /api/app-management/:deviceId/limits/:ruleId/toggle
+ * Toggle an AppLimitRule's isActive flag and broadcast updated policies to Child & Parent.
+ */
+export const toggleAppLimitRule = async (req, res, next) => {
+  try {
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
+    const { deviceId, ruleId } = req.params;
+    const { isActive } = req.body;
+
+    const device = await verifyDeviceOwnership(parentId, deviceId);
+    if (!device) {
+      return res
+        .status(404)
+        .json({ success: false, unbound: true, message: "Child device not found" });
+    }
+
+    const existing = await prisma.appLimitRule.findFirst({
+      where: { id: ruleId, childDeviceId: device.id },
+    });
+    if (!existing) {
+      return res
+        .status(404)
+        .json({ success: false, message: "App limit rule not found" });
+    }
+
+    const nextActive =
+      typeof isActive === "boolean" ? isActive : !existing.isActive;
+    const updatedRule = await prisma.appLimitRule.update({
+      where: { id: existing.id },
+      data: { isActive: nextActive },
+    });
+
+    try {
+      const io = getIO();
+      await broadcastUpdatedDevicePolicies(
+        io,
+        device.id,
+        parentId,
+        device.hardwareId,
+        {
+          type: "APP_LIMIT_UPSERTED",
+          rule: updatedRule,
+        },
+      );
+    } catch (err) {
+      console.warn("[SOCKET WARN] toggleAppLimitRule:", err.message);
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: updatedRule,
+    });
+  } catch (error) {
+    console.error("[toggleAppLimitRule ERROR]:", error);
+    next(error);
+  }
+};
+
+/**
  * PATCH /api/app-management/:deviceId/protection-modes
  * Parent updates Global App Installation & Uninstallation protection modes:
  * ALLOW_ALL | APPROVAL_REQUIRED | BLOCK_ALL
@@ -1243,14 +1417,34 @@ export const updateProtectionModes = async (req, res, next) => {
           uninstallMode: nextUninstallMode,
           allowAppInstall: nextInstallMode === "ALLOW_ALL",
           allowUninstall: nextUninstallMode === "ALLOW_ALL",
+          ...(nextInstallMode !== "ALLOW_ALL" ? { installUnlockUntil: null } : {}),
         },
       });
 
-      if (nextUninstallMode === "BLOCK_ALL") {
-        // When Parent switches to BLOCK_ALL, revoke any active temporary uninstall unlocks
+      if (nextInstallMode !== "ALLOW_ALL") {
+        await tx.permissionRequest.updateMany({
+          where: {
+            childDeviceId: device.id,
+            type: "APP_INSTALL",
+            status: "APPROVED",
+          },
+          data: { status: "EXPIRED" },
+        });
+      }
+
+      if (nextUninstallMode !== "ALLOW_ALL") {
+        // When Parent switches to BLOCK_ALL or APPROVAL_REQUIRED, reset any old temporary uninstall unlocks
         await tx.childApp.updateMany({
           where: { childDeviceId: device.id },
           data: { uninstallUnlockUntil: null },
+        });
+        await tx.permissionRequest.updateMany({
+          where: {
+            childDeviceId: device.id,
+            type: "APP_UNINSTALL",
+            status: "APPROVED",
+          },
+          data: { status: "EXPIRED" },
         });
       }
     });

@@ -17,6 +17,7 @@ import PermissionScreen, {
   PermissionStatusMap,
 } from '../screens/PermissionScreen';
 import ChildHomeScreen from '../screens/ChildHomeScreen';
+import ChildAlertsScreen from '../screens/ChildAlertsScreen';
 
 const { InstalledAppsModule } = NativeModules;
 
@@ -49,6 +50,7 @@ export type RootStackParamList = {
     initialStepIndex?: number;
   };
   ChildHome: { child: ChildDeviceData };
+  ChildAlerts: { child?: ChildDeviceData };
 };
 
 interface VerifyChildResponse {
@@ -74,34 +76,20 @@ const ORDERED_PERMISSION_KEYS: Array<keyof PermissionStatusMap> = [
 // ==========================================
 const getFirstMissingPermissionIndex = async (): Promise<number> => {
   try {
-    if (!InstalledAppsModule?.checkPermissions) return 0;
+    if (!InstalledAppsModule?.checkPermissions) return -1;
     const nativePerms = await InstalledAppsModule.checkPermissions();
 
-    const permMap: PermissionStatusMap = {
-      deviceOwner: Boolean(nativePerms?.isDeviceOwner),
-      usageStats: Boolean(nativePerms?.canUsageStats),
-      overlay: Boolean(nativePerms?.canDrawOverlays),
-      accessibility: Boolean(nativePerms?.canAccessibility),
-      batteryOptimization: Boolean(nativePerms?.isBatteryOptimizationIgnored),
-      notifications: Boolean(nativePerms?.canPostNotifications),
-      deviceAdmin: Boolean(nativePerms?.isDeviceAdmin),
-    };
-
-    // Step 0 is Parent Instruction, Step 1 is Device Owner
-    if (!permMap.deviceOwner) {
-      return 0;
+    // Only require the 2 core blocking permissions (Overlay = step 2, Accessibility = step 3)
+    // on startup; optional permissions can be skipped or enabled anytime from ChildAlertsScreen.
+    if (!nativePerms?.canDrawOverlays) {
+      return 2;
     }
-
-    const missingKeyIdx = ORDERED_PERMISSION_KEYS.findIndex(
-      key => !permMap[key],
-    );
-    if (missingKeyIdx !== -1) {
-      // Offset by +1 because STEPS[0] is Parent Setup Guide
-      return missingKeyIdx + 1;
+    if (!nativePerms?.canAccessibility) {
+      return 3;
     }
     return -1;
   } catch {}
-  return 0;
+  return -1;
 };
 
 const checkChildDeviceStatusService = async (): Promise<{
@@ -278,6 +266,11 @@ const AppNavigator: React.FC = () => {
         <Stack.Screen
           name="ChildHome"
           component={ChildHomeScreen}
+          initialParams={existingChild ? { child: existingChild } : undefined}
+        />
+        <Stack.Screen
+          name="ChildAlerts"
+          component={ChildAlertsScreen}
           initialParams={existingChild ? { child: existingChild } : undefined}
         />
       </Stack.Navigator>
