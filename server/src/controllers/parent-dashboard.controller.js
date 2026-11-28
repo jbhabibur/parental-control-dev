@@ -105,6 +105,20 @@ export const getParentDashboard = async (req, res) => {
                 createdAt: true,
               },
             },
+            safeBrowsingConfig: true,
+            websiteRules: {
+              where: { isActive: true },
+              select: { ruleType: true },
+            },
+            browsingHistory: {
+              orderBy: { visitedAt: "desc" },
+              take: 1,
+              select: {
+                domain: true,
+                action: true,
+                visitedAt: true,
+              },
+            },
           },
         },
       },
@@ -197,8 +211,39 @@ export const getParentDashboard = async (req, res) => {
         const {
           apps: _omittedApps,
           usageSessions: _omittedUsage,
+          safeBrowsingConfig: _sbCfg,
+          websiteRules: _sbRules,
+          browsingHistory: _sbHist,
           ...deviceMeta
         } = device;
+
+        const [totalHistoryCount, blockedHistoryCount] = await Promise.all([
+          prisma.browsingHistory.count({ where: { childDeviceId: device.id } }),
+          prisma.browsingHistory.count({ where: { childDeviceId: device.id, action: "BLOCKED" } }),
+        ]);
+        const sbRulesArr = Array.isArray(_sbRules) ? _sbRules : [];
+        const latestVisit = Array.isArray(_sbHist) && _sbHist.length > 0 ? _sbHist[0] : null;
+        const pendingWebsiteRequestsCount = allRequests.filter(
+          (r) => r.type === "WEBSITE_ACCESS" && r.status === "PENDING",
+        ).length;
+        const safeBrowsingSummary = {
+          filterMode: _sbCfg?.filterMode || "BLOCKLIST",
+          safeSearchEnabled: Boolean(_sbCfg?.safeSearchEnabled ?? true),
+          externalBrowserProtection: Boolean(_sbCfg?.externalBrowserProtection ?? true),
+          blockExternalBrowsers: Boolean(_sbCfg?.blockExternalBrowsers ?? false),
+          blockIncognitoAndDoh: Boolean(_sbCfg?.blockIncognitoAndDoh ?? true),
+          blockVpnsAndProxies: Boolean(_sbCfg?.blockVpnsAndProxies ?? true),
+          dohConfigured: Boolean(_sbCfg?.dohEndpoint),
+          dotConfigured: Boolean(_sbCfg?.dotHostname),
+          blockedDomainsCount: sbRulesArr.filter((r) => r.ruleType === "BLOCK").length,
+          allowedDomainsCount: sbRulesArr.filter((r) => r.ruleType === "ALLOW").length,
+          totalHistoryCount,
+          blockedHistoryCount,
+          pendingRequestsCount: pendingWebsiteRequestsCount,
+          lastVisitedDomain: latestVisit?.domain || null,
+          lastVisitedAction: latestVisit?.action || null,
+          lastVisitedAt: latestVisit?.visitedAt ? new Date(latestVisit.visitedAt).toISOString() : null,
+        };
 
         const screenState = getScreenEvents(device.id);
         const dbGalleryRows = await prisma.childGalleryPhoto.findMany({
@@ -302,6 +347,7 @@ export const getParentDashboard = async (req, res) => {
           uninstallUnlocks,
           appLimitRules: device.appLimitRules || [],
           todayUsageByPackage,
+          safeBrowsingSummary,
         };
       }),
     );

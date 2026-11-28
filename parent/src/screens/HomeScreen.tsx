@@ -11,6 +11,7 @@ import {
   Alert,
   Modal,
   Linking,
+  Switch,
   StyleSheet,
   StatusBar,
   useWindowDimensions,
@@ -97,6 +98,25 @@ export interface GalleryPhotoItem {
   fileUrl?: string | null;
 }
 
+export interface SafeBrowsingSummary {
+  filterMode: 'BLOCKLIST' | 'WHITELIST_ONLY';
+  safeSearchEnabled: boolean;
+  externalBrowserProtection: boolean;
+  blockExternalBrowsers: boolean;
+  blockIncognitoAndDoh: boolean;
+  blockVpnsAndProxies: boolean;
+  dohConfigured: boolean;
+  dotConfigured: boolean;
+  blockedDomainsCount: number;
+  allowedDomainsCount: number;
+  totalHistoryCount: number;
+  blockedHistoryCount: number;
+  pendingRequestsCount: number;
+  lastVisitedDomain?: string | null;
+  lastVisitedAction?: 'ALLOWED' | 'BLOCKED' | 'FLAGGED' | null;
+  lastVisitedAt?: string | null;
+}
+
 export interface ChildDevice {
   id: string;
   hardwareId: string;
@@ -134,6 +154,7 @@ export interface ChildDevice {
   permissionRequests?: PermissionRequestItem[];
   appLimitRules?: any[];
   todayUsageByPackage?: Record<string, number>;
+  safeBrowsingSummary?: SafeBrowsingSummary;
   alertSummary?: DeviceAlertSummary;
   screenState?: {
     isScreenOn: boolean | null;
@@ -911,9 +932,68 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       });
     };
 
+    const handleSafeBrowsingUpdated = (payload: any) => {
+      if (!payload?.deviceId) return;
+      setDevices(prev =>
+        prev.map(device => {
+          if (device.id !== payload.deviceId) return device;
+          const prevSummary = device.safeBrowsingSummary || ({} as SafeBrowsingSummary);
+          return {
+            ...device,
+            safeBrowsingSummary: {
+              ...prevSummary,
+              ...payload,
+            },
+          };
+        }),
+      );
+    };
+
+    const handleSafeBrowsingHistoryLogged = (payload: {
+      deviceId?: string;
+      entry?: { domain?: string; action?: 'ALLOWED' | 'BLOCKED' | 'FLAGGED'; visitedAt?: string };
+    }) => {
+      if (!payload?.deviceId || !payload?.entry) return;
+      setDevices(prev =>
+        prev.map(device => {
+          if (device.id !== payload.deviceId) return device;
+          const prevSummary = device.safeBrowsingSummary || {
+            filterMode: 'BLOCKLIST',
+            safeSearchEnabled: true,
+            externalBrowserProtection: true,
+            blockExternalBrowsers: false,
+            blockIncognitoAndDoh: true,
+            blockVpnsAndProxies: true,
+            dohConfigured: false,
+            dotConfigured: false,
+            blockedDomainsCount: 0,
+            allowedDomainsCount: 0,
+            totalHistoryCount: 0,
+            blockedHistoryCount: 0,
+            pendingRequestsCount: 0,
+          };
+          return {
+            ...device,
+            safeBrowsingSummary: {
+              ...prevSummary,
+              totalHistoryCount: (prevSummary.totalHistoryCount || 0) + 1,
+              blockedHistoryCount:
+                (prevSummary.blockedHistoryCount || 0) +
+                (payload.entry?.action === 'BLOCKED' ? 1 : 0),
+              lastVisitedDomain: payload.entry?.domain || prevSummary.lastVisitedDomain,
+              lastVisitedAction: payload.entry?.action || prevSummary.lastVisitedAction,
+              lastVisitedAt: payload.entry?.visitedAt || new Date().toISOString(),
+            },
+          };
+        }),
+      );
+    };
+
     socket.on('parent:screen_event', handleScreenEvent);
     socket.on('parent:gallery_updated', handleGalleryUpdated);
     socket.on('parent:gallery_highres_ready', handleGalleryHighResReady);
+    socket.on('parent:safe_browsing_updated', handleSafeBrowsingUpdated);
+    socket.on('safe_browsing:history_logged', handleSafeBrowsingHistoryLogged);
 
     return () => {
       socket.off('family:sync', handleFamilySync);
@@ -933,6 +1013,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       socket.off('parent:screen_event', handleScreenEvent);
       socket.off('parent:gallery_updated', handleGalleryUpdated);
       socket.off('parent:gallery_highres_ready', handleGalleryHighResReady);
+      socket.off('parent:safe_browsing_updated', handleSafeBrowsingUpdated);
+      socket.off('safe_browsing:history_logged', handleSafeBrowsingHistoryLogged);
     };
   }, [loadDashboard]);
 
@@ -2369,11 +2451,42 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       {
                         color: theme.textPrimary,
                         fontSize: rFont(15.5, screenWidth),
+                        flex: 1,
                       },
                     ]}
                   >
                     Safe Browsing
                   </Text>
+                  <View
+                    style={{
+                      backgroundColor: selectedChild.safeBrowsingSummary?.blockExternalBrowsers
+                        ? '#EFF6FF'
+                        : selectedChild.safeBrowsingSummary?.filterMode === 'WHITELIST_ONLY'
+                        ? '#FEF3C7'
+                        : '#ECFDF5',
+                      paddingHorizontal: 10,
+                      paddingVertical: 4,
+                      borderRadius: 999,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: rFont(11, screenWidth),
+                        fontWeight: '700',
+                        color: selectedChild.safeBrowsingSummary?.blockExternalBrowsers
+                          ? '#2563EB'
+                          : selectedChild.safeBrowsingSummary?.filterMode === 'WHITELIST_ONLY'
+                          ? '#B45309'
+                          : '#059669',
+                      }}
+                    >
+                      {selectedChild.safeBrowsingSummary?.blockExternalBrowsers
+                        ? 'SafeBrowser-Only'
+                        : selectedChild.safeBrowsingSummary?.filterMode === 'WHITELIST_ONLY'
+                        ? 'Allowlist Only'
+                        : 'Blocklist Active'}
+                    </Text>
+                  </View>
                 </View>
 
                 <View
@@ -2386,6 +2499,203 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     },
                   ]}
                 >
+                  {/* Dynamic DB + Socket Stats Strip */}
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      paddingVertical: rScale(11, screenWidth),
+                      borderBottomWidth: 1,
+                      borderBottomColor: theme.border,
+                    }}
+                  >
+                    <View style={{ flex: 1, alignItems: 'center' }}>
+                      <Text
+                        style={{
+                          fontSize: rFont(15, screenWidth),
+                          fontWeight: '800',
+                          color: '#DC2626',
+                        }}
+                      >
+                        {selectedChild.safeBrowsingSummary?.blockedDomainsCount ?? 0}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: rFont(11, screenWidth),
+                          color: theme.textSecondary,
+                          marginTop: 2,
+                        }}
+                      >
+                        Blocked
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1, alignItems: 'center' }}>
+                      <Text
+                        style={{
+                          fontSize: rFont(15, screenWidth),
+                          fontWeight: '800',
+                          color: '#059669',
+                        }}
+                      >
+                        {selectedChild.safeBrowsingSummary?.allowedDomainsCount ?? 0}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: rFont(11, screenWidth),
+                          color: theme.textSecondary,
+                          marginTop: 2,
+                        }}
+                      >
+                        Allowed
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1, alignItems: 'center' }}>
+                      <Text
+                        style={{
+                          fontSize: rFont(15, screenWidth),
+                          fontWeight: '800',
+                          color: '#D97706',
+                        }}
+                      >
+                        {selectedChild.safeBrowsingSummary?.blockedHistoryCount ?? 0}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: rFont(11, screenWidth),
+                          color: theme.textSecondary,
+                          marginTop: 2,
+                        }}
+                      >
+                        Hits Blocked
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1, alignItems: 'center' }}>
+                      <Text
+                        style={{
+                          fontSize: rFont(15, screenWidth),
+                          fontWeight: '800',
+                          color:
+                            (selectedChild.safeBrowsingSummary?.pendingRequestsCount ?? 0) > 0
+                              ? '#2563EB'
+                              : theme.textPrimary,
+                        }}
+                      >
+                        {selectedChild.safeBrowsingSummary?.pendingRequestsCount ?? 0}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: rFont(11, screenWidth),
+                          color: theme.textSecondary,
+                          marginTop: 2,
+                        }}
+                      >
+                        Requests
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Quick SafeBrowser-Only Toggle synced to DB + Socket */}
+                  <View
+                    style={[
+                      styles.menuRow,
+                      {
+                        paddingVertical: rScale(11, screenWidth),
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.border,
+                      },
+                    ]}
+                  >
+                    <View style={[styles.menuLeft, { flex: 1, paddingRight: 10 }]}>
+                      <View style={styles.menuIconBox}>
+                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
+                          🔒
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={[
+                            styles.menuTitle,
+                            {
+                              color: theme.textPrimary,
+                              fontSize: rFont(14, screenWidth),
+                            },
+                          ]}
+                        >
+                          SafeBrowser-Only Mode
+                        </Text>
+                        <Text
+                          style={{
+                            color: theme.textSecondary,
+                            fontSize: rFont(11.5, screenWidth),
+                            marginTop: 1,
+                          }}
+                          numberOfLines={1}
+                        >
+                          {selectedChild.safeBrowsingSummary?.blockExternalBrowsers
+                            ? 'Chrome & other browsers are blocked'
+                            : 'External browsers protected via URL guard'}
+                        </Text>
+                      </View>
+                    </View>
+                    <Switch
+                      value={Boolean(
+                        selectedChild.safeBrowsingSummary?.blockExternalBrowsers,
+                      )}
+                      onValueChange={async val => {
+                        const targetId = selectedChild.id;
+                        setDevices(prev =>
+                          prev.map(d =>
+                            d.id === targetId
+                              ? {
+                                  ...d,
+                                  safeBrowsingSummary: {
+                                    ...(d.safeBrowsingSummary || {
+                                      filterMode: 'BLOCKLIST',
+                                      safeSearchEnabled: true,
+                                      externalBrowserProtection: true,
+                                      blockExternalBrowsers: val,
+                                      blockIncognitoAndDoh: true,
+                                      blockVpnsAndProxies: true,
+                                      dohConfigured: false,
+                                      dotConfigured: false,
+                                      blockedDomainsCount: 0,
+                                      allowedDomainsCount: 0,
+                                      totalHistoryCount: 0,
+                                      blockedHistoryCount: 0,
+                                      pendingRequestsCount: 0,
+                                    }),
+                                    blockExternalBrowsers: val,
+                                  },
+                                }
+                              : d,
+                          ),
+                        );
+                        try {
+                          await apiClient.patch(
+                            `/safe-browsing/${targetId}/config`,
+                            { blockExternalBrowsers: val },
+                          );
+                        } catch {
+                          setDevices(prev =>
+                            prev.map(d =>
+                              d.id === targetId && d.safeBrowsingSummary
+                                ? {
+                                    ...d,
+                                    safeBrowsingSummary: {
+                                      ...d.safeBrowsingSummary,
+                                      blockExternalBrowsers: !val,
+                                    },
+                                  }
+                                : d,
+                            ),
+                          );
+                        }
+                      }}
+                      trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
+                      thumbColor="#FFFFFF"
+                    />
+                  </View>
+
                   <TouchableOpacity
                     style={[
                       styles.menuRow,
@@ -2402,23 +2712,48 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       })
                     }
                   >
-                    <View style={styles.menuLeft}>
+                    <View style={[styles.menuLeft, { flex: 1 }]}>
                       <View style={styles.menuIconBox}>
                         <Text style={{ fontSize: rFont(20, screenWidth) }}>
                           🛡️
                         </Text>
                       </View>
-                      <Text
-                        style={[
-                          styles.menuTitle,
-                          {
-                            color: theme.textPrimary,
-                            fontSize: rFont(14.5, screenWidth),
-                          },
-                        ]}
-                      >
-                        Website Restrictions
-                      </Text>
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={[
+                            styles.menuTitle,
+                            {
+                              color: theme.textPrimary,
+                              fontSize: rFont(14.5, screenWidth),
+                            },
+                          ]}
+                        >
+                          Website Restrictions
+                        </Text>
+                        <Text
+                          style={{
+                            color: theme.textSecondary,
+                            fontSize: rFont(11.5, screenWidth),
+                            marginTop: 2,
+                          }}
+                          numberOfLines={1}
+                        >
+                          {`SafeSearch ${
+                            selectedChild.safeBrowsingSummary?.safeSearchEnabled !== false
+                              ? 'ON'
+                              : 'OFF'
+                          } • VPN/Proxy Guard ${
+                            selectedChild.safeBrowsingSummary?.blockVpnsAndProxies !== false
+                              ? 'ON'
+                              : 'OFF'
+                          }${
+                            selectedChild.safeBrowsingSummary?.dohConfigured ||
+                            selectedChild.safeBrowsingSummary?.dotConfigured
+                              ? ' • PowerDNS'
+                              : ''
+                          }`}
+                        </Text>
+                      </View>
                     </View>
                     <Text
                       style={[
@@ -2442,23 +2777,41 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       })
                     }
                   >
-                    <View style={styles.menuLeft}>
+                    <View style={[styles.menuLeft, { flex: 1 }]}>
                       <View style={styles.menuIconBox}>
                         <Text style={{ fontSize: rFont(20, screenWidth) }}>
                           🌐
                         </Text>
                       </View>
-                      <Text
-                        style={[
-                          styles.menuTitle,
-                          {
-                            color: theme.textPrimary,
-                            fontSize: rFont(14.5, screenWidth),
-                          },
-                        ]}
-                      >
-                        Browsing History
-                      </Text>
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={[
+                            styles.menuTitle,
+                            {
+                              color: theme.textPrimary,
+                              fontSize: rFont(14.5, screenWidth),
+                            },
+                          ]}
+                        >
+                          Browsing History
+                        </Text>
+                        <Text
+                          style={{
+                            color: theme.textSecondary,
+                            fontSize: rFont(11.5, screenWidth),
+                            marginTop: 2,
+                          }}
+                          numberOfLines={1}
+                        >
+                          {selectedChild.safeBrowsingSummary?.lastVisitedDomain
+                            ? `Last: ${selectedChild.safeBrowsingSummary.lastVisitedDomain} (${
+                                selectedChild.safeBrowsingSummary.lastVisitedAction || 'ALLOWED'
+                              }) • ${
+                                selectedChild.safeBrowsingSummary.totalHistoryCount ?? 0
+                              } visits`
+                            : 'No browsing activity recorded yet'}
+                        </Text>
+                      </View>
                     </View>
                     <Text
                       style={[

@@ -13,6 +13,9 @@ export interface SafeBrowsingPolicyData {
     blockPhishing: boolean;
     blockSocialMedia: boolean;
     externalBrowserProtection: boolean;
+    blockExternalBrowsers?: boolean;
+    blockIncognitoAndDoh?: boolean;
+    blockVpnsAndProxies?: boolean;
     dnsProvider: string;
     dohEndpoint?: string | null;
     dotHostname?: string | null;
@@ -97,8 +100,26 @@ export const enforceSafeSearchOnUrl = (url: string): string => {
   }
 };
 
+const BYPASS_PROXY_DOMAINS = [
+  'translate.google.com',
+  'translate.goog',
+  'webcache.googleusercontent.com',
+  'web.archive.org',
+  'archive.ph',
+  'archive.today',
+  '12ft.io',
+  'croxyproxy.com',
+  'proxysite.com',
+  'hidemyass.com',
+  'kproxy.com',
+  'blockaway.net',
+  'plainproxy.com',
+  'whoer.net',
+  'proxify.com',
+];
+
 /**
- * Layer 1 (Local Instant URL Filter) + Layer 2 (Network Protection IP/Scheme Guard)
+ * Layer 1 (Local Instant URL Filter) + Layer 2 (Network Protection IP/Scheme/Proxy/AMP Guard)
  */
 export const evaluateUrlLocally = (
   url: string,
@@ -108,7 +129,10 @@ export const evaluateUrlLocally = (
   if (
     lower.startsWith('javascript:') ||
     lower.startsWith('file:') ||
-    lower.startsWith('data:')
+    lower.startsWith('data:') ||
+    lower.startsWith('view-source:') ||
+    lower.startsWith('blob:') ||
+    lower.startsWith('intent:')
   ) {
     return {
       allowed: false,
@@ -121,14 +145,46 @@ export const evaluateUrlLocally = (
   const domain = normalizeDomain(url);
   if (!domain) return { allowed: true, domain: '' };
 
-  // Block raw IP-literal browsing (common phishing/malware bypass vector)
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(domain)) {
-    return {
-      allowed: false,
-      domain,
-      category: 'NETWORK_PROTECTION',
-      reason: 'Direct IP address browsing is blocked by Network Protection.',
-    };
+  const blockProxies = policy?.config?.blockVpnsAndProxies !== false;
+
+  if (blockProxies) {
+    // Block raw IPv4 & IPv6 literal browsing
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(domain) || domain.startsWith('[')) {
+      return {
+        allowed: false,
+        domain,
+        category: 'NETWORK_PROTECTION',
+        reason: 'Direct IP address browsing is blocked by Network Protection.',
+      };
+    }
+
+    // Block web proxies, translation proxies & cache bypasses
+    if (
+      BYPASS_PROXY_DOMAINS.some(
+        p => domain === p || domain.endsWith(`.${p}`),
+      )
+    ) {
+      return {
+        allowed: false,
+        domain,
+        category: 'NETWORK_PROTECTION',
+        reason: `Proxy / Cache bypass site (${domain}) is blocked by Parent.`,
+      };
+    }
+
+    // Inspect Google AMP / ampproject embedded target domain
+    const ampMatch = url.match(
+      /(?:\/amp\/s\/|cdn\.ampproject\.org\/c\/s\/)([^/?#\s]+)/i,
+    );
+    if (ampMatch && ampMatch[1]) {
+      const innerDomain = normalizeDomain(ampMatch[1]);
+      if (innerDomain && innerDomain !== domain) {
+        const innerCheck = evaluateUrlLocally(`https://${innerDomain}`, policy);
+        if (!innerCheck.allowed) {
+          return innerCheck;
+        }
+      }
+    }
   }
 
   if (!policy) return { allowed: true, domain };

@@ -378,6 +378,16 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             return "This device is currently locked by your Parent."
         }
 
+        // Block 3rd-party VPN & Proxy apps when VPN/Proxy bypass guard is enabled
+        if (PolicyStore.blockVpnsAndProxies && isVpnOrProxyAppPackage(pkg)) {
+            return "VPN and Proxy apps are blocked by Parent Network Protection."
+        }
+
+        // Strict SafeBrowser-Only Mode: block all external browsers (Chrome, Firefox, Opera, Phoenix, etc.)
+        if (PolicyStore.blockExternalBrowsers && isExternalBrowserPackage(pkg)) {
+            return "External browsers are disabled by Parent. Please use SafeBrowser."
+        }
+
         if (PolicyStore.isTemporarilyUnlockedNow(pkg)) {
             return null
         }
@@ -687,7 +697,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 guardActiveStoreOrInstallerInstall(pkg)
             }
             guardInstallerUninstallDialog()
-            if (PolicyStore.externalBrowserProtection && isExternalBrowserPackage(pkg)) {
+            if (PolicyStore.externalBrowserProtection && (isExternalBrowserPackage(pkg) || isInAppWebViewHostPackage(pkg))) {
                 inspectExternalBrowserUrlBar(pkg)
             }
             return
@@ -879,27 +889,116 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private var lastInspectedBrowserUrl: String = ""
     private var lastInspectedBrowserMs: Long = 0L
 
+    private fun isVpnOrProxyAppPackage(pkg: String): Boolean {
+        if (pkg == packageName || pkg == "com.safebrowser") return false
+        val lower = pkg.lowercase(Locale.ROOT)
+        return lower == "com.cloudflare.onedotonedotonedotone" ||
+            lower == "com.psiphon3" ||
+            lower == "com.psiphon3.subscription" ||
+            lower == "ch.protonvpn.android" ||
+            lower == "com.nordvpn.android" ||
+            lower == "com.surfshark.vpnclient.android" ||
+            lower == "com.expressvpn.vpn" ||
+            lower == "free.vpn.unblock.proxy.turbovpn" ||
+            lower == "com.windscribe.vpn" ||
+            lower == "org.torproject.torbrowser" ||
+            lower == "org.torproject.android" ||
+            lower == "com.tunnelbear.android" ||
+            lower == "com.cyberghostvpn.android" ||
+            lower.contains(".vpn") ||
+            lower.contains("vpn.") ||
+            lower.contains("turbovpn") ||
+            lower.contains("supervpn") ||
+            lower.contains("proxy")
+    }
+
+    private fun isInAppWebViewHostPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase(Locale.ROOT)
+        return lower == "com.google.android.googlequicksearchbox" ||
+            lower == "com.facebook.katana" ||
+            lower == "com.facebook.orca" ||
+            lower == "com.instagram.android" ||
+            lower == "com.whatsapp" ||
+            lower == "org.telegram.messenger" ||
+            lower == "com.google.android.gm" ||
+            lower == "com.zhiliaoapp.musically" ||
+            lower == "com.ss.android.ugc.trill"
+    }
+
     private fun isExternalBrowserPackage(pkg: String): Boolean {
-        val lower = pkg.lowercase()
+        if (pkg == "com.safebrowser") return false
+        val lower = pkg.lowercase(Locale.ROOT)
         return lower == "com.android.chrome" ||
             lower == "com.google.android.apps.chrome" ||
+            lower == "com.chrome.beta" ||
+            lower == "com.chrome.dev" ||
             lower == "org.mozilla.firefox" ||
+            lower == "org.mozilla.focus" ||
             lower == "com.opera.browser" ||
             lower == "com.opera.mini.native" ||
             lower == "com.microsoft.emmx" ||
             lower == "com.brave.browser" ||
+            lower == "com.duckduckgo.mobile.android" ||
+            lower == "com.uc.browser.en" ||
+            lower == "com.ucmobile.intl" ||
+            lower == "com.kiwibrowser.browser" ||
+            lower == "com.yandex.browser" ||
+            lower == "com.vivaldi.browser" ||
+            lower == "org.torproject.torbrowser" ||
+            lower == "com.transsion.phoenix" ||
             lower == "com.mi.globalbrowser" ||
+            lower == "com.android.browser" ||
             lower == "com.sec.android.app.sbrowser" ||
-            lower == "com.android.browser"
+            lower == "com.vivo.browser" ||
+            lower == "com.heytap.browser" ||
+            lower == "com.coloros.browser" ||
+            lower == "com.huawei.browser"
     }
 
     private fun inspectExternalBrowserUrlBar(browserPkg: String) {
         val now = System.currentTimeMillis()
-        if (now - lastInspectedBrowserMs < 400L) return
+        if (now - lastInspectedBrowserMs < 350L) return
         lastInspectedBrowserMs = now
 
         try {
             val root = rootInActiveWindow ?: return
+
+            // 1. Block Incognito / Private Browsing & Browser Secure DNS / DoH Settings when enabled
+            if (PolicyStore.blockIncognitoAndDoh && isExternalBrowserPackage(browserPkg)) {
+                val screenLower = extractNodeTreeText(root, maxNodes = 40, maxDepth = 5)
+                val isIncognito = screenLower.contains("you've gone incognito") ||
+                    screenLower.contains("new incognito tab") ||
+                    screenLower.contains("incognito mode") ||
+                    screenLower.contains("private browsing") ||
+                    screenLower.contains("secret mode") ||
+                    screenLower.contains("inprivate")
+                val isDnsSettings = screenLower.contains("use secure dns") ||
+                    screenLower.contains("dns-over-https") ||
+                    screenLower.contains("chrome://flags") ||
+                    screenLower.contains("chrome://settings/security")
+                if (isIncognito || isDnsSettings) {
+                    try {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    } catch (_: Exception) {}
+                    try {
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                    } catch (_: Exception) {}
+                    showModernActionBlockedBanner(
+                        badgeText = "BROWSER GUARD",
+                        titleText = if (isIncognito) "Incognito Mode Blocked" else "Browser DNS Settings Blocked",
+                        messageText = if (isIncognito) {
+                            "Private / Incognito browsing is disabled by your Parent."
+                        } else {
+                            "Changing Browser Secure DNS settings is locked by your Parent."
+                        },
+                        accentHex = "#2563EB",
+                        toastText = if (isIncognito) "🛡️ Incognito mode is blocked by Parent." else "🛡️ Browser DNS settings are locked."
+                    )
+                    return
+                }
+            }
+
+            // 2. Inspect URL Bar (works for External Browsers & In-App Custom Tab / WebViews)
             val urlText = findUrlBarText(root) ?: return
             val domain = PolicyStore.normalizeDomain(urlText)
             if (domain.isBlank() || !domain.contains(".") || domain.contains(" ")) return
@@ -1980,10 +2079,15 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private fun mentionsChildAppInText(rawText: String): Boolean {
         val lower = rawText.lowercase(Locale.ROOT)
         val ourLabel = resolveAppLabel(packageName).lowercase(Locale.ROOT)
+        val sbLabel = resolveAppLabel("com.safebrowser").lowercase(Locale.ROOT)
         return lower.contains(packageName.lowercase(Locale.ROOT)) ||
             lower.contains("childapp") ||
             lower.contains("parental control") ||
-            (ourLabel.length >= 3 && lower.contains(ourLabel))
+            lower.contains("com.safebrowser") ||
+            lower.contains("safebrowser") ||
+            lower.contains("safe browser") ||
+            (ourLabel.length >= 3 && lower.contains(ourLabel)) ||
+            (sbLabel.length >= 3 && sbLabel != "com.safebrowser" && lower.contains(sbLabel))
     }
 
     private fun isChildAppSelfTamperAttempt(
@@ -2448,6 +2552,34 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         if (mentionsOurApp && isCriticalPermissionOrStoragePage) {
             handleChildAppSelfProtectionTriggered()
             return true
+        }
+
+        // Block Settings -> Private DNS / VPN / Network DNS tampering when VPN & Proxy guard is enabled
+        if (PolicyStore.blockVpnsAndProxies) {
+            val isNetworkBypassSettings = screenText.contains("private dns") ||
+                screenText.contains("dns hostname") ||
+                screenText.contains("always-on vpn") ||
+                (screenText.contains("vpn") && (screenText.contains("add vpn") || screenText.contains("vpn profile") || screenText.contains("disconnect")))
+            if (isNetworkBypassSettings) {
+                try {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                } catch (_: Exception) {}
+                try {
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                } catch (_: Exception) {}
+                val now = System.currentTimeMillis()
+                if (now - lastSettingsGuardToastMs > 1800L) {
+                    lastSettingsGuardToastMs = now
+                    showModernActionBlockedBanner(
+                        badgeText = "NETWORK GUARD",
+                        titleText = "DNS & VPN Settings Locked",
+                        messageText = "Changing Private DNS or VPN settings is locked by your Parent.",
+                        accentHex = "#2563EB",
+                        toastText = "🔒 Private DNS & VPN settings are locked by Parent."
+                    )
+                }
+                return true
+            }
         }
         return false
     }

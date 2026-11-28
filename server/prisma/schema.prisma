@@ -235,6 +235,9 @@ model SafeBrowsingConfig {
   blockPhishing             Boolean                @default(true)
   blockSocialMedia          Boolean                @default(false)
   externalBrowserProtection Boolean                @default(true)
+  blockExternalBrowsers     Boolean                @default(false)
+  blockIncognitoAndDoh      Boolean                @default(true)
+  blockVpnsAndProxies       Boolean                @default(true)
   dnsProvider               String                 @default("POWERDNS_DOH")
   dohEndpoint               String?                // ISP PowerDNS DoH endpoint (e.g. https://dns.isp.local/dns-query)
   dotHostname               String?                // PowerDNS DoT hostname for Android Private DNS

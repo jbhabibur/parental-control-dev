@@ -142,6 +142,33 @@ const checkChildDeviceStatusService = async (): Promise<{
     }
 
     if (res.data && res.data.isPaired === false) {
+      // Check if SafeBrowser on this device already bound with a code earlier
+      try {
+        const sbLink = await InstalledAppsModule?.getSafeBrowserLinkStatus?.();
+        if (sbLink?.isBound && sbLink?.hardwareId && sbLink.hardwareId !== hardwareId) {
+          const sbRes = await apiClient.post<VerifyChildResponse>(
+            '/device/verify-child',
+            {
+              hardwareId: sbLink.hardwareId,
+              sessionToken: localSession?.sessionToken || null,
+            },
+          );
+          if (sbRes.data?.isPaired && sbRes.data?.role === 'CHILD' && sbRes.data?.child) {
+            const validToken =
+              sbRes.data.sessionToken || localSession?.sessionToken || '';
+            if (validToken) {
+              await saveChildSession(validToken, sbRes.data.child);
+            }
+            const missingIdx = await getFirstMissingPermissionIndex();
+            return {
+              isParentDevice: false,
+              boundChild: sbRes.data.child,
+              missingPermissionIndex: missingIdx,
+            };
+          }
+        }
+      } catch {}
+
       try {
         await NativeModules.InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
       } catch {}

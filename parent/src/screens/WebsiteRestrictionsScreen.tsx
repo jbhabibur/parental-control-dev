@@ -30,6 +30,9 @@ interface SafeBrowsingConfig {
   blockPhishing: boolean;
   blockSocialMedia: boolean;
   externalBrowserProtection: boolean;
+  blockExternalBrowsers: boolean;
+  blockIncognitoAndDoh: boolean;
+  blockVpnsAndProxies: boolean;
   dnsProvider: string;
   dohEndpoint?: string | null;
   dotHostname?: string | null;
@@ -193,6 +196,9 @@ export default function WebsiteRestrictionsScreen({
     blockPhishing: true,
     blockSocialMedia: false,
     externalBrowserProtection: true,
+    blockExternalBrowsers: false,
+    blockIncognitoAndDoh: true,
+    blockVpnsAndProxies: true,
     dnsProvider: 'POWERDNS_DOH',
     dohEndpoint: '',
     dotHostname: '',
@@ -493,17 +499,76 @@ export default function WebsiteRestrictionsScreen({
 
           <View style={styles.switchRow}>
             <View style={{ flex: 1, paddingRight: 12 }}>
+              <Text style={styles.rowTitle}>SafeBrowser-Only Mode</Text>
+              <Text style={styles.rowSub}>
+                Blocks Chrome, Firefox, Opera & all external browsers so web
+                access is only allowed inside SafeBrowser.
+              </Text>
+            </View>
+            <Switch
+              value={Boolean(config.blockExternalBrowsers)}
+              onValueChange={val =>
+                updateConfigField({ blockExternalBrowsers: val })
+              }
+              trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1, paddingRight: 12 }}>
               <Text style={styles.rowTitle}>
                 Protect Chrome & External Browsers
               </Text>
               <Text style={styles.rowSub}>
-                Inspects URLs in Chrome, Firefox, Edge & Mi Browser in real time.
+                Inspects URLs in Chrome, Firefox, Edge, Phoenix & in-app
+                WebViews in real time.
               </Text>
             </View>
             <Switch
               value={config.externalBrowserProtection}
               onValueChange={val =>
                 updateConfigField({ externalBrowserProtection: val })
+              }
+              trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1, paddingRight: 12 }}>
+              <Text style={styles.rowTitle}>
+                Block Incognito & Browser Secure DNS
+              </Text>
+              <Text style={styles.rowSub}>
+                Prevents Private/Incognito tabs and disables browser DoH bypass
+                settings.
+              </Text>
+            </View>
+            <Switch
+              value={config.blockIncognitoAndDoh !== false}
+              onValueChange={val =>
+                updateConfigField({ blockIncognitoAndDoh: val })
+              }
+              trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1, paddingRight: 12 }}>
+              <Text style={styles.rowTitle}>
+                Block VPNs, Private DNS & Web Proxies
+              </Text>
+              <Text style={styles.rowSub}>
+                Blocks VPN apps, Android Private DNS changes, direct IP sites,
+                AMP/Cache & proxy tools.
+              </Text>
+            </View>
+            <Switch
+              value={config.blockVpnsAndProxies !== false}
+              onValueChange={val =>
+                updateConfigField({ blockVpnsAndProxies: val })
               }
               trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
               thumbColor="#FFFFFF"

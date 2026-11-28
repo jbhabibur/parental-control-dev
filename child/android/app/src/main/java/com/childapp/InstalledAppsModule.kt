@@ -977,4 +977,45 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
             }
         }
     }
+
+    @ReactMethod
+    fun getSafeBrowserLinkStatus(promise: Promise) {
+        val map = Arguments.createMap()
+        try {
+            val isInstalled = try {
+                reactContext.packageManager.getPackageInfo("com.safebrowser", 0)
+                true
+            } catch (_: Exception) {
+                false
+            }
+            map.putBoolean("installed", isInstalled)
+            if (!isInstalled) {
+                map.putBoolean("isBound", false)
+                map.putString("hardwareId", "")
+                promise.resolve(map)
+                return
+            }
+
+            val uri = android.net.Uri.parse("content://com.safebrowser.linkprovider/status")
+            val cursor = reactContext.contentResolver.query(uri, null, null, null, null)
+            cursor?.use {
+                if (it.moveToFirst()) {
+                    val boundInt = it.getInt(it.getColumnIndexOrThrow("isBound"))
+                    val hwId = it.getString(it.getColumnIndexOrThrow("hardwareId")) ?: ""
+                    map.putBoolean("isBound", boundInt == 1 && hwId.isNotBlank())
+                    map.putString("hardwareId", hwId)
+                    promise.resolve(map)
+                    return
+                }
+            }
+            map.putBoolean("isBound", false)
+            map.putString("hardwareId", "")
+            promise.resolve(map)
+        } catch (_: Exception) {
+            map.putBoolean("installed", false)
+            map.putBoolean("isBound", false)
+            map.putString("hardwareId", "")
+            promise.resolve(map)
+        }
+    }
 }

@@ -182,8 +182,8 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
           <Text style={styles.cardBadge}>BINDING CODE</Text>
           <Text style={styles.cardTitle}>Link Child's Phone</Text>
           <Text style={styles.cardSubtitle}>
-            Open the Child App on your child’s device and enter this 9-digit
-            code to pair it with your account.
+            Open the Child App (or SafeBrowser if Child App is not installed) on
+            your child’s device and enter this 9-digit code to pair it.
           </Text>
 
           {/* 9-Digit Display Box (3 - 3 - 3) */}

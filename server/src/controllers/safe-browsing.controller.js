@@ -162,6 +162,25 @@ export const broadcastSafeBrowsingPolicy = async (req, childDevice) => {
       "safe_browsing:policy_updated",
       payload,
     );
+
+    if (childDevice.parentId) {
+      const parentSummary = {
+        deviceId: childDevice.id,
+        filterMode: policy.config?.filterMode || "BLOCKLIST",
+        safeSearchEnabled: Boolean(policy.config?.safeSearchEnabled ?? true),
+        externalBrowserProtection: Boolean(policy.config?.externalBrowserProtection ?? true),
+        blockExternalBrowsers: Boolean(policy.config?.blockExternalBrowsers ?? false),
+        blockIncognitoAndDoh: Boolean(policy.config?.blockIncognitoAndDoh ?? true),
+        blockVpnsAndProxies: Boolean(policy.config?.blockVpnsAndProxies ?? true),
+        dohConfigured: Boolean(policy.config?.dohEndpoint),
+        dotConfigured: Boolean(policy.config?.dotHostname),
+        blockedDomainsCount: policy.blockedDomains.length,
+        allowedDomainsCount: policy.allowedDomains.length,
+        pendingRequestsCount: policy.pendingDomains.length,
+      };
+      io.to(`parent:${childDevice.parentId}`).emit("parent:safe_browsing_updated", parentSummary);
+      io.to(`parent_${childDevice.parentId}`).emit("parent:safe_browsing_updated", parentSummary);
+    }
   } catch (err) {
     console.warn("[SAFE BROWSING SOCKET WARN]:", err.message);
   }
@@ -263,6 +282,9 @@ export const updateSafeBrowsingConfig = async (req, res, next) => {
       "blockPhishing",
       "blockSocialMedia",
       "externalBrowserProtection",
+      "blockExternalBrowsers",
+      "blockIncognitoAndDoh",
+      "blockVpnsAndProxies",
       "dnsProvider",
       "dohEndpoint",
       "dotHostname",

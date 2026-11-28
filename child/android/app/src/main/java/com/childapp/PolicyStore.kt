@@ -126,6 +126,18 @@ object PolicyStore {
         private set
 
     @Volatile
+    var blockExternalBrowsers: Boolean = false
+        private set
+
+    @Volatile
+    var blockIncognitoAndDoh: Boolean = true
+        private set
+
+    @Volatile
+    var blockVpnsAndProxies: Boolean = true
+        private set
+
+    @Volatile
     var blockedDomains: Set<String> = emptySet()
         private set
 
@@ -210,6 +222,9 @@ object PolicyStore {
 
         safeBrowsingFilterMode = prefs.getString("safeBrowsingFilterMode", "BLOCKLIST") ?: "BLOCKLIST"
         externalBrowserProtection = prefs.getBoolean("externalBrowserProtection", true)
+        blockExternalBrowsers = prefs.getBoolean("blockExternalBrowsers", false)
+        blockIncognitoAndDoh = prefs.getBoolean("blockIncognitoAndDoh", true)
+        blockVpnsAndProxies = prefs.getBoolean("blockVpnsAndProxies", true)
         blockedDomains = readSetFromPrefs(prefs, "blockedDomainsJson", "blockedDomains")
         allowedDomains = readSetFromPrefs(prefs, "allowedDomainsJson", "allowedDomains")
         categoryKeywords = readSetFromPrefs(prefs, "categoryKeywordsJson", "categoryKeywords")
@@ -258,16 +273,29 @@ object PolicyStore {
 
             val admin = ChildDeviceAdminReceiver.getComponentName(appCtx)
 
-            // Always protect Parental Control Child app itself from uninstall, Clear Storage, and Force Stop
+            // Always protect Parental Control Child app AND SafeBrowser from uninstall, Clear Storage, and Force Stop
             try {
                 dpm.setUninstallBlocked(admin, appCtx.packageName, true)
+                try {
+                    dpm.setUninstallBlocked(admin, "com.safebrowser", true)
+                } catch (_: Exception) {}
                 // NOTE: DISALLOW_APPS_CONTROL is device-wide (blocks uninstall/clear-data/force-stop for ALL apps),
-                // so it is applied below ONLY when uninstallMode != ALLOW_ALL. The Child App itself stays
+                // so it is applied below ONLY when uninstallMode != ALLOW_ALL. Both Child App and SafeBrowser stay
                 // protected via setUserControlDisabledPackages (API 30+) + Accessibility self-guard.
                 dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_SAFE_BOOT)
                 dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_FACTORY_RESET)
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    dpm.setUserControlDisabledPackages(admin, listOf(appCtx.packageName))
+                    val protectedPkgs = mutableListOf(appCtx.packageName)
+                    val sbInstalled = try {
+                        appCtx.packageManager.getPackageInfo("com.safebrowser", 0)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (sbInstalled) {
+                        protectedPkgs.add("com.safebrowser")
+                    }
+                    dpm.setUserControlDisabledPackages(admin, protectedPkgs)
                 }
                 // Lock critical runtime permissions to GRANTED so child cannot revoke them in Settings
                 val lockedPermissions = mutableListOf(
@@ -336,6 +364,13 @@ object PolicyStore {
                     dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_UNINSTALL_APPS)
                     dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_APPS_CONTROL)
                 }
+
+                // Block configuring 3rd-party VPNs (e.g. WARP, Psiphon) when VPN/Proxy guard is active
+                if (blockVpnsAndProxies) {
+                    dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_VPN)
+                } else {
+                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_VPN)
+                }
             } catch (_: Exception) {
             }
 
@@ -395,7 +430,8 @@ object PolicyStore {
                     android.os.UserManager.DISALLOW_SAFE_BOOT,
                     android.os.UserManager.DISALLOW_FACTORY_RESET,
                     android.os.UserManager.DISALLOW_CONFIG_WIFI,
-                    android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS
+                    android.os.UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS,
+                    android.os.UserManager.DISALLOW_CONFIG_VPN
                 )
                 for (r in restrictions) {
                     try { dpm.clearUserRestriction(admin, r) } catch (_: Exception) {}
@@ -608,10 +644,16 @@ object PolicyStore {
     }
 
     fun shouldPackageBeUninstallBlocked(pkg: String): Boolean {
+        if ((pkg == "com.childapp" || pkg == "com.safebrowser") && hasServerPolicy && childDeviceId.isNotBlank()) {
+            return true
+        }
         return uninstallMode != "ALLOW_ALL"
     }
 
     fun isUninstallUnlockedNow(pkg: String): Boolean {
+        if ((pkg == "com.childapp" || pkg == "com.safebrowser") && hasServerPolicy && childDeviceId.isNotBlank()) {
+            return false
+        }
         return uninstallMode == "ALLOW_ALL"
     }
 
@@ -999,6 +1041,9 @@ object PolicyStore {
         val cfg = data.optJSONObject("config")
         val mode = cfg?.optString("filterMode", "BLOCKLIST") ?: "BLOCKLIST"
         val extProt = cfg?.optBoolean("externalBrowserProtection", true) ?: true
+        val blkExt = cfg?.optBoolean("blockExternalBrowsers", false) ?: false
+        val blkIncog = cfg?.optBoolean("blockIncognitoAndDoh", true) ?: true
+        val blkVpn = cfg?.optBoolean("blockVpnsAndProxies", true) ?: true
         val dotHost = cfg?.optString("dotHostname", "")?.takeIf { it != "null" } ?: ""
 
         val nextBlocked = jsonArrayToSet(data.optJSONArray("blockedDomains"))
@@ -1007,6 +1052,9 @@ object PolicyStore {
 
         safeBrowsingFilterMode = mode
         externalBrowserProtection = extProt
+        blockExternalBrowsers = blkExt
+        blockIncognitoAndDoh = blkIncog
+        blockVpnsAndProxies = blkVpn
         blockedDomains = nextBlocked
         allowedDomains = nextAllowed
         categoryKeywords = nextKeywords
@@ -1016,11 +1064,27 @@ object PolicyStore {
         prefs.edit()
             .putString("safeBrowsingFilterMode", mode)
             .putBoolean("externalBrowserProtection", extProt)
+            .putBoolean("blockExternalBrowsers", blkExt)
+            .putBoolean("blockIncognitoAndDoh", blkIncog)
+            .putBoolean("blockVpnsAndProxies", blkVpn)
             .putString("blockedDomainsJson", setToJson(nextBlocked))
             .putString("allowedDomainsJson", setToJson(nextAllowed))
             .putString("categoryKeywordsJson", setToJson(nextKeywords))
             .putString("dotHostname", dotHost)
             .apply()
+
+        try {
+            val appCtx = context.applicationContext
+            val dpm = appCtx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            if (dpm.isDeviceOwnerApp(appCtx.packageName)) {
+                val admin = ChildDeviceAdminReceiver.getComponentName(appCtx)
+                if (blkVpn) {
+                    dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_VPN)
+                } else {
+                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_VPN)
+                }
+            }
+        } catch (_: Exception) {}
 
         // Apply system-wide PowerDNS Private DNS (DoT) when provisioned as Device Owner on Android 10+
         if (dotHost.isNotBlank() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
@@ -1048,6 +1112,24 @@ object PolicyStore {
         return cleaned
     }
 
+    private val bypassProxyDomains = setOf(
+        "translate.google.com",
+        "translate.goog",
+        "webcache.googleusercontent.com",
+        "web.archive.org",
+        "archive.ph",
+        "archive.today",
+        "12ft.io",
+        "croxyproxy.com",
+        "proxysite.com",
+        "hidemyass.com",
+        "kproxy.com",
+        "blockaway.net",
+        "plainproxy.com",
+        "whoer.net",
+        "proxify.com"
+    )
+
     fun evaluateWebsiteUrl(rawUrlOrDomain: String): String? {
         val domain = normalizeDomain(rawUrlOrDomain)
         if (domain.isBlank() || !domain.contains(".")) return null
@@ -1055,6 +1137,27 @@ object PolicyStore {
         // Never block localhost / backend API
         if (domain == "localhost" || domain.startsWith("127.0.0.1") || domain.startsWith("10.0.2.2")) {
             return null
+        }
+
+        if (blockVpnsAndProxies) {
+            // Block raw IP-literal browsing (IPv4 & IPv6)
+            if (Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(domain) || domain.startsWith("[")) {
+                return "Direct IP browsing ($domain) is blocked by Network Protection."
+            }
+            // Block web proxies, translation proxies & cache bypass tools
+            if (bypassProxyDomains.any { domain == it || domain.endsWith(".$it") }) {
+                return "Proxy / Cache bypass site ($domain) is blocked by Parent."
+            }
+            // Check Google AMP / ampproject embedded target domain
+            val ampMatch = Regex("""(?:/amp/s/|cdn\.ampproject\.org/c/s/)([^/?#\s]+)""", RegexOption.IGNORE_CASE)
+                .find(rawUrlOrDomain)
+            if (ampMatch != null) {
+                val innerDomain = normalizeDomain(ampMatch.groupValues[1])
+                if (innerDomain.isNotBlank() && innerDomain != domain) {
+                    val innerReason = evaluateWebsiteUrl(innerDomain)
+                    if (innerReason != null) return innerReason
+                }
+            }
         }
 
         if (allowedDomains.any { domain == it || domain.endsWith(".$it") }) {

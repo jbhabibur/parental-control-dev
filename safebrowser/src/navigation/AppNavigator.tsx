@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -7,6 +7,7 @@ import {
   TextInput,
   TouchableOpacity,
   Alert,
+  NativeModules,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import DeviceInfo from 'react-native-device-info';
@@ -16,6 +17,7 @@ import SafeBrowserHomeScreen from '../screens/SafeBrowserHomeScreen';
 import { SafeBrowsingPolicyData } from '../services/dnsFilterService';
 
 const LINK_KEYCHAIN_SERVICE = 'safebrowser_child_link';
+const { SafeBrowserLinkModule } = NativeModules;
 
 const AppNavigator: React.FC = () => {
   const [loading, setLoading] = useState(true);
@@ -25,18 +27,60 @@ const AppNavigator: React.FC = () => {
   const [bindingCode, setBindingCode] = useState('');
   const [bindingLoading, setBindingLoading] = useState(false);
 
-  const bootstrap = async () => {
+  const persistBoundHardwareId = async (hwId: string, token = 'paired') => {
+    try {
+      await Keychain.setGenericPassword(hwId, token, {
+        service: LINK_KEYCHAIN_SERVICE,
+      });
+    } catch {}
+    try {
+      await SafeBrowserLinkModule?.saveLocalLink?.(hwId);
+    } catch {}
+  };
+
+  const handleUnbound = useCallback(async () => {
+    try {
+      await Keychain.resetGenericPassword({ service: LINK_KEYCHAIN_SERVICE });
+    } catch {}
+    try {
+      await SafeBrowserLinkModule?.clearLocalLink?.();
+    } catch {}
+    setPolicy(null);
+    setHardwareId('');
+    setNeedsPairing(true);
+  }, []);
+
+  const bootstrap = useCallback(async () => {
     setLoading(true);
     try {
-      let hwId = await DeviceInfo.getUniqueId();
+      let hwId = '';
+
+      // 1. Priority: If Child App (com.childapp) is installed and bound on this device,
+      //    auto-connect SafeBrowser using the Child App's exact hardwareId.
       try {
-        const creds = await Keychain.getGenericPassword({
-          service: LINK_KEYCHAIN_SERVICE,
-        });
-        if (creds && creds.username) {
-          hwId = creds.username;
+        const childLink = await SafeBrowserLinkModule?.getChildAppLinkStatus?.();
+        if (childLink?.isBound && childLink?.hardwareId) {
+          hwId = String(childLink.hardwareId).trim();
+          await persistBoundHardwareId(hwId, 'child_linked');
         }
       } catch {}
+
+      // 2. Fallback: Check previously persisted SafeBrowser link in Keychain
+      if (!hwId) {
+        try {
+          const creds = await Keychain.getGenericPassword({
+            service: LINK_KEYCHAIN_SERVICE,
+          });
+          if (creds && creds.username) {
+            hwId = creds.username;
+          }
+        } catch {}
+      }
+
+      // 3. Fallback: Use device's hardwareId (matches Child App when sharing keystore)
+      if (!hwId) {
+        hwId = await DeviceInfo.getUniqueId();
+      }
 
       setHardwareId(hwId);
 
@@ -44,21 +88,28 @@ const AppNavigator: React.FC = () => {
         `/safe-browsing/child-policy/${encodeURIComponent(hwId)}`,
       );
       if (res.data?.success && res.data?.data) {
+        await persistBoundHardwareId(hwId, 'linked');
         setPolicy(res.data.data);
         setNeedsPairing(false);
         return;
       }
       setNeedsPairing(true);
-    } catch {
+    } catch (err: any) {
+      if (err?.response?.status === 404) {
+        try {
+          await Keychain.resetGenericPassword({ service: LINK_KEYCHAIN_SERVICE });
+          await SafeBrowserLinkModule?.clearLocalLink?.();
+        } catch {}
+      }
       setNeedsPairing(true);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     bootstrap();
-  }, []);
+  }, [bootstrap]);
 
   const handlePair = async () => {
     const clean = bindingCode.replace(/[^0-9]/g, '');
@@ -71,6 +122,14 @@ const AppNavigator: React.FC = () => {
     }
     setBindingLoading(true);
     try {
+      // Check if Child App became bound right before pairing
+      const childLink = await SafeBrowserLinkModule?.getChildAppLinkStatus?.();
+      if (childLink?.isBound && childLink?.hardwareId) {
+        await persistBoundHardwareId(childLink.hardwareId, 'child_linked');
+        await bootstrap();
+        return;
+      }
+
       const hwId = await DeviceInfo.getUniqueId();
       const deviceModel = DeviceInfo.getModel();
       const deviceName = await DeviceInfo.getDeviceName();
@@ -81,13 +140,8 @@ const AppNavigator: React.FC = () => {
         deviceModel,
       });
       if (res.data?.success) {
-        try {
-          await Keychain.setGenericPassword(
-            hwId,
-            res.data.sessionToken || 'paired',
-            { service: LINK_KEYCHAIN_SERVICE },
-          );
-        } catch {}
+        await persistBoundHardwareId(hwId, res.data.sessionToken || 'paired');
+        setBindingCode('');
         await bootstrap();
       }
     } catch (err: any) {
@@ -153,7 +207,11 @@ const AppNavigator: React.FC = () => {
 
   return (
     <SafeAreaProvider>
-      <SafeBrowserHomeScreen hardwareId={hardwareId} initialPolicy={policy} />
+      <SafeBrowserHomeScreen
+        hardwareId={hardwareId}
+        initialPolicy={policy}
+        onUnbound={handleUnbound}
+      />
     </SafeAreaProvider>
   );
 };
