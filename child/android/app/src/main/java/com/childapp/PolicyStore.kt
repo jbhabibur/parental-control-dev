@@ -261,7 +261,9 @@ object PolicyStore {
             // Always protect Parental Control Child app itself from uninstall, Clear Storage, and Force Stop
             try {
                 dpm.setUninstallBlocked(admin, appCtx.packageName, true)
-                dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_APPS_CONTROL)
+                // NOTE: DISALLOW_APPS_CONTROL is device-wide (blocks uninstall/clear-data/force-stop for ALL apps),
+                // so it is applied below ONLY when uninstallMode != ALLOW_ALL. The Child App itself stays
+                // protected via setUserControlDisabledPackages (API 30+) + Accessibility self-guard.
                 dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_SAFE_BOOT)
                 dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_FACTORY_RESET)
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
@@ -329,8 +331,10 @@ object PolicyStore {
                 // Apply OS user restrictions for App Uninstallation based on uninstallMode (Independent State 2)
                 if (uninstallMode != "ALLOW_ALL") {
                     dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_UNINSTALL_APPS)
+                    dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_APPS_CONTROL)
                 } else {
                     dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_UNINSTALL_APPS)
+                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_APPS_CONTROL)
                 }
             } catch (_: Exception) {
             }

@@ -215,6 +215,7 @@ model PermissionRequest {
   approvedDurationMinutes Int?          // Duration in minutes when approvalType == TEMPORARY
   expiresAt               DateTime?     // When temporary access expires and restores BLOCK policy
   respondedAt             DateTime?
+  parentNote              String?       // Optional note from Parent when approving/rejecting (shown in history)
   createdAt               DateTime      @default(now())
   updatedAt               DateTime      @updatedAt
 
@@ -249,6 +250,7 @@ model WebsiteRule {
   ruleType      WebsiteRuleType @default(BLOCK)
   category      String?         @default("CUSTOM")
   isActive      Boolean         @default(true)
+  expiresAt     DateTime?       // Temporary approval window; rule is ignored once expired
   createdAt     DateTime        @default(now())
   updatedAt     DateTime        @updatedAt
 
@@ -266,6 +268,7 @@ model BrowsingHistory {
   browserApp    String             @default("com.safebrowser")
   action        SafeBrowsingAction @default(ALLOWED)
   category      String?
+  blockReason   String?            // Why the visit was blocked/flagged (rule, category, DNS, whitelist-only)
   visitedAt     DateTime           @default(now())
 
   @@index([childDeviceId, visitedAt])

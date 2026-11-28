@@ -189,9 +189,6 @@ export default function ChildHomeScreen({
   const [installRequestStatus, setInstallRequestStatus] = useState<
     string | null
   >(null);
-  const [submittingInstallReq, setSubmittingInstallReq] =
-    useState<boolean>(false);
-  const [installAppNameInput, setInstallAppNameInput] = useState<string>('');
   const [uninstallMode, setUninstallMode] = useState<AppManagementMode>(
     (initialChild?.uninstallMode as AppManagementMode) || 'BLOCK_ALL',
   );
@@ -899,42 +896,6 @@ export default function ChildHomeScreen({
       .catch(() => null);
   }, [boundChild?.id, boundChild?.hardwareId, perms.isDeviceOwner]);
 
-  const handleRequestInstallSubmit = async () => {
-    if (submittingInstallReq || installMode !== 'APPROVAL_REQUIRED') return;
-    setSubmittingInstallReq(true);
-    try {
-      const { hardwareId } = await getDevicePayload();
-      const localSession = await getChildSession();
-      const targetName = installAppNameInput.trim() || 'App Installation';
-      const res = await apiClient.post('/device/permission-request', {
-        childDeviceId: boundChild?.id || localSession?.child?.id || undefined,
-        hardwareId: boundChild?.hardwareId || hardwareId,
-        sessionToken: localSession?.sessionToken || undefined,
-        type: 'APP_INSTALL',
-        appName: targetName,
-        reason: `Child requested permission to install "${targetName}".`,
-      });
-      if (res.data?.success) {
-        setInstallRequestStatus('PENDING');
-        setInstallAppNameInput('');
-        Alert.alert(
-          res.data?.alreadyPending
-            ? 'Request Already Pending'
-            : 'Install Request Sent ✅',
-          `Your request to install "${targetName}" has been sent to your Parent.`,
-        );
-      }
-    } catch (err: any) {
-      Alert.alert(
-        'Request Failed',
-        err?.response?.data?.message ||
-          'Could not submit install request. Make sure device is paired with Parent.',
-      );
-    } finally {
-      setSubmittingInstallReq(false);
-    }
-  };
-
   const handleRequestUninstallSubmit = async (targetApp: InstalledAppItem) => {
     if (!targetApp) return;
     if (uninstallMode === 'BLOCK_ALL') {
@@ -1512,8 +1473,6 @@ export default function ChildHomeScreen({
 
           const effectiveUninstallStatus: 'ALLOWED' | 'BLOCKED_ALL' =
             isUninstallAllowedNow ? 'ALLOWED' : 'BLOCKED_ALL';
-
-          const isSubmittingThis = false;
 
           return (
             <View style={styles.row}>
