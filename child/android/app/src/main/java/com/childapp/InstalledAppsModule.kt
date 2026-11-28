@@ -450,15 +450,17 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
             }
 
             val installMode = if (policyMap.hasKey("installMode") && !policyMap.isNull("installMode")) {
-                policyMap.getString("installMode") ?: "APPROVAL_REQUIRED"
+                val raw = policyMap.getString("installMode") ?: "BLOCK_ALL"
+                if (raw == "ALLOW_ALL") "ALLOW_ALL" else "BLOCK_ALL"
             } else {
-                "APPROVAL_REQUIRED"
+                "BLOCK_ALL"
             }
 
             val uninstallMode = if (policyMap.hasKey("uninstallMode") && !policyMap.isNull("uninstallMode")) {
-                policyMap.getString("uninstallMode") ?: "APPROVAL_REQUIRED"
+                val raw = policyMap.getString("uninstallMode") ?: "BLOCK_ALL"
+                if (raw == "ALLOW_ALL") "ALLOW_ALL" else "BLOCK_ALL"
             } else {
-                "APPROVAL_REQUIRED"
+                "BLOCK_ALL"
             }
 
             val installUnlockUntilMs = if (policyMap.hasKey("installUnlockUntilMs") && !policyMap.isNull("installUnlockUntilMs")) {

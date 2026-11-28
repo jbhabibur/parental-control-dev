@@ -57,18 +57,18 @@ const PROTECTION_MODES: ModeCardConfig[] = [
     label: 'Block All',
     tag: 'PROTECTED',
     installDescription:
-      'Strictly blocks new app installations from Google Play Store, Package Installer, and APK sideloading.',
+      'Blocks new app installs & updates across all sources: Google Play Store, Xiaomi GetApps, Samsung Galaxy Store, Itel/Transsion Palm Store, Oppo/Vivo/Huawei stores, browsers, file managers, and APK installers.',
     uninstallDescription:
-      'Strictly blocks app deletion from the home launcher, settings, and package manager.',
+      'Blocks app removal across all sources: Home Launchers, Google Play Store, Xiaomi/Samsung/Itel/Oppo/Vivo OEM stores, Android Settings, and Package Uninstaller.',
   },
   {
     key: 'ALLOW_ALL',
     label: 'Allow All',
     tag: 'UNRESTRICTED',
     installDescription:
-      'Allows your child to freely install new applications on this device without restriction.',
+      'Allows your child to freely install new applications from Play Store, OEM app stores, or APK packages without restriction.',
     uninstallDescription:
-      'Allows your child to uninstall manageable user applications on this device.',
+      'Allows your child to uninstall normal user applications (Child App itself remains permanently protected until Unbind).',
   },
 ];
 
@@ -107,6 +107,13 @@ const AppInstallProtectionScreen: React.FC<Props> = ({ route, navigation }) => {
       setSaving(true);
 
       try {
+        if (socket.connected) {
+          socket.emit('parent:update_protection_modes', {
+            deviceId: device.id,
+            installMode: nextInstall,
+            uninstallMode: nextUninstall,
+          });
+        }
         await apiClient.patch(`/app-management/${device.id}/protection-modes`, {
           installMode: nextInstall,
           uninstallMode: nextUninstall,
@@ -617,6 +624,41 @@ const AppInstallProtectionScreen: React.FC<Props> = ({ route, navigation }) => {
               </TouchableOpacity>
             );
           })}
+        </View>
+
+        {/* Active 4-State Summary & Core Child App Self-Guard Banner */}
+        <View
+          style={{
+            backgroundColor: '#EFF6FF',
+            borderColor: '#BFDBFE',
+            borderWidth: 1,
+            borderRadius: 12,
+            paddingHorizontal: rScale(15, screenWidth),
+            paddingVertical: rScale(12, screenWidth),
+            marginBottom: rScale(20, screenWidth),
+          }}
+        >
+          <Text
+            style={{
+              fontSize: rFont(12.5, screenWidth),
+              fontWeight: '700',
+              color: '#1E3A8A',
+              marginBottom: 4,
+            }}
+          >
+            🛡️ Child App Core Self-Guard (Always Active)
+          </Text>
+          <Text
+            style={{
+              fontSize: rFont(12, screenWidth),
+              lineHeight: rFont(17.5, screenWidth),
+              color: '#1E40AF',
+            }}
+          >
+            Regardless of which of the 4 Install/Uninstall states you select,
+            the Child App itself can never be uninstalled, force-stopped, or
+            have its Storage & Cache cleared unless you Unbind the device.
+          </Text>
         </View>
 
         {/* Primary Action Button styled like SignUpScreen */}

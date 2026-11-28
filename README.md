@@ -19,3 +19,8 @@ Local VPN (VpnService): root বা Device Owner ছাড়াই ব্রাউ
 
 যদি সবচেয়ে শক্ত লকডাউন (যেমন: system-level অ্যাপ হাইড, factory reset ব্লক, ADB/uninstallation সম্পূর্ণ বন্ধ) চান, তাহলে production-এ QR Code Provisioning (Factory Reset অবস্থায়) অথবা সেটআপের সময় ADB লাগবেই।
 আর যদি Factory Reset ছাড়া সাধারণ ইউজারদের ফোনে ইনস্টল করাতে চান, তাহলে Accessibility + Usage Access + Overlay + Device Admin + VPN দিয়েই ৯০% parental control ফিচার করা যায় (আপনার প্রজেক্টেও ইতিমধ্যে AppBlockerAccessibilityService এর মতো সার্ভিস রয়েছে)।
+
+
+
+
+1. 

@@ -215,6 +215,15 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       : 0;
     const isInstallUnlockedNow = installUnlockUntilMs > Date.now();
 
+    const normInstallMode =
+      device.installMode === "ALLOW_ALL" || (!device.installMode && device.allowAppInstall)
+        ? "ALLOW_ALL"
+        : "BLOCK_ALL";
+    const normUninstallMode =
+      device.uninstallMode === "ALLOW_ALL" || (!device.uninstallMode && device.allowUninstall)
+        ? "ALLOW_ALL"
+        : "BLOCK_ALL";
+
     const policyPayload = {
       deviceId: device.id,
       hardwareId: device.hardwareId,
@@ -222,15 +231,12 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       isInternetBlocked: Boolean(device.isInternetBlocked),
       preventGalleryDelete: Boolean(device.preventGalleryDelete ?? true),
       pendingDeleteGalleryIds: pendingDeleteRows.map((r) => r.mediaId),
-      allowAppInstall: Boolean(device.allowAppInstall),
-      allowUninstall: Boolean(device.allowUninstall),
-      installMode: device.installMode || "BLOCK_ALL",
-      uninstallMode: device.uninstallMode || "BLOCK_ALL",
-      installUnlockUntilMs: isInstallUnlockedNow ? installUnlockUntilMs : 0,
-      installRequestStatus:
-        installRequestStatus === "APPROVED" && !isInstallUnlockedNow
-          ? "EXPIRED"
-          : installRequestStatus,
+      allowAppInstall: normInstallMode === "ALLOW_ALL",
+      allowUninstall: normUninstallMode === "ALLOW_ALL",
+      installMode: normInstallMode,
+      uninstallMode: normUninstallMode,
+      installUnlockUntilMs: 0,
+      installRequestStatus: null,
       isDeviceOwner: Boolean(device.isDeviceOwner),
       apps: enrichedApps,
       systemProtectedPackages,
@@ -319,14 +325,23 @@ export const getDeviceAppManagement = async (req, res, next) => {
       enrichedApps,
     } = computeEffectiveAppLists(apps, appLimitRules);
 
+    const normInstallMode =
+      device.installMode === "ALLOW_ALL" || (!device.installMode && device.allowAppInstall)
+        ? "ALLOW_ALL"
+        : "BLOCK_ALL";
+    const normUninstallMode =
+      device.uninstallMode === "ALLOW_ALL" || (!device.uninstallMode && device.allowUninstall)
+        ? "ALLOW_ALL"
+        : "BLOCK_ALL";
+
     const payload = {
       deviceId: device.id,
       hardwareId: device.hardwareId,
       isLocked: Boolean(device.isLocked),
-      allowAppInstall: Boolean(device.allowAppInstall),
-      allowUninstall: Boolean(device.allowUninstall),
-      installMode: device.installMode || "BLOCK_ALL",
-      uninstallMode: device.uninstallMode || "BLOCK_ALL",
+      allowAppInstall: normInstallMode === "ALLOW_ALL",
+      allowUninstall: normUninstallMode === "ALLOW_ALL",
+      installMode: normInstallMode,
+      uninstallMode: normUninstallMode,
       isDeviceOwner: Boolean(device.isDeviceOwner),
       apps: enrichedApps,
       systemProtectedPackages,

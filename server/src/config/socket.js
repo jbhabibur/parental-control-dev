@@ -210,20 +210,28 @@ export const broadcastUpdatedDevicePolicies = async (
     : 0;
   const isInstallUnlockedNow = installUnlockUntilMs > Date.now();
 
+  const normInstallMode =
+    deviceState?.installMode === "ALLOW_ALL" ||
+    (!deviceState?.installMode && deviceState?.allowAppInstall)
+      ? "ALLOW_ALL"
+      : "BLOCK_ALL";
+  const normUninstallMode =
+    deviceState?.uninstallMode === "ALLOW_ALL" ||
+    (!deviceState?.uninstallMode && deviceState?.allowUninstall)
+      ? "ALLOW_ALL"
+      : "BLOCK_ALL";
+
   const cacheablePolicy = {
     deviceId,
     hardwareId,
     isLocked: Boolean(deviceState?.isLocked),
     isInternetBlocked: Boolean(deviceState?.isInternetBlocked),
-    allowAppInstall: Boolean(deviceState?.allowAppInstall),
-    allowUninstall: Boolean(deviceState?.allowUninstall),
-    installMode: deviceState?.installMode || "BLOCK_ALL",
-    uninstallMode: deviceState?.uninstallMode || "BLOCK_ALL",
-    installUnlockUntilMs: isInstallUnlockedNow ? installUnlockUntilMs : 0,
-    installRequestStatus:
-      installRequestStatus === "APPROVED" && !isInstallUnlockedNow
-        ? "EXPIRED"
-        : installRequestStatus,
+    allowAppInstall: normInstallMode === "ALLOW_ALL",
+    allowUninstall: normUninstallMode === "ALLOW_ALL",
+    installMode: normInstallMode,
+    uninstallMode: normUninstallMode,
+    installUnlockUntilMs: 0,
+    installRequestStatus: null,
     isDeviceOwner: Boolean(deviceState?.isDeviceOwner),
     apps: enrichedApps,
     systemProtectedPackages,
@@ -261,8 +269,10 @@ export const broadcastUpdatedDevicePolicies = async (
   const parentAppsPayload = {
     deviceId,
     hardwareId,
-    installMode: deviceState?.installMode || "BLOCK_ALL",
-    uninstallMode: deviceState?.uninstallMode || "BLOCK_ALL",
+    installMode: normInstallMode,
+    uninstallMode: normUninstallMode,
+    allowAppInstall: normInstallMode === "ALLOW_ALL",
+    allowUninstall: normUninstallMode === "ALLOW_ALL",
     isDeviceOwner: Boolean(deviceState?.isDeviceOwner),
     appSummary: {
       total: allApps.length,
@@ -924,14 +934,79 @@ const initializeSocket = (httpServer) => {
               ruleId,
             },
           );
-
-          console.log(
-            `[SOCKET] Deleted app limit rule (${ruleId}) for device:${ownedDevice.id}`,
-          );
         } catch (err) {
-          console.error("[SOCKET] parent:delete_app_limit error:", err.message);
+          console.error(
+            "[SOCKET] parent:delete_app_limit error:",
+            err.message,
+          );
         }
       });
+
+      // 5. Parent updates Global App Install & Uninstall Protection Modes (4 independent states)
+      socket.on(
+        "parent:update_protection_modes",
+        async ({ deviceId, installMode, uninstallMode }) => {
+          try {
+            if (!deviceId) return;
+            const ownedDevice = await prisma.childDevice.findFirst({
+              where: { id: deviceId, parentId: parent.id },
+              select: {
+                id: true,
+                hardwareId: true,
+                installMode: true,
+                uninstallMode: true,
+              },
+            });
+            if (!ownedDevice) return;
+
+            const nextInstallMode =
+              installMode === "ALLOW_ALL"
+                ? "ALLOW_ALL"
+                : installMode === "BLOCK_ALL"
+                  ? "BLOCK_ALL"
+                  : ownedDevice.installMode === "ALLOW_ALL"
+                    ? "ALLOW_ALL"
+                    : "BLOCK_ALL";
+
+            const nextUninstallMode =
+              uninstallMode === "ALLOW_ALL"
+                ? "ALLOW_ALL"
+                : uninstallMode === "BLOCK_ALL"
+                  ? "BLOCK_ALL"
+                  : ownedDevice.uninstallMode === "ALLOW_ALL"
+                    ? "ALLOW_ALL"
+                    : "BLOCK_ALL";
+
+            await prisma.childDevice.update({
+              where: { id: ownedDevice.id },
+              data: {
+                installMode: nextInstallMode,
+                uninstallMode: nextUninstallMode,
+                allowAppInstall: nextInstallMode === "ALLOW_ALL",
+                allowUninstall: nextUninstallMode === "ALLOW_ALL",
+                installUnlockUntil: null,
+              },
+            });
+
+            await broadcastUpdatedDevicePolicies(
+              io,
+              ownedDevice.id,
+              parent.id,
+              ownedDevice.hardwareId,
+              {
+                type: "APP_MANAGEMENT_POLICY_UPDATED",
+                installMode: nextInstallMode,
+                uninstallMode: nextUninstallMode,
+              },
+            );
+          } catch (err) {
+            console.error(
+              "[SOCKET] parent:update_protection_modes error:",
+              err.message,
+            );
+          }
+        },
+      );
     }
 
     // ------------------------------------------

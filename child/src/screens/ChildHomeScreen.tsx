@@ -322,19 +322,13 @@ export default function ChildHomeScreen({
 
     const nextInstallMode: AppManagementMode =
       policy.installMode === 'ALLOW_ALL' ||
-      policy.installMode === 'BLOCK_ALL' ||
-      policy.installMode === 'APPROVAL_REQUIRED'
-        ? policy.installMode
-        : nextAllowInstall
+      (!policy.installMode && nextAllowInstall)
         ? 'ALLOW_ALL'
         : 'BLOCK_ALL';
 
     const nextUninstallMode: AppManagementMode =
       policy.uninstallMode === 'ALLOW_ALL' ||
-      policy.uninstallMode === 'BLOCK_ALL' ||
-      policy.uninstallMode === 'APPROVAL_REQUIRED'
-        ? policy.uninstallMode
-        : nextAllowUninstall
+      (!policy.uninstallMode && nextAllowUninstall)
         ? 'ALLOW_ALL'
         : 'BLOCK_ALL';
 
@@ -1396,98 +1390,58 @@ export default function ChildHomeScreen({
           </TouchableOpacity>
         </View>
 
-        {installMode === 'APPROVAL_REQUIRED' && (
+        <View
+          style={{
+            backgroundColor: '#f8fafc',
+            borderColor: '#e2e8f0',
+            borderWidth: 1,
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            marginBottom: 10,
+          }}
+        >
           <View
             style={{
-              backgroundColor:
-                installUnlockUntilMs > nowEpochMs ? '#dcfce7' : '#eff6ff',
-              borderColor:
-                installUnlockUntilMs > nowEpochMs ? '#86efac' : '#bfdbfe',
-              borderWidth: 1,
-              borderRadius: 12,
-              padding: 10,
-              marginBottom: 10,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: 4,
             }}
           >
-            <View
+            <Text
               style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                marginBottom: installUnlockUntilMs > nowEpochMs ? 0 : 8,
+                fontSize: 12,
+                fontWeight: '800',
+                color: installMode === 'ALLOW_ALL' ? '#059669' : '#dc2626',
               }}
             >
-              <Text
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: '700',
-                  color:
-                    installUnlockUntilMs > nowEpochMs ? '#166534' : '#1e40af',
-                  flex: 1,
-                }}
-              >
-                {installUnlockUntilMs > nowEpochMs
-                  ? `✅ Install Approved (${Math.max(
-                      1,
-                      Math.ceil((installUnlockUntilMs - nowEpochMs) / 60000),
-                    )}m left)`
-                  : installRequestStatus === 'PENDING'
-                  ? '⏳ Install Request Pending Parent Approval...'
-                  : '📥 App Install Requires Parent Approval'}
-              </Text>
-            </View>
-            {installUnlockUntilMs <= nowEpochMs && (
-              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                <TextInput
-                  style={{
-                    flex: 1,
-                    backgroundColor: '#ffffff',
-                    borderColor: '#cbd5e1',
-                    borderWidth: 1,
-                    borderRadius: 8,
-                    paddingHorizontal: 10,
-                    paddingVertical: 6,
-                    fontSize: 12.5,
-                    color: '#111827',
-                  }}
-                  placeholder="App name (optional)..."
-                  placeholderTextColor="#9ca3af"
-                  value={installAppNameInput}
-                  onChangeText={setInstallAppNameInput}
-                />
-                <TouchableOpacity
-                  disabled={
-                    submittingInstallReq || installRequestStatus === 'PENDING'
-                  }
-                  onPress={handleRequestInstallSubmit}
-                  style={{
-                    backgroundColor:
-                      installRequestStatus === 'PENDING'
-                        ? '#93c5fd'
-                        : '#2563eb',
-                    paddingHorizontal: 12,
-                    paddingVertical: 8,
-                    borderRadius: 8,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: '#ffffff',
-                      fontSize: 12,
-                      fontWeight: '700',
-                    }}
-                  >
-                    {submittingInstallReq
-                      ? 'Sending...'
-                      : installRequestStatus === 'PENDING'
-                      ? 'Pending'
-                      : 'Request Install'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            )}
+              {installMode === 'ALLOW_ALL'
+                ? '📥 Install: ALLOWED'
+                : '🔒 Install: BLOCKED'}
+            </Text>
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '800',
+                color: uninstallMode === 'ALLOW_ALL' ? '#059669' : '#dc2626',
+              }}
+            >
+              {uninstallMode === 'ALLOW_ALL'
+                ? '🗑 Uninstall: ALLOWED'
+                : '🔒 Uninstall: BLOCKED'}
+            </Text>
           </View>
-        )}
+          <Text
+            style={{
+              fontSize: 11,
+              fontWeight: '600',
+              color: '#475569',
+            }}
+          >
+            🛡️ Child App Self-Guard Active: Uninstall, Force Stop & Clear Storage/Cache are locked until Parent Unbinds.
+          </Text>
+        </View>
 
         <TextInput
           style={styles.searchInput}
@@ -1554,47 +1508,12 @@ export default function ChildHomeScreen({
         renderItem={({ item }) => {
           const st = getAppEffectiveState(item);
           const isCore = Boolean(item.isCrashSafe || item.isSystemApp);
-          const unlockUntilMs =
-            uninstallUnlocks[item.packageName] ||
-            item.uninstallUnlockUntilMs ||
-            0;
-          const isUninstallApprovedNow =
-            !isCore &&
-            (uninstallMode === 'ALLOW_ALL' ||
-              (uninstallMode === 'APPROVAL_REQUIRED' &&
-                unlockUntilMs > nowEpochMs));
-          const remainingUninstallSecs =
-            unlockUntilMs > nowEpochMs
-              ? Math.max(0, Math.floor((unlockUntilMs - nowEpochMs) / 1000))
-              : 0;
-          const remM = Math.floor(remainingUninstallSecs / 60);
-          const remS = remainingUninstallSecs % 60;
-          const countdownLabel = `${String(remM).padStart(2, '0')}:${String(
-            remS,
-          ).padStart(2, '0')}`;
+          const isUninstallAllowedNow = !isCore && uninstallMode === 'ALLOW_ALL';
 
-          const rawReqStatus: UninstallRequestStatus | undefined =
-            uninstallStatusByPkg[item.packageName] ||
-            (item.uninstallRequestStatus as
-              | UninstallRequestStatus
-              | undefined) ||
-            undefined;
+          const effectiveUninstallStatus: 'ALLOWED' | 'BLOCKED_ALL' =
+            isUninstallAllowedNow ? 'ALLOWED' : 'BLOCKED_ALL';
 
-          const effectiveUninstallStatus:
-            | UninstallRequestStatus
-            | 'PROTECTED'
-            | 'ALLOWED'
-            | 'BLOCKED_ALL' = isUninstallApprovedNow
-            ? uninstallMode === 'ALLOW_ALL'
-              ? 'ALLOWED'
-              : 'APPROVED'
-            : uninstallMode === 'BLOCK_ALL'
-            ? 'BLOCKED_ALL'
-            : rawReqStatus === 'APPROVED' && unlockUntilMs <= nowEpochMs
-            ? 'EXPIRED'
-            : rawReqStatus || 'PROTECTED';
-
-          const isSubmittingThis = submittingUninstallPkg === item.packageName;
+          const isSubmittingThis = false;
 
           return (
             <View style={styles.row}>
@@ -1624,33 +1543,14 @@ export default function ChildHomeScreen({
                       fontWeight: '700',
                       marginTop: 3,
                       color:
-                        effectiveUninstallStatus === 'APPROVED' ||
                         effectiveUninstallStatus === 'ALLOWED'
                           ? '#059669'
-                          : effectiveUninstallStatus === 'PENDING'
-                          ? '#D97706'
-                          : effectiveUninstallStatus === 'REJECTED' ||
-                            effectiveUninstallStatus === 'EXPIRED' ||
-                            effectiveUninstallStatus === 'BLOCKED_ALL'
-                          ? '#DC2626'
-                          : '#475569',
+                          : '#DC2626',
                     }}
                   >
-                    {effectiveUninstallStatus === 'APPROVED'
-                      ? `🔓 Uninstall Approved (${countdownLabel} left)`
-                      : effectiveUninstallStatus === 'ALLOWED'
+                    {effectiveUninstallStatus === 'ALLOWED'
                       ? '🔓 Uninstall Allowed'
-                      : effectiveUninstallStatus === 'PENDING'
-                      ? '⏳ Uninstall Request: PENDING'
-                      : effectiveUninstallStatus === 'REJECTED'
-                      ? '❌ Uninstall Request: REJECTED'
-                      : effectiveUninstallStatus === 'EXPIRED'
-                      ? '⌛ Uninstall Approval: EXPIRED'
-                      : effectiveUninstallStatus === 'COMPLETED'
-                      ? '✅ Uninstall: COMPLETED'
-                      : effectiveUninstallStatus === 'BLOCKED_ALL'
-                      ? '🚫 Uninstall Blocked (BLOCK_ALL)'
-                      : '🔒 Uninstall Protected'}
+                      : '🔒 Uninstall Blocked'}
                   </Text>
                 )}
               </View>
@@ -1694,8 +1594,7 @@ export default function ChildHomeScreen({
 
                 {!isCore && (
                   <>
-                    {effectiveUninstallStatus === 'APPROVED' ||
-                    effectiveUninstallStatus === 'ALLOWED' ? (
+                    {effectiveUninstallStatus === 'ALLOWED' ? (
                       <TouchableOpacity
                         activeOpacity={0.8}
                         onPress={() => handleExecuteApprovedUninstall(item)}
@@ -1716,26 +1615,7 @@ export default function ChildHomeScreen({
                           🗑 Uninstall Now
                         </Text>
                       </TouchableOpacity>
-                    ) : effectiveUninstallStatus === 'PENDING' ? (
-                      <View
-                        style={{
-                          backgroundColor: '#FEF3C7',
-                          paddingHorizontal: 9,
-                          paddingVertical: 5,
-                          borderRadius: 7,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            color: '#B45309',
-                            fontSize: 10.5,
-                            fontWeight: '800',
-                          }}
-                        >
-                          ⏳ Pending
-                        </Text>
-                      </View>
-                    ) : effectiveUninstallStatus === 'BLOCKED_ALL' ? (
+                    ) : (
                       <View
                         style={{
                           backgroundColor: '#F3F4F6',
@@ -1754,35 +1634,6 @@ export default function ChildHomeScreen({
                           🔒 Locked
                         </Text>
                       </View>
-                    ) : (
-                      <TouchableOpacity
-                        activeOpacity={0.8}
-                        disabled={isSubmittingThis}
-                        onPress={() => setUninstallConfirmTarget(item)}
-                        style={{
-                          backgroundColor: '#EFF6FF',
-                          borderWidth: 1,
-                          borderColor: '#BFDBFE',
-                          paddingHorizontal: 9,
-                          paddingVertical: 5,
-                          borderRadius: 7,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            color: '#1D4ED8',
-                            fontSize: 10.5,
-                            fontWeight: '800',
-                          }}
-                        >
-                          {isSubmittingThis
-                            ? 'Sending...'
-                            : effectiveUninstallStatus === 'REJECTED' ||
-                              effectiveUninstallStatus === 'EXPIRED'
-                            ? '🗑 Request Again'
-                            : '🗑 Request Uninstall'}
-                        </Text>
-                      </TouchableOpacity>
                     )}
                   </>
                 )}

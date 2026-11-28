@@ -316,7 +316,7 @@ object PolicyStore {
             } catch (_: Exception) {
             }
 
-            // Apply OS user restrictions for App Installation based on installMode / temporary approval
+            // Apply OS user restrictions for App Installation based on installMode (Independent State 1)
             try {
                 if (!isInstallAllowedNow()) {
                     dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_APPS)
@@ -326,10 +326,8 @@ object PolicyStore {
                     dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
                 }
 
-                // Apply OS user restrictions for App Uninstallation based on uninstallMode
-                val nowMs = System.currentTimeMillis()
-                val hasActiveUninstallUnlock = uninstallUnlocks.any { it.value > nowMs }
-                if (uninstallMode == "BLOCK_ALL" || (uninstallMode == "APPROVAL_REQUIRED" && !hasActiveUninstallUnlock)) {
+                // Apply OS user restrictions for App Uninstallation based on uninstallMode (Independent State 2)
+                if (uninstallMode != "ALLOW_ALL") {
                     dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_UNINSTALL_APPS)
                 } else {
                     dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_UNINSTALL_APPS)
@@ -606,18 +604,11 @@ object PolicyStore {
     }
 
     fun shouldPackageBeUninstallBlocked(pkg: String): Boolean {
-        return when (uninstallMode) {
-            "ALLOW_ALL" -> false
-            "BLOCK_ALL" -> true
-            else -> !isUninstallUnlockedNow(pkg)
-        }
+        return uninstallMode != "ALLOW_ALL"
     }
 
     fun isUninstallUnlockedNow(pkg: String): Boolean {
-        if (uninstallMode == "ALLOW_ALL") return true
-        if (uninstallMode == "BLOCK_ALL") return false
-        val untilMs = uninstallUnlocks[pkg] ?: return false
-        return isTimestampActive(untilMs)
+        return uninstallMode == "ALLOW_ALL"
     }
 
     @Synchronized
@@ -649,8 +640,8 @@ object PolicyStore {
         isLocked: Boolean,
         allowInstall: Boolean,
         allowUninst: Boolean,
-        instMode: String = "APPROVAL_REQUIRED",
-        uninstMode: String = "APPROVAL_REQUIRED",
+        instMode: String = "BLOCK_ALL",
+        uninstMode: String = "BLOCK_ALL",
         instUnlockUntilMs: Long = installUnlockUntilMs,
         alwaysAllowed: Set<String>,
         blocked: Set<String>,
@@ -701,17 +692,15 @@ object PolicyStore {
             }.toSet()
         }
 
+        val normInst = if (instMode == "ALLOW_ALL") "ALLOW_ALL" else "BLOCK_ALL"
+        val normUninst = if (uninstMode == "ALLOW_ALL") "ALLOW_ALL" else "BLOCK_ALL"
         hasServerPolicy = true
         isDeviceLocked = isLocked
-        allowAppInstall = allowInstall
-        allowUninstall = allowUninst
-        installMode = instMode.ifBlank { "BLOCK_ALL" }
-        installUnlockUntilMs = if (installMode == "APPROVAL_REQUIRED" && instUnlockUntilMs > System.currentTimeMillis()) {
-            instUnlockUntilMs
-        } else {
-            0L
-        }
-        uninstallMode = uninstMode.ifBlank { "BLOCK_ALL" }
+        allowAppInstall = normInst == "ALLOW_ALL"
+        allowUninstall = normUninst == "ALLOW_ALL"
+        installMode = normInst
+        installUnlockUntilMs = 0L
+        uninstallMode = normUninst
         alwaysAllowedPackages = cleanAlways
         blockedPackages = cleanBlocked
         allowedPackages = cleanAllowed
@@ -936,11 +925,7 @@ object PolicyStore {
     }
 
     fun isInstallAllowedNow(): Boolean {
-        if (installMode == "ALLOW_ALL") return true
-        if (installMode == "APPROVAL_REQUIRED" && installUnlockUntilMs > System.currentTimeMillis()) {
-            return true
-        }
-        return false
+        return installMode == "ALLOW_ALL"
     }
 
     fun isTemporarilyUnlockedNow(pkg: String): Boolean {

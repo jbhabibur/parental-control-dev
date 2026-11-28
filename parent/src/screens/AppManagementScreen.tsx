@@ -1035,22 +1035,6 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingBottom: 28 }}
         >
-          <View style={styles.summaryBox}>
-            <View>
-              <Text style={styles.summaryTitle}>Managed Device</Text>
-              <Text style={styles.summarySubtitle}>
-                {initialDevice?.deviceName || 'Child Device'} •{' '}
-                {userApps.length} User Apps
-              </Text>
-            </View>
-            <TouchableOpacity
-              style={styles.viewAppsBtn}
-              onPress={() => setActiveTab('APPLICATIONS')}
-            >
-              <Text style={styles.viewAppsBtnText}>View Apps ›</Text>
-            </TouchableOpacity>
-          </View>
-
           {/* SECTION 0: Global App Install & Uninstall Protection */}
           <TouchableOpacity
             style={[
