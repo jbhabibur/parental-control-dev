@@ -12,6 +12,7 @@ import {
   StyleSheet,
   Alert,
   ActivityIndicator,
+  Linking,
   useWindowDimensions,
   PixelRatio,
 } from 'react-native';
@@ -29,6 +30,18 @@ export type DayPreset =
   | 'SAT_AND_SUN'
   | 'CUSTOMIZE';
 
+export interface GeofencePlaceItem {
+  id: string;
+  childDeviceId: string;
+  name: string;
+  address?: string | null;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  mapUrl?: string | null;
+  createdAt?: string;
+}
+
 export interface AppLimitRulePayload {
   id: string;
   remark: string;
@@ -41,9 +54,12 @@ export interface AppLimitRulePayload {
   downtimeEnd: string;
   geofenceEnabled: boolean;
   geofenceName: string;
+  geofenceAddress?: string | null;
+  geofenceMapUrl?: string | null;
   geofenceLatitude?: number | null;
   geofenceLongitude?: number | null;
   geofenceRadiusMeters: number;
+  saveAsGeofencePlace?: boolean;
   apps: ChildAppItem[];
   targetPackages?: string[];
   isActive?: boolean;
@@ -194,6 +210,12 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
   const [geofenceName, setGeofenceName] = useState(
     existingRule?.geofenceName || 'Home / School Zone',
   );
+  const [geofenceAddress, setGeofenceAddress] = useState(
+    existingRule?.geofenceAddress || '',
+  );
+  const [geofenceMapUrl, setGeofenceMapUrl] = useState(
+    existingRule?.geofenceMapUrl || '',
+  );
   const [geofenceLatitude, setGeofenceLatitude] = useState<string>(
     existingRule?.geofenceLatitude != null
       ? String(existingRule.geofenceLatitude)
@@ -211,6 +233,18 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
   const [geofenceRadiusMeters, setGeofenceRadiusMeters] = useState<number>(
     existingRule?.geofenceRadiusMeters || 200,
   );
+  const [savedGeofencePlaces, setSavedGeofencePlaces] = useState<
+    GeofencePlaceItem[]
+  >([]);
+  const [isAddGeofenceModalOpen, setIsAddGeofenceModalOpen] = useState(false);
+  const [newPlaceName, setNewPlaceName] = useState('');
+  const [newPlaceAddress, setNewPlaceAddress] = useState('');
+  const [newPlaceMapLink, setNewPlaceMapLink] = useState('');
+  const [newPlaceLat, setNewPlaceLat] = useState('');
+  const [newPlaceLng, setNewPlaceLng] = useState('');
+  const [newPlaceRadius, setNewPlaceRadius] = useState<number>(200);
+  const [resolvingMapLink, setResolvingMapLink] = useState(false);
+  const [savingPlace, setSavingPlace] = useState(false);
   const [isActiveRule, setIsActiveRule] = useState<boolean>(
     existingRule?.isActive !== false,
   );
@@ -250,6 +284,9 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         }
         if (Array.isArray(data.rules)) {
           setLiveRules(data.rules);
+        }
+        if (Array.isArray(data.geofencePlaces)) {
+          setSavedGeofencePlaces(data.geofencePlaces);
         }
         if (Array.isArray(data.blockedPackages)) {
           setLiveBlockedPkgs(data.blockedPackages);
@@ -291,15 +328,30 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         ...payload.todayUsageByPackage,
       }));
     };
+    const handleLocationUpdate = (payload: any) => {
+      if (payload?.deviceId !== device.id) return;
+      if (payload?.lastLatitude != null || payload?.lastLongitude != null) {
+        setChildGps({
+          lat: payload.lastLatitude ?? null,
+          lng: payload.lastLongitude ?? null,
+        });
+      }
+    };
     socket.on('APP_LIMIT_UPSERTED', handlePolicyUpdate);
     socket.on('APP_LIMIT_DELETED', handlePolicyUpdate);
     socket.on('APP_MANAGEMENT_POLICY_UPDATED', handlePolicyUpdate);
+    socket.on('GEOFENCE_PLACE_UPSERTED', handlePolicyUpdate);
+    socket.on('GEOFENCE_PLACE_DELETED', handlePolicyUpdate);
     socket.on('parent:usage_synced', handleUsageSync);
+    socket.on('parent:location_updated', handleLocationUpdate);
     return () => {
       socket.off('APP_LIMIT_UPSERTED', handlePolicyUpdate);
       socket.off('APP_LIMIT_DELETED', handlePolicyUpdate);
       socket.off('APP_MANAGEMENT_POLICY_UPDATED', handlePolicyUpdate);
+      socket.off('GEOFENCE_PLACE_UPSERTED', handlePolicyUpdate);
+      socket.off('GEOFENCE_PLACE_DELETED', handlePolicyUpdate);
       socket.off('parent:usage_synced', handleUsageSync);
+      socket.off('parent:location_updated', handleLocationUpdate);
     };
   }, [device?.id, fetchLimitsFromBackend]);
 
@@ -323,6 +375,8 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
     setDowntimeEnd(rule.downtimeEnd || '07:00 AM');
     setGeofenceEnabled(Boolean(rule.geofenceEnabled));
     setGeofenceName(rule.geofenceName || 'Home / School Zone');
+    setGeofenceAddress(rule.geofenceAddress || '');
+    setGeofenceMapUrl(rule.geofenceMapUrl || '');
     setGeofenceLatitude(
       rule.geofenceLatitude != null ? String(rule.geofenceLatitude) : '',
     );
@@ -353,9 +407,234 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
     setDowntimeEnd('07:00 AM');
     setGeofenceEnabled(false);
     setGeofenceName('Home / School Zone');
+    setGeofenceAddress('');
+    setGeofenceMapUrl('');
     setGeofenceRadiusMeters(200);
     setIsActiveRule(true);
     setSelectedApps([]);
+  };
+
+  const extractClientMapCoords = (rawInput: string) => {
+    const input = rawInput.trim();
+    if (!input) return null;
+    const pin = input.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/i);
+    if (pin) return { lat: Number(pin[1]), lng: Number(pin[2]) };
+    const at = input.match(/@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/);
+    if (at) return { lat: Number(at[1]), lng: Number(at[2]) };
+    const q = input.match(
+      /(?:q|query|ll|center)=(-?\d+(?:\.\d+)?)(?:%2C|,|\s)+(-?\d+(?:\.\d+)?)/i,
+    );
+    if (q) return { lat: Number(q[1]), lng: Number(q[2]) };
+    const pair = input.match(/(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/);
+    if (pair) return { lat: Number(pair[1]), lng: Number(pair[2]) };
+    return null;
+  };
+
+  const handleOpenGoogleMapsApp = async (
+    latStr?: string,
+    lngStr?: string,
+    searchQuery?: string,
+  ) => {
+    const lat = Number(latStr);
+    const lng = Number(lngStr);
+    const hasCoords =
+      latStr &&
+      lngStr &&
+      latStr.trim() !== '' &&
+      lngStr.trim() !== '' &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lng);
+
+    const url = hasCoords
+      ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
+      : searchQuery && searchQuery.trim() !== ''
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+          searchQuery.trim(),
+        )}`
+      : childGps.lat != null && childGps.lng != null
+      ? `https://www.google.com/maps/search/?api=1&query=${childGps.lat},${childGps.lng}`
+      : 'https://www.google.com/maps';
+
+    try {
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert('Google Maps', 'Could not open Google Maps on this device.');
+    }
+  };
+
+  const handleResolveGoogleMapsLink = async (
+    inputUrl: string,
+    target: 'FORM' | 'MODAL',
+  ) => {
+    const trimmed = inputUrl.trim();
+    if (!trimmed) {
+      Alert.alert(
+        'Paste Google Maps Link',
+        'Open Google Maps, long-press your location to copy coordinates or tap Share -> Copy Link, then paste it here.',
+      );
+      return;
+    }
+
+    // Try fast client-side extraction first
+    const localCoords = extractClientMapCoords(trimmed);
+    if (localCoords) {
+      if (target === 'MODAL') {
+        setNewPlaceLat(String(localCoords.lat));
+        setNewPlaceLng(String(localCoords.lng));
+      } else {
+        setGeofenceLatitude(String(localCoords.lat));
+        setGeofenceLongitude(String(localCoords.lng));
+      }
+      return;
+    }
+
+    if (!device?.id) return;
+    setResolvingMapLink(true);
+    try {
+      const res = await apiClient.post(
+        `/app-management/${device.id}/geofences/resolve-map-link`,
+        { mapInput: trimmed },
+      );
+      const d = res.data?.data;
+      if (d && d.latitude != null && d.longitude != null) {
+        if (target === 'MODAL') {
+          setNewPlaceLat(String(d.latitude));
+          setNewPlaceLng(String(d.longitude));
+          if (d.mapUrl) setNewPlaceMapLink(d.mapUrl);
+        } else {
+          setGeofenceLatitude(String(d.latitude));
+          setGeofenceLongitude(String(d.longitude));
+          if (d.mapUrl) setGeofenceMapUrl(d.mapUrl);
+        }
+      }
+    } catch (err: any) {
+      Alert.alert(
+        'Could Not Extract Coordinates',
+        err?.response?.data?.message ||
+          'Long-press the location in Google Maps to copy the lat,lng coordinates (e.g. 23.8103, 90.4125) and paste them here.',
+      );
+    } finally {
+      setResolvingMapLink(false);
+    }
+  };
+
+  const handleSelectSavedGeofencePlace = (place: GeofencePlaceItem) => {
+    setGeofenceEnabled(true);
+    setGeofenceName(place.name);
+    setGeofenceAddress(place.address || '');
+    setGeofenceMapUrl(
+      place.mapUrl ||
+        `https://www.google.com/maps/search/?api=1&query=${place.latitude},${place.longitude}`,
+    );
+    setGeofenceLatitude(String(place.latitude));
+    setGeofenceLongitude(String(place.longitude));
+    setGeofenceRadiusMeters(place.radiusMeters || 200);
+  };
+
+  const openCreateGeofencePlaceModal = () => {
+    setNewPlaceName(geofenceName || 'School / Home Zone');
+    setNewPlaceAddress(geofenceAddress || '');
+    setNewPlaceMapLink('');
+    setNewPlaceLat(
+      geofenceLatitude ||
+        (childGps.lat != null ? String(childGps.lat) : ''),
+    );
+    setNewPlaceLng(
+      geofenceLongitude ||
+        (childGps.lng != null ? String(childGps.lng) : ''),
+    );
+    setNewPlaceRadius(geofenceRadiusMeters || 200);
+    setIsAddGeofenceModalOpen(true);
+  };
+
+  const handleSaveNewGeofencePlace = async () => {
+    if (!device?.id) return;
+    let lat = Number(newPlaceLat);
+    let lng = Number(newPlaceLng);
+
+    if (
+      (!Number.isFinite(lat) || !Number.isFinite(lng) || !newPlaceLat.trim()) &&
+      newPlaceMapLink.trim()
+    ) {
+      const local = extractClientMapCoords(newPlaceMapLink);
+      if (local) {
+        lat = local.lat;
+        lng = local.lng;
+      }
+    }
+
+    if (
+      !newPlaceLat.trim() ||
+      !newPlaceLng.trim() ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng)
+    ) {
+      Alert.alert(
+        'Coordinates Required',
+        'Please pick a location from Google Maps (paste link or coordinates) or use Child GPS.',
+      );
+      return;
+    }
+
+    setSavingPlace(true);
+    try {
+      const res = await apiClient.post(
+        `/app-management/${device.id}/geofences`,
+        {
+          name: newPlaceName.trim() || 'Saved Geofence Zone',
+          address: newPlaceAddress.trim() || null,
+          latitude: lat,
+          longitude: lng,
+          radiusMeters: newPlaceRadius,
+          mapUrl:
+            newPlaceMapLink.trim() ||
+            `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
+        },
+      );
+      const created: GeofencePlaceItem | undefined = res.data?.data;
+      if (created) {
+        setSavedGeofencePlaces(prev => [
+          created,
+          ...prev.filter(p => p.id !== created.id),
+        ]);
+        handleSelectSavedGeofencePlace(created);
+      }
+      setIsAddGeofenceModalOpen(false);
+    } catch (err: any) {
+      Alert.alert(
+        'Save Failed',
+        err?.response?.data?.message || 'Could not save geofence location.',
+      );
+    } finally {
+      setSavingPlace(false);
+    }
+  };
+
+  const handleDeleteSavedGeofencePlace = (place: GeofencePlaceItem) => {
+    if (!device?.id) return;
+    Alert.alert(
+      'Delete Saved Geofence',
+      `Remove "${place.name}" from saved geofence locations?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await apiClient.delete(
+                `/app-management/${device.id}/geofences/${place.id}`,
+              );
+              setSavedGeofencePlaces(prev =>
+                prev.filter(p => p.id !== place.id),
+              );
+            } catch {
+              Alert.alert('Error', 'Could not delete geofence location.');
+            }
+          },
+        },
+      ],
+    );
   };
 
   const handleToggleRuleActive = async (rule: AppLimitRulePayload) => {
@@ -514,6 +793,12 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
       downtimeEnd,
       geofenceEnabled,
       geofenceName: geofenceName.trim() || 'Geofence Zone',
+      geofenceAddress: geofenceAddress.trim() || null,
+      geofenceMapUrl:
+        geofenceMapUrl.trim() ||
+        (parsedLat != null && parsedLng != null
+          ? `https://www.google.com/maps/search/?api=1&query=${parsedLat},${parsedLng}`
+          : null),
       geofenceLatitude: parsedLat,
       geofenceLongitude: parsedLng,
       geofenceRadiusMeters,
@@ -1179,15 +1464,20 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
           </>
         )}
 
-        {/* 5. Geofence */}
-        <Text
-          style={[
-            styles.label,
-            { fontSize: rFont(15, screenWidth), marginTop: 18 },
-          ]}
-        >
-          Geofence Zone
-        </Text>
+        {/* 5. Geofence & Google Maps Zone */}
+        <View style={[styles.sectionHeaderRow, { marginTop: 18 }]}>
+          <Text
+            style={[
+              styles.label,
+              { fontSize: rFont(15, screenWidth), marginBottom: 0 },
+            ]}
+          >
+            Geofence Zone (Google Maps)
+          </Text>
+          <TouchableOpacity onPress={openCreateGeofencePlaceModal}>
+            <Text style={styles.linkText}>+ Add Saved Zone</Text>
+          </TouchableOpacity>
+        </View>
         <View
           style={[
             styles.card,
@@ -1211,20 +1501,222 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
           {geofenceEnabled && (
             <View style={styles.geofenceDetails}>
               <View style={styles.divider} />
+
+              {/* Saved Geofence Places Pills */}
+              {savedGeofencePlaces.length > 0 && (
+                <View style={{ marginTop: 12 }}>
+                  <Text
+                    style={{
+                      fontSize: rFont(12.5, screenWidth),
+                      fontWeight: '700',
+                      color: '#4B5563',
+                      marginBottom: 8,
+                    }}
+                  >
+                    Saved Geofence Zones ({savedGeofencePlaces.length})
+                  </Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ gap: 8 }}
+                  >
+                    {savedGeofencePlaces.map(place => {
+                      const isCurrent =
+                        Number(geofenceLatitude) === place.latitude &&
+                        Number(geofenceLongitude) === place.longitude &&
+                        geofenceName === place.name;
+                      return (
+                        <View
+                          key={place.id}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            backgroundColor: isCurrent ? '#EFF6FF' : '#FFFFFF',
+                            borderWidth: 1,
+                            borderColor: isCurrent ? '#3B66F5' : '#E5E7EB',
+                            borderRadius: 16,
+                            paddingLeft: 12,
+                            paddingRight: 8,
+                            paddingVertical: 7,
+                            gap: 8,
+                          }}
+                        >
+                          <TouchableOpacity
+                            onPress={() =>
+                              handleSelectSavedGeofencePlace(place)
+                            }
+                          >
+                            <Text
+                              style={{
+                                fontSize: rFont(12.5, screenWidth),
+                                fontWeight: '700',
+                                color: isCurrent ? '#3B66F5' : '#1F2937',
+                              }}
+                            >
+                              📍 {place.name} ({place.radiusMeters}m)
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() =>
+                              handleDeleteSavedGeofencePlace(place)
+                            }
+                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 12,
+                                fontWeight: '800',
+                                color: '#DC2626',
+                              }}
+                            >
+                              ✕
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              )}
+
+              {/* Google Maps Quick Action Buttons */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  gap: 8,
+                  marginTop: 12,
+                }}
+              >
+                <TouchableOpacity
+                  style={[
+                    styles.useCurrentGpsBtn,
+                    {
+                      flex: 1,
+                      marginTop: 0,
+                      backgroundColor: '#3B66F5',
+                      borderColor: '#3B66F5',
+                    },
+                  ]}
+                  onPress={() =>
+                    handleOpenGoogleMapsApp(
+                      geofenceLatitude,
+                      geofenceLongitude,
+                      geofenceAddress || geofenceName,
+                    )
+                  }
+                >
+                  <Text
+                    style={[
+                      styles.useCurrentGpsText,
+                      { color: '#FFFFFF', fontSize: rFont(12.5, screenWidth) },
+                    ]}
+                  >
+                    🗺️ Open Google Maps
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.useCurrentGpsBtn,
+                    { flex: 1, marginTop: 0 },
+                  ]}
+                  onPress={openCreateGeofencePlaceModal}
+                >
+                  <Text
+                    style={[
+                      styles.useCurrentGpsText,
+                      { fontSize: rFont(12.5, screenWidth) },
+                    ]}
+                  >
+                    + Add Location via Map
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
               {childGps.lat != null && childGps.lng != null && (
                 <TouchableOpacity
                   style={styles.useCurrentGpsBtn}
                   onPress={() => {
                     setGeofenceLatitude(String(childGps.lat));
                     setGeofenceLongitude(String(childGps.lng));
+                    setGeofenceMapUrl(
+                      `https://www.google.com/maps/search/?api=1&query=${childGps.lat},${childGps.lng}`,
+                    );
                   }}
                 >
                   <Text style={styles.useCurrentGpsText}>
-                    📍 Use Child's Last Known GPS ({childGps.lat.toFixed(4)},{' '}
+                    📍 Use Child's Live GPS ({childGps.lat.toFixed(4)},{' '}
                     {childGps.lng.toFixed(4)})
                   </Text>
                 </TouchableOpacity>
               )}
+
+              {/* Paste Google Maps Link or Coordinates directly */}
+              <View style={{ marginTop: 12 }}>
+                <Text
+                  style={[
+                    styles.geoFieldLabel,
+                    {
+                      fontSize: rFont(12.5, screenWidth),
+                      marginBottom: 6,
+                    },
+                  ]}
+                >
+                  Paste Google Maps Link or Coordinates
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    style={[
+                      styles.geoTextInput,
+                      {
+                        marginLeft: 0,
+                        textAlign: 'left',
+                        paddingVertical: 8,
+                        fontSize: rFont(13, screenWidth),
+                      },
+                    ]}
+                    value={geofenceMapUrl}
+                    onChangeText={text => {
+                      setGeofenceMapUrl(text);
+                      const autoCoords = extractClientMapCoords(text);
+                      if (autoCoords) {
+                        setGeofenceLatitude(String(autoCoords.lat));
+                        setGeofenceLongitude(String(autoCoords.lng));
+                      }
+                    }}
+                    placeholder="Paste maps.app.goo.gl link or 23.8103, 90.4125"
+                    placeholderTextColor="#9CA3AF"
+                    autoCapitalize="none"
+                  />
+                  <TouchableOpacity
+                    disabled={resolvingMapLink}
+                    onPress={() =>
+                      handleResolveGoogleMapsLink(geofenceMapUrl, 'FORM')
+                    }
+                    style={{
+                      backgroundColor: '#3B66F5',
+                      borderRadius: 10,
+                      paddingHorizontal: 14,
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                    }}
+                  >
+                    {resolvingMapLink ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text
+                        style={{
+                          color: '#FFFFFF',
+                          fontWeight: '700',
+                          fontSize: rFont(12.5, screenWidth),
+                        }}
+                      >
+                        Extract
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </View>
 
               <View style={styles.geoInputRow}>
                 <Text
@@ -1243,6 +1735,27 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                   value={geofenceName}
                   onChangeText={setGeofenceName}
                   placeholder="e.g. Home / School"
+                  placeholderTextColor="#9CA3AF"
+                />
+              </View>
+
+              <View style={styles.geoInputRow}>
+                <Text
+                  style={[
+                    styles.geoFieldLabel,
+                    { fontSize: rFont(13.5, screenWidth) },
+                  ]}
+                >
+                  Address / Area
+                </Text>
+                <TextInput
+                  style={[
+                    styles.geoTextInput,
+                    { fontSize: rFont(14, screenWidth) },
+                  ]}
+                  value={geofenceAddress}
+                  onChangeText={setGeofenceAddress}
+                  placeholder="e.g. Dhanmondi, Dhaka"
                   placeholderTextColor="#9CA3AF"
                 />
               </View>
@@ -1889,6 +2402,347 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 Cancel
               </Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ========================================== */}
+      {/* MODAL D: ADD GEOFENCE LOCATION VIA GOOGLE MAPS */}
+      {/* ========================================== */}
+      <Modal
+        visible={isAddGeofenceModalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setIsAddGeofenceModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View
+            style={[
+              styles.bottomSheet,
+              {
+                padding: rScale(20, screenWidth),
+                maxWidth: contentMaxWidth,
+                width: '100%',
+                alignSelf: 'center',
+              },
+            ]}
+          >
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              <Text
+                style={[
+                  styles.sheetTitle,
+                  { fontSize: rFont(18, screenWidth) },
+                ]}
+              >
+                Add Geofence via Google Maps
+              </Text>
+              <Text
+                style={{
+                  fontSize: rFont(12.5, screenWidth),
+                  color: '#6B7280',
+                  textAlign: 'center',
+                  marginBottom: 14,
+                }}
+              >
+                1. Tap "Open Google Maps" and long-press a location to copy
+                coordinates or Share link.{'\n'}2. Paste it below to auto-fill
+                Latitude & Longitude.
+              </Text>
+
+              {/* Step 1: Open Google Maps or Use Child Live GPS */}
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
+                <TouchableOpacity
+                  style={[
+                    styles.useCurrentGpsBtn,
+                    {
+                      flex: 1,
+                      marginTop: 0,
+                      backgroundColor: '#3B66F5',
+                      borderColor: '#3B66F5',
+                      paddingVertical: 11,
+                    },
+                  ]}
+                  onPress={() =>
+                    handleOpenGoogleMapsApp(
+                      newPlaceLat,
+                      newPlaceLng,
+                      newPlaceAddress || newPlaceName,
+                    )
+                  }
+                >
+                  <Text
+                    style={[
+                      styles.useCurrentGpsText,
+                      { color: '#FFFFFF', fontSize: rFont(13, screenWidth) },
+                    ]}
+                  >
+                    🗺️ Open Google Maps
+                  </Text>
+                </TouchableOpacity>
+
+                {childGps.lat != null && childGps.lng != null && (
+                  <TouchableOpacity
+                    style={[
+                      styles.useCurrentGpsBtn,
+                      { flex: 1, marginTop: 0, paddingVertical: 11 },
+                    ]}
+                    onPress={() => {
+                      setNewPlaceLat(String(childGps.lat));
+                      setNewPlaceLng(String(childGps.lng));
+                      setNewPlaceMapLink(
+                        `https://www.google.com/maps/search/?api=1&query=${childGps.lat},${childGps.lng}`,
+                      );
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.useCurrentGpsText,
+                        { fontSize: rFont(12.5, screenWidth) },
+                      ]}
+                    >
+                      📍 Child Live GPS
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              {/* Step 2: Paste Google Maps Link or Lat,Lng */}
+              <Text
+                style={[styles.label, { fontSize: rFont(13.5, screenWidth) }]}
+              >
+                Google Maps Link or Coordinates
+              </Text>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  gap: 8,
+                  marginBottom: 12,
+                }}
+              >
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      flex: 1,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      fontSize: rFont(13.5, screenWidth),
+                    },
+                  ]}
+                  placeholder="Paste maps.app.goo.gl link or 23.8103, 90.4125"
+                  placeholderTextColor="#9CA3AF"
+                  value={newPlaceMapLink}
+                  onChangeText={txt => {
+                    setNewPlaceMapLink(txt);
+                    const extracted = extractClientMapCoords(txt);
+                    if (extracted) {
+                      setNewPlaceLat(String(extracted.lat));
+                      setNewPlaceLng(String(extracted.lng));
+                    }
+                  }}
+                  autoCapitalize="none"
+                />
+                <TouchableOpacity
+                  disabled={resolvingMapLink}
+                  onPress={() =>
+                    handleResolveGoogleMapsLink(newPlaceMapLink, 'MODAL')
+                  }
+                  style={{
+                    backgroundColor: '#3B66F5',
+                    borderRadius: 10,
+                    paddingHorizontal: 14,
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                  }}
+                >
+                  {resolvingMapLink ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text
+                      style={{
+                        color: '#FFFFFF',
+                        fontWeight: '700',
+                        fontSize: rFont(13, screenWidth),
+                      }}
+                    >
+                      Extract
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+
+              {/* Zone Name & Address */}
+              <Text
+                style={[styles.label, { fontSize: rFont(13.5, screenWidth) }]}
+              >
+                Zone Name
+              </Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  {
+                    paddingHorizontal: 12,
+                    paddingVertical: 10,
+                    fontSize: rFont(14, screenWidth),
+                    marginBottom: 12,
+                  },
+                ]}
+                placeholder="e.g. School Campus / Home / Coaching"
+                placeholderTextColor="#9CA3AF"
+                value={newPlaceName}
+                onChangeText={setNewPlaceName}
+              />
+
+              <Text
+                style={[styles.label, { fontSize: rFont(13.5, screenWidth) }]}
+              >
+                Address / Landmark (Optional)
+              </Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  {
+                    paddingHorizontal: 12,
+                    paddingVertical: 10,
+                    fontSize: rFont(14, screenWidth),
+                    marginBottom: 12,
+                  },
+                ]}
+                placeholder="e.g. Road 27, Dhanmondi, Dhaka"
+                placeholderTextColor="#9CA3AF"
+                value={newPlaceAddress}
+                onChangeText={setNewPlaceAddress}
+              />
+
+              {/* Latitude & Longitude Row */}
+              <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={[
+                      styles.label,
+                      { fontSize: rFont(13.5, screenWidth) },
+                    ]}
+                  >
+                    Latitude
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        paddingHorizontal: 12,
+                        paddingVertical: 10,
+                        fontSize: rFont(14, screenWidth),
+                      },
+                    ]}
+                    placeholder="23.8103"
+                    placeholderTextColor="#9CA3AF"
+                    keyboardType="numeric"
+                    value={newPlaceLat}
+                    onChangeText={setNewPlaceLat}
+                  />
+                </View>
+
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={[
+                      styles.label,
+                      { fontSize: rFont(13.5, screenWidth) },
+                    ]}
+                  >
+                    Longitude
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        paddingHorizontal: 12,
+                        paddingVertical: 10,
+                        fontSize: rFont(14, screenWidth),
+                      },
+                    ]}
+                    placeholder="90.4125"
+                    placeholderTextColor="#9CA3AF"
+                    keyboardType="numeric"
+                    value={newPlaceLng}
+                    onChangeText={setNewPlaceLng}
+                  />
+                </View>
+              </View>
+
+              {/* Radius Selector */}
+              <Text
+                style={[styles.label, { fontSize: rFont(13.5, screenWidth) }]}
+              >
+                Geofence Radius
+              </Text>
+              <View style={[styles.radiusChips, { marginBottom: 18 }]}>
+                {[100, 200, 500, 1000].map(r => (
+                  <TouchableOpacity
+                    key={`modal-rad-${r}`}
+                    style={[
+                      styles.radiusChip,
+                      {
+                        paddingHorizontal: 14,
+                        paddingVertical: 8,
+                        backgroundColor:
+                          newPlaceRadius === r ? '#3B66F5' : '#F3F4F6',
+                      },
+                    ]}
+                    onPress={() => setNewPlaceRadius(r)}
+                  >
+                    <Text
+                      style={[
+                        styles.radiusChipText,
+                        { fontSize: rFont(13, screenWidth) },
+                        newPlaceRadius === r && styles.radiusChipTextActive,
+                      ]}
+                    >
+                      {r}m
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <TouchableOpacity
+                style={[
+                  styles.primaryButton,
+                  { paddingVertical: rScale(14, screenWidth), marginBottom: 8 },
+                  savingPlace && { opacity: 0.7 },
+                ]}
+                disabled={savingPlace}
+                onPress={handleSaveNewGeofencePlace}
+              >
+                {savingPlace ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text
+                    style={[
+                      styles.primaryButtonText,
+                      { fontSize: rFont(15.5, screenWidth) },
+                    ]}
+                  >
+                    Save & Apply Geofence Location
+                  </Text>
+                )}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.cancelBtn}
+                onPress={() => setIsAddGeofenceModalOpen(false)}
+              >
+                <Text
+                  style={[
+                    styles.cancelBtnText,
+                    { fontSize: rFont(14.5, screenWidth) },
+                  ]}
+                >
+                  Cancel
+                </Text>
+              </TouchableOpacity>
+            </ScrollView>
           </View>
         </View>
       </Modal>

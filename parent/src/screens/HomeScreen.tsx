@@ -331,47 +331,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const [preventGalleryDelete, setPreventGalleryDelete] = useState(true);
   const [togglingGalleryProtection, setTogglingGalleryProtection] =
     useState(false);
-  const [updatingRemoteControl, setUpdatingRemoteControl] = useState(false);
-
-  const handleToggleRemoteControl = async (
-    child: ChildDevice,
-    updates: {
-      isLocked?: boolean;
-      isInternetBlocked?: boolean;
-      screenAction?: 'ON' | 'OFF';
-    },
-  ) => {
-    if (updatingRemoteControl) return;
-    setUpdatingRemoteControl(true);
-    try {
-      const res = await apiClient.post(
-        `/device/${child.id}/remote-controls`,
-        updates,
-      );
-      if (res.data?.success && res.data?.data) {
-        const { isLocked: nextLocked, isInternetBlocked: nextNetBlocked } =
-          res.data.data;
-        setDevices(prev =>
-          prev.map(d =>
-            d.id === child.id
-              ? {
-                  ...d,
-                  isLocked: nextLocked,
-                  isInternetBlocked: nextNetBlocked,
-                }
-              : d,
-          ),
-        );
-      }
-    } catch (err: any) {
-      Alert.alert(
-        'Control Failed',
-        err?.response?.data?.message || 'Could not update remote control.',
-      );
-    } finally {
-      setUpdatingRemoteControl(false);
-    }
-  };
 
   useEffect(() => {
     if (!liveScreenBanner) return;
@@ -1841,7 +1800,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         ]}
                       >
                         🛡 Uninstall:{' '}
-                        {selectedChild.uninstallMode || 'APPROVAL_REQUIRED'}
+                        {selectedChild.uninstallMode === 'ALLOW_ALL'
+                          ? 'Allow All'
+                          : 'Block All'}
                       </Text>
                     </View>
                   )}
@@ -2294,7 +2255,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   <TouchableOpacity
                     style={[
                       styles.menuRow,
-                      { paddingVertical: rScale(13, screenWidth) },
+                      {
+                        paddingVertical: rScale(13, screenWidth),
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.border,
+                      },
                     ]}
                     activeOpacity={0.75}
                     onPress={handleOpenAppManagement}
@@ -2319,6 +2284,65 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       >
                         App Management
                       </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.rightChevron,
+                        { fontSize: rFont(21, screenWidth) },
+                      ]}
+                    >
+                      ›
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.menuRow,
+                      { paddingVertical: rScale(13, screenWidth) },
+                    ]}
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      navigation.navigate('AppInstallProtection', {
+                        device: selectedChild,
+                      })
+                    }
+                  >
+                    <View style={styles.menuLeft}>
+                      <View style={styles.menuIconBox}>
+                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
+                          🛡️
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={[
+                            styles.menuTitle,
+                            {
+                              color: theme.textPrimary,
+                              fontSize: rFont(14.5, screenWidth),
+                            },
+                          ]}
+                        >
+                          Install & Uninstall Protection
+                        </Text>
+                        <Text
+                          style={{
+                            color: theme.textSecondary,
+                            fontSize: rFont(11.5, screenWidth),
+                            marginTop: 2,
+                          }}
+                          numberOfLines={1}
+                        >
+                          Install:{' '}
+                          {selectedChild.installMode === 'ALLOW_ALL'
+                            ? 'Allow All'
+                            : 'Block All'}{' '}
+                          • Uninstall:{' '}
+                          {selectedChild.uninstallMode === 'ALLOW_ALL'
+                            ? 'Allow All'
+                            : 'Block All'}
+                        </Text>
+                      </View>
                     </View>
                     <Text
                       style={[
@@ -2445,111 +2469,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       ›
                     </Text>
                   </TouchableOpacity>
-                </View>
-
-                {/* SECTION: Remote Device Controls (Screen ON/OFF & Internet ON/OFF) */}
-                <View
-                  style={[
-                    {
-                      backgroundColor: theme.cardBg,
-                      borderColor: theme.border,
-                      borderWidth: 1,
-                      borderRadius: rScale(18, screenWidth),
-                      padding: rScale(14, screenWidth),
-                      marginBottom: rScale(12, screenWidth),
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      fontSize: rFont(15, screenWidth),
-                      fontWeight: '700',
-                      color: theme.textPrimary,
-                      marginBottom: 10,
-                    }}
-                  >
-                    🎛️ Remote Device Controls
-                  </Text>
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
-                    <TouchableOpacity
-                      disabled={updatingRemoteControl}
-                      onPress={() =>
-                        handleToggleRemoteControl(selectedChild, {
-                          isLocked: !selectedChild.isLocked,
-                          screenAction: selectedChild.isLocked ? 'ON' : 'OFF',
-                        })
-                      }
-                      style={{
-                        flex: 1,
-                        paddingVertical: 12,
-                        paddingHorizontal: 10,
-                        borderRadius: 12,
-                        backgroundColor: selectedChild.isLocked
-                          ? '#FEE2E2'
-                          : '#ECFDF5',
-                        borderWidth: 1,
-                        borderColor: selectedChild.isLocked
-                          ? '#FCA5A5'
-                          : '#A7F3D0',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <Text style={{ fontSize: 18, marginBottom: 4 }}>
-                        {selectedChild.isLocked ? '🔒' : '☀️'}
-                      </Text>
-                      <Text
-                        style={{
-                          fontSize: rFont(12.5, screenWidth),
-                          fontWeight: '800',
-                          color: selectedChild.isLocked ? '#B91C1C' : '#047857',
-                        }}
-                      >
-                        {selectedChild.isLocked
-                          ? 'Screen Locked (Tap ON)'
-                          : 'Screen ON (Tap OFF)'}
-                      </Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      disabled={updatingRemoteControl}
-                      onPress={() =>
-                        handleToggleRemoteControl(selectedChild, {
-                          isInternetBlocked: !selectedChild.isInternetBlocked,
-                        })
-                      }
-                      style={{
-                        flex: 1,
-                        paddingVertical: 12,
-                        paddingHorizontal: 10,
-                        borderRadius: 12,
-                        backgroundColor: selectedChild.isInternetBlocked
-                          ? '#FEE2E2'
-                          : '#EFF6FF',
-                        borderWidth: 1,
-                        borderColor: selectedChild.isInternetBlocked
-                          ? '#FCA5A5'
-                          : '#BFDBFE',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <Text style={{ fontSize: 18, marginBottom: 4 }}>
-                        {selectedChild.isInternetBlocked ? '🚫' : '🌐'}
-                      </Text>
-                      <Text
-                        style={{
-                          fontSize: rFont(12.5, screenWidth),
-                          fontWeight: '800',
-                          color: selectedChild.isInternetBlocked
-                            ? '#B91C1C'
-                            : '#1D4ED8',
-                        }}
-                      >
-                        {selectedChild.isInternetBlocked
-                          ? 'Internet OFF (Tap ON)'
-                          : 'Internet ON (Tap OFF)'}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
                 </View>
 
                 {/* SECTION: Screen ON/OFF Live Activity */}

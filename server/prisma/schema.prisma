@@ -130,6 +130,7 @@ model ChildDevice {
   websiteRules       WebsiteRule[]
   browsingHistory    BrowsingHistory[]
   galleryPhotos      ChildGalleryPhoto[]
+  geofencePlaces     GeofencePlace[]
 
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
@@ -188,6 +189,8 @@ model AppLimitRule {
   downtimeEnd          String?
   geofenceEnabled      Boolean     @default(false)
   geofenceName         String?
+  geofenceAddress      String?
+  geofenceMapUrl       String?
   geofenceLatitude     Float?      // Required to calculate geofence center
   geofenceLongitude    Float?      // Required to calculate geofence center
   geofenceRadiusMeters Int         @default(200)
@@ -292,4 +295,20 @@ model ChildGalleryPhoto {
 
   @@unique([childDeviceId, mediaId])
   @@index([childDeviceId, deletedAt, takenAt])
+}
+
+model GeofencePlace {
+  id            String      @id @default(uuid())
+  childDeviceId String
+  childDevice   ChildDevice @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  name          String
+  address       String?
+  latitude      Float
+  longitude     Float
+  radiusMeters  Int         @default(200)
+  mapUrl        String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([childDeviceId, createdAt])
 }

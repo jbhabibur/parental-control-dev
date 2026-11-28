@@ -41,6 +41,7 @@ import AppLimitsScreen, {
 import AppDetailUsageScreen from '../screens/AppDetailUsageScreen';
 import WebsiteRestrictionsScreen from '../screens/WebsiteRestrictionsScreen';
 import BrowsingHistoryScreen from '../screens/BrowsingHistoryScreen';
+import AppInstallProtectionScreen from '../screens/AppInstallProtectionScreen';
 
 // ==========================================
 // 1. NAVIGATION TYPES
@@ -87,6 +88,7 @@ export type RootStackParamList = {
   };
   WebsiteRestrictions: { device: ChildDevice | ChildDeviceItem };
   BrowsingHistory: { device: ChildDevice | ChildDeviceItem };
+  AppInstallProtection: { device: ChildDevice | ChildDeviceItem };
 };
 
 interface DeviceRoleResponse {
@@ -324,6 +326,10 @@ const AppNavigator: React.FC = () => {
           <Stack.Screen
             name="BrowsingHistory"
             component={BrowsingHistoryScreen}
+          />
+          <Stack.Screen
+            name="AppInstallProtection"
+            component={AppInstallProtectionScreen}
           />
         </Stack.Navigator>
       </NavigationContainer>

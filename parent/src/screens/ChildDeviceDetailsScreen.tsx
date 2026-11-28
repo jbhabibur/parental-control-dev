@@ -35,11 +35,6 @@ const MODES: { key: AppManagementMode; label: string; shortDesc: string }[] = [
     shortDesc: 'No restriction',
   },
   {
-    key: 'APPROVAL_REQUIRED',
-    label: 'Approval Required',
-    shortDesc: 'Parent must approve',
-  },
-  {
     key: 'BLOCK_ALL',
     label: 'Block All',
     shortDesc: 'Strictly blocked',
@@ -56,10 +51,14 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
   const [refreshing, setRefreshing] = useState<boolean>(false);
 
   const [installMode, setInstallMode] = useState<AppManagementMode>(
-    route.params.device?.installMode || 'APPROVAL_REQUIRED',
+    route.params.device?.installMode === 'ALLOW_ALL'
+      ? 'ALLOW_ALL'
+      : 'BLOCK_ALL',
   );
   const [uninstallMode, setUninstallMode] = useState<AppManagementMode>(
-    route.params.device?.uninstallMode || 'APPROVAL_REQUIRED',
+    route.params.device?.uninstallMode === 'ALLOW_ALL'
+      ? 'ALLOW_ALL'
+      : 'BLOCK_ALL',
   );
   const [updatingMode, setUpdatingMode] = useState<boolean>(false);
 
@@ -446,95 +445,56 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
         </View>
       </View>
 
-      {/* GLOBAL APP INSTALLATION & UNINSTALLATION PROTECTION SETTINGS CARD */}
-      <View style={styles.protectionCard}>
+      {/* GLOBAL APP INSTALLATION & UNINSTALLATION PROTECTION BANNER -> NAVIGATES TO DEDICATED SCREEN */}
+      <TouchableOpacity
+        style={styles.protectionCard}
+        activeOpacity={0.85}
+        onPress={() =>
+          navigation.navigate('AppInstallProtection', { device })
+        }
+      >
         <View style={styles.protectionHeaderRow}>
           <Text style={styles.protectionTitle}>
             🛡 Global App Install & Uninstall Protection
           </Text>
-          {updatingMode && <ActivityIndicator size="small" color="#2563EB" />}
+          <Text style={styles.protectionManageLink}>Manage ›</Text>
         </View>
 
-        {/* Setting 1: App Installation Mode */}
-        <Text style={styles.modeSectionLabel}>App Installation</Text>
-        <View style={styles.modePillsRow}>
-          {MODES.map(m => {
-            const active = installMode === m.key;
-            return (
-              <TouchableOpacity
-                key={`inst-${m.key}`}
-                activeOpacity={0.8}
-                disabled={updatingMode}
-                onPress={() => handleUpdateProtectionMode(m.key, uninstallMode)}
-                style={[
-                  styles.modePill,
-                  active &&
-                    (m.key === 'BLOCK_ALL'
-                      ? styles.modePillDanger
-                      : m.key === 'ALLOW_ALL'
-                      ? styles.modePillSuccess
-                      : styles.modePillPrimary),
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.modePillLabel,
-                    active && styles.modePillLabelActive,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {m.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
+        <View style={styles.protectionStatusRow}>
+          <View style={styles.protectionStatusChip}>
+            <Text style={styles.protectionStatusLabel}>📥 Install:</Text>
+            <Text
+              style={[
+                styles.protectionStatusValue,
+                installMode === 'ALLOW_ALL'
+                  ? { color: '#059669' }
+                  : { color: '#DC2626' },
+              ]}
+            >
+              {installMode === 'ALLOW_ALL' ? 'Allow All' : 'Block All'}
+            </Text>
+          </View>
 
-        {/* Setting 2: App Uninstallation Mode */}
-        <Text style={[styles.modeSectionLabel, { marginTop: 10 }]}>
-          App Uninstallation
-        </Text>
-        <View style={styles.modePillsRow}>
-          {MODES.map(m => {
-            const active = uninstallMode === m.key;
-            return (
-              <TouchableOpacity
-                key={`uninst-${m.key}`}
-                activeOpacity={0.8}
-                disabled={updatingMode}
-                onPress={() => handleUpdateProtectionMode(installMode, m.key)}
-                style={[
-                  styles.modePill,
-                  active &&
-                    (m.key === 'BLOCK_ALL'
-                      ? styles.modePillDanger
-                      : m.key === 'ALLOW_ALL'
-                      ? styles.modePillSuccess
-                      : styles.modePillPrimary),
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.modePillLabel,
-                    active && styles.modePillLabelActive,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {m.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
+          <View style={styles.protectionStatusChip}>
+            <Text style={styles.protectionStatusLabel}>🗑️ Uninstall:</Text>
+            <Text
+              style={[
+                styles.protectionStatusValue,
+                uninstallMode === 'ALLOW_ALL'
+                  ? { color: '#059669' }
+                  : { color: '#DC2626' },
+              ]}
+            >
+              {uninstallMode === 'ALLOW_ALL' ? 'Allow All' : 'Block All'}
+            </Text>
+          </View>
         </View>
 
         <Text style={styles.modeHintText}>
-          {uninstallMode === 'APPROVAL_REQUIRED'
-            ? '• Child cannot uninstall apps without submitting an Uninstall Request (10m temporary unlock per approved app).'
-            : uninstallMode === 'BLOCK_ALL'
-            ? '• All app uninstalls are strictly blocked; child cannot request individual uninstall overrides.'
-            : '• Uninstall restrictions are lifted for manageable apps.'}
+          Tap to configure global app install and uninstall protection modes
+          (Block All or Allow All).
         </Text>
-      </View>
+      </TouchableOpacity>
 
       {/* Primary Segmented Tabs: Installed | Uninstalled | Uninstall Requests */}
       <View style={styles.tabContainer}>
@@ -991,6 +951,37 @@ const styles = StyleSheet.create({
     fontSize: 13.8,
     fontWeight: '800',
     color: '#111827',
+  },
+  protectionManageLink: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#2563EB',
+  },
+  protectionStatusRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 2,
+  },
+  protectionStatusChip: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F9FAFB',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  protectionStatusLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#4B5563',
+  },
+  protectionStatusValue: {
+    fontSize: 11.5,
+    fontWeight: '800',
   },
   modeSectionLabel: {
     fontSize: 11.5,

@@ -846,9 +846,12 @@ export const upsertAppLimitRule = async (req, res, next) => {
       downtimeEnd,
       geofenceEnabled = false,
       geofenceName,
+      geofenceAddress,
+      geofenceMapUrl,
       geofenceLatitude,
       geofenceLongitude,
       geofenceRadiusMeters = 200,
+      saveAsGeofencePlace = false,
       apps = [],
       targetPackages = [],
       isActive = true,
@@ -938,6 +941,12 @@ export const upsertAppLimitRule = async (req, res, next) => {
         ? Number(geofenceLongitude)
         : null;
 
+    const resolvedMapUrl =
+      geofenceMapUrl ||
+      (parsedLat !== null && parsedLng !== null
+        ? `https://www.google.com/maps/search/?api=1&query=${parsedLat},${parsedLng}`
+        : null);
+
     const ruleData = {
       childDeviceId: device.id,
       remark: remark || null,
@@ -950,12 +959,35 @@ export const upsertAppLimitRule = async (req, res, next) => {
       downtimeEnd: downtimeEnd || null,
       geofenceEnabled: Boolean(geofenceEnabled),
       geofenceName: geofenceName || null,
+      geofenceAddress: geofenceAddress || null,
+      geofenceMapUrl: Boolean(geofenceEnabled) ? resolvedMapUrl : null,
       geofenceLatitude: Boolean(geofenceEnabled) ? parsedLat : null,
       geofenceLongitude: Boolean(geofenceEnabled) ? parsedLng : null,
       geofenceRadiusMeters: Number(geofenceRadiusMeters) || 200,
       targetPackages: eligiblePackages,
       isActive: typeof isActive === "boolean" ? isActive : true,
     };
+
+    if (
+      Boolean(geofenceEnabled) &&
+      Boolean(saveAsGeofencePlace) &&
+      parsedLat !== null &&
+      parsedLng !== null
+    ) {
+      await prisma.geofencePlace
+        .create({
+          data: {
+            childDeviceId: device.id,
+            name: (geofenceName || "Saved Zone").trim(),
+            address: geofenceAddress ? String(geofenceAddress).trim() : null,
+            latitude: parsedLat,
+            longitude: parsedLng,
+            radiusMeters: Number(geofenceRadiusMeters) || 200,
+            mapUrl: resolvedMapUrl,
+          },
+        })
+        .catch(() => null);
+    }
 
     const existingRule =
       id && !String(id).startsWith("limit_")
@@ -1241,25 +1273,34 @@ export const getAppLimitRules = async (req, res, next) => {
     }
 
     const todayStr = new Date().toISOString().slice(0, 10);
-    const [installedApps, appLimitRules, todaySessions, childCoords] =
-      await Promise.all([
-        prisma.childApp.findMany({
-          where: { childDeviceId: device.id, isInstalled: true },
-          orderBy: { appName: "asc" },
-        }),
-        prisma.appLimitRule.findMany({
-          where: { childDeviceId: device.id },
-          orderBy: { createdAt: "desc" },
-        }),
-        prisma.appUsageSession.findMany({
-          where: { childDeviceId: device.id, date: todayStr },
-          select: { packageName: true, durationMinutes: true },
-        }),
-        prisma.childDevice.findUnique({
-          where: { id: device.id },
-          select: { lastLatitude: true, lastLongitude: true },
-        }),
-      ]);
+    const [
+      installedApps,
+      appLimitRules,
+      todaySessions,
+      childCoords,
+      geofencePlaces,
+    ] = await Promise.all([
+      prisma.childApp.findMany({
+        where: { childDeviceId: device.id, isInstalled: true },
+        orderBy: { appName: "asc" },
+      }),
+      prisma.appLimitRule.findMany({
+        where: { childDeviceId: device.id },
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.appUsageSession.findMany({
+        where: { childDeviceId: device.id, date: todayStr },
+        select: { packageName: true, durationMinutes: true },
+      }),
+      prisma.childDevice.findUnique({
+        where: { id: device.id },
+        select: { lastLatitude: true, lastLongitude: true },
+      }),
+      prisma.geofencePlace.findMany({
+        where: { childDeviceId: device.id },
+        orderBy: { createdAt: "desc" },
+      }),
+    ]);
 
     const todayUsageByPackage = {};
     for (const s of todaySessions) {
@@ -1289,6 +1330,7 @@ export const getAppLimitRules = async (req, res, next) => {
         lastLatitude: childCoords?.lastLatitude ?? null,
         lastLongitude: childCoords?.lastLongitude ?? null,
         rules: hydratedRules,
+        geofencePlaces,
         installedApps: enrichedApps,
         systemProtectedPackages,
         blockedPackages,
@@ -1384,14 +1426,19 @@ export const updateProtectionModes = async (req, res, next) => {
     const { deviceId } = req.params;
     const { installMode, uninstallMode } = req.body;
 
-    const validModes = ["ALLOW_ALL", "APPROVAL_REQUIRED", "BLOCK_ALL"];
-    if (installMode && !validModes.includes(installMode)) {
+    const validModes = ["ALLOW_ALL", "BLOCK_ALL"];
+    const normalizedInstall =
+      installMode === "APPROVAL_REQUIRED" ? "BLOCK_ALL" : installMode;
+    const normalizedUninstall =
+      uninstallMode === "APPROVAL_REQUIRED" ? "BLOCK_ALL" : uninstallMode;
+
+    if (normalizedInstall && !validModes.includes(normalizedInstall)) {
       return res.status(400).json({
         success: false,
         message: `Invalid installMode. Allowed: ${validModes.join(", ")}`,
       });
     }
-    if (uninstallMode && !validModes.includes(uninstallMode)) {
+    if (normalizedUninstall && !validModes.includes(normalizedUninstall)) {
       return res.status(400).json({
         success: false,
         message: `Invalid uninstallMode. Allowed: ${validModes.join(", ")}`,
@@ -1405,9 +1452,12 @@ export const updateProtectionModes = async (req, res, next) => {
         .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
-    const nextInstallMode = installMode || device.installMode || "BLOCK_ALL";
+    const nextInstallMode =
+      normalizedInstall ||
+      (device.installMode === "ALLOW_ALL" ? "ALLOW_ALL" : "BLOCK_ALL");
     const nextUninstallMode =
-      uninstallMode || device.uninstallMode || "BLOCK_ALL";
+      normalizedUninstall ||
+      (device.uninstallMode === "ALLOW_ALL" ? "ALLOW_ALL" : "BLOCK_ALL");
 
     await prisma.$transaction(async (tx) => {
       await tx.childDevice.update({
@@ -1531,6 +1581,431 @@ export const reportDeviceOwnerStatus = async (req, res, next) => {
       isDeviceOwner: Boolean(isDeviceOwner),
     });
   } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Helper: Extract latitude and longitude from a Google Maps URL, geo: URI, or raw "lat, lng" text.
+ */
+export const extractCoordinatesFromGoogleMapsInput = (rawText = "") => {
+  const input = String(rawText || "").trim();
+  if (!input) return null;
+
+  const isValidLatLng = (lat, lng) =>
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180;
+
+  // 1. Google Maps !3dLAT!4dLNG pin marker
+  const pinMatch = input.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/i);
+  if (pinMatch) {
+    const lat = Number(pinMatch[1]);
+    const lng = Number(pinMatch[2]);
+    if (isValidLatLng(lat, lng)) return { latitude: lat, longitude: lng };
+  }
+
+  // 2. Google Maps @LAT,LNG viewport / place URL
+  const atMatch = input.match(/@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/);
+  if (atMatch) {
+    const lat = Number(atMatch[1]);
+    const lng = Number(atMatch[2]);
+    if (isValidLatLng(lat, lng)) return { latitude: lat, longitude: lng };
+  }
+
+  // 3. Query params: ?q=LAT,LNG or ?query=LAT,LNG or ll=LAT,LNG or center=LAT,LNG
+  const queryMatch = input.match(
+    /(?:q|query|ll|center|daddr|saddr)=(-?\d+(?:\.\d+)?)(?:%2C|,|\s)+(-?\d+(?:\.\d+)?)/i,
+  );
+  if (queryMatch) {
+    const lat = Number(queryMatch[1]);
+    const lng = Number(queryMatch[2]);
+    if (isValidLatLng(lat, lng)) return { latitude: lat, longitude: lng };
+  }
+
+  // 4. Plain "23.8103, 90.4125" or geo:23.8103,90.4125
+  const pairMatch = input.match(
+    /(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/,
+  );
+  if (pairMatch) {
+    const lat = Number(pairMatch[1]);
+    const lng = Number(pairMatch[2]);
+    if (isValidLatLng(lat, lng)) return { latitude: lat, longitude: lng };
+  }
+
+  return null;
+};
+
+/**
+ * POST /api/app-management/:deviceId/geofences/resolve-map-link
+ * Resolves a Google Maps link (including shortened maps.app.goo.gl links) or coordinate string into { latitude, longitude, mapUrl }.
+ */
+export const resolveGoogleMapsGeofenceLink = async (req, res, next) => {
+  try {
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
+    const { deviceId } = req.params;
+    const { mapInput } = req.body;
+
+    if (!mapInput || !String(mapInput).trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a Google Maps link or coordinates.",
+      });
+    }
+
+    const device = await verifyDeviceOwnership(parentId, deviceId);
+    if (!device) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Child device not found" });
+    }
+
+    const raw = String(mapInput).trim();
+    let coords = extractCoordinatesFromGoogleMapsInput(raw);
+    let finalUrl = raw;
+
+    if (!coords && /^https?:\/\//i.test(raw)) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 5000);
+        const resp = await fetch(raw, {
+          method: "GET",
+          redirect: "follow",
+          signal: controller.signal,
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0.0.0 Mobile Safari/537.36",
+          },
+        });
+        clearTimeout(timeout);
+        if (resp?.url) {
+          finalUrl = resp.url;
+          coords = extractCoordinatesFromGoogleMapsInput(resp.url);
+        }
+        if (!coords) {
+          const html = await resp.text();
+          coords = extractCoordinatesFromGoogleMapsInput(html);
+        }
+      } catch {
+        // Ignore network errors
+      }
+    }
+
+    if (!coords) {
+      return res.status(422).json({
+        success: false,
+        message:
+          "Could not extract GPS coordinates from this link. Long-press a spot in Google Maps to copy coordinates (e.g. 23.8103, 90.4125) or paste a full Google Maps pin link.",
+      });
+    }
+
+    const canonicalMapUrl = `https://www.google.com/maps/search/?api=1&query=${coords.latitude},${coords.longitude}`;
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        mapUrl: /^https?:\/\//i.test(finalUrl) ? finalUrl : canonicalMapUrl,
+        googleMapsPinUrl: canonicalMapUrl,
+      },
+    });
+  } catch (error) {
+    console.error("[resolveGoogleMapsGeofenceLink ERROR]:", error);
+    next(error);
+  }
+};
+
+/**
+ * GET /api/app-management/:deviceId/geofences
+ * List all saved GeofencePlaces for a child device + child's latest GPS coordinates.
+ */
+export const getDeviceGeofencePlaces = async (req, res, next) => {
+  try {
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
+    const { deviceId } = req.params;
+    const device = await verifyDeviceOwnership(parentId, deviceId);
+    if (!device) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Child device not found" });
+    }
+
+    const [places, childCoords] = await Promise.all([
+      prisma.geofencePlace.findMany({
+        where: { childDeviceId: device.id },
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.childDevice.findUnique({
+        where: { id: device.id },
+        select: { lastLatitude: true, lastLongitude: true, lastSyncedAt: true },
+      }),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        deviceId: device.id,
+        lastLatitude: childCoords?.lastLatitude ?? null,
+        lastLongitude: childCoords?.lastLongitude ?? null,
+        lastSyncedAt: childCoords?.lastSyncedAt ?? null,
+        geofencePlaces: places,
+      },
+    });
+  } catch (error) {
+    console.error("[getDeviceGeofencePlaces ERROR]:", error);
+    next(error);
+  }
+};
+
+/**
+ * POST /api/app-management/:deviceId/geofences
+ * Create or update a saved GeofencePlace (from Google Maps coordinates, link, or child's live GPS).
+ */
+export const createDeviceGeofencePlace = async (req, res, next) => {
+  try {
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
+    const { deviceId } = req.params;
+    const {
+      id,
+      name,
+      address,
+      latitude,
+      longitude,
+      radiusMeters = 200,
+      mapUrl,
+    } = req.body;
+
+    const device = await verifyDeviceOwnership(parentId, deviceId);
+    if (!device) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Child device not found" });
+    }
+
+    let parsedLat = Number(latitude);
+    let parsedLng = Number(longitude);
+
+    if ((!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) && mapUrl) {
+      const extracted = extractCoordinatesFromGoogleMapsInput(mapUrl);
+      if (extracted) {
+        parsedLat = extracted.latitude;
+        parsedLng = extracted.longitude;
+      }
+    }
+
+    if (
+      !Number.isFinite(parsedLat) ||
+      !Number.isFinite(parsedLng) ||
+      parsedLat < -90 ||
+      parsedLat > 90 ||
+      parsedLng < -180 ||
+      parsedLng > 180
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid latitude (-90..90) and longitude (-180..180) are required.",
+      });
+    }
+
+    const cleanName = String(name || "Saved Geofence Zone").trim();
+    const cleanRadius = Math.max(50, Math.min(5000, Number(radiusMeters) || 200));
+    const resolvedMapUrl =
+      mapUrl && String(mapUrl).trim()
+        ? String(mapUrl).trim()
+        : `https://www.google.com/maps/search/?api=1&query=${parsedLat},${parsedLng}`;
+
+    const place = id
+      ? await prisma.geofencePlace.update({
+          where: { id },
+          data: {
+            name: cleanName,
+            address: address ? String(address).trim() : null,
+            latitude: parsedLat,
+            longitude: parsedLng,
+            radiusMeters: cleanRadius,
+            mapUrl: resolvedMapUrl,
+          },
+        })
+      : await prisma.geofencePlace.create({
+          data: {
+            childDeviceId: device.id,
+            name: cleanName,
+            address: address ? String(address).trim() : null,
+            latitude: parsedLat,
+            longitude: parsedLng,
+            radiusMeters: cleanRadius,
+            mapUrl: resolvedMapUrl,
+          },
+        });
+
+    try {
+      const io = getIO();
+      io.to(`parent:${parentId}`).emit("GEOFENCE_PLACE_UPSERTED", {
+        deviceId: device.id,
+        place,
+      });
+      io.to(`parent_${parentId}`).emit("GEOFENCE_PLACE_UPSERTED", {
+        deviceId: device.id,
+        place,
+      });
+    } catch {
+      // Non-fatal
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Geofence location saved successfully.",
+      data: place,
+    });
+  } catch (error) {
+    console.error("[createDeviceGeofencePlace ERROR]:", error);
+    next(error);
+  }
+};
+
+/**
+ * DELETE /api/app-management/:deviceId/geofences/:placeId
+ * Delete a saved GeofencePlace.
+ */
+export const deleteDeviceGeofencePlace = async (req, res, next) => {
+  try {
+    const parentId = getAuthenticatedParentId(req);
+    if (!parentId) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Unauthorized: Parent ID missing" });
+    }
+
+    const { deviceId, placeId } = req.params;
+    const device = await verifyDeviceOwnership(parentId, deviceId);
+    if (!device) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Child device not found" });
+    }
+
+    await prisma.geofencePlace.deleteMany({
+      where: { id: placeId, childDeviceId: device.id },
+    });
+
+    try {
+      const io = getIO();
+      io.to(`parent:${parentId}`).emit("GEOFENCE_PLACE_DELETED", {
+        deviceId: device.id,
+        placeId,
+      });
+      io.to(`parent_${parentId}`).emit("GEOFENCE_PLACE_DELETED", {
+        deviceId: device.id,
+        placeId,
+      });
+    } catch {
+      // Non-fatal
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Geofence location deleted.",
+    });
+  } catch (error) {
+    console.error("[deleteDeviceGeofencePlace ERROR]:", error);
+    next(error);
+  }
+};
+
+/**
+ * POST /api/app-management/child-location
+ * Child device reports its latest GPS coordinates (latitude, longitude) so Parent can view or use it for Geofencing.
+ */
+export const reportChildGpsLocation = async (req, res, next) => {
+  try {
+    const { hardwareId, childDeviceId, latitude, longitude } = req.body;
+    if (!hardwareId && !childDeviceId) {
+      return res.status(400).json({
+        success: false,
+        message: "hardwareId or childDeviceId is required.",
+      });
+    }
+
+    const lat = Number(latitude);
+    const lng = Number(longitude);
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid latitude and longitude are required.",
+      });
+    }
+
+    const device = await prisma.childDevice.findFirst({
+      where: childDeviceId ? { id: childDeviceId } : { hardwareId },
+      select: { id: true, hardwareId: true, parentId: true },
+    });
+
+    if (!device) {
+      return res.status(404).json({
+        success: false,
+        message: "Child device not found.",
+      });
+    }
+
+    await prisma.childDevice.update({
+      where: { id: device.id },
+      data: {
+        lastLatitude: lat,
+        lastLongitude: lng,
+        lastSyncedAt: new Date(),
+      },
+    });
+
+    try {
+      const io = getIO();
+      const locPayload = {
+        deviceId: device.id,
+        hardwareId: device.hardwareId,
+        lastLatitude: lat,
+        lastLongitude: lng,
+        updatedAt: new Date().toISOString(),
+      };
+      io.to(`parent:${device.parentId}`).emit("parent:location_updated", locPayload);
+      io.to(`parent_${device.parentId}`).emit("parent:location_updated", locPayload);
+    } catch {
+      // Non-fatal
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: { lastLatitude: lat, lastLongitude: lng },
+    });
+  } catch (error) {
+    console.error("[reportChildGpsLocation ERROR]:", error);
     next(error);
   }
 };

@@ -980,8 +980,15 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
 
         <Text style={styles.headerTitle}>App Management</Text>
 
-        <TouchableOpacity style={styles.iconBtn}>
-          <Text style={styles.gearIcon}>⚙️</Text>
+        <TouchableOpacity
+          style={styles.iconBtn}
+          onPress={() =>
+            navigation.navigate('AppInstallProtection', {
+              device: initialDevice,
+            })
+          }
+        >
+          <Text style={styles.gearIcon}>🛡️</Text>
         </TouchableOpacity>
       </View>
 
@@ -1043,6 +1050,37 @@ const AppManagementScreen: React.FC<Props> = ({ route, navigation }) => {
               <Text style={styles.viewAppsBtnText}>View Apps ›</Text>
             </TouchableOpacity>
           </View>
+
+          {/* SECTION 0: Global App Install & Uninstall Protection */}
+          <TouchableOpacity
+            style={[
+              styles.sectionCard,
+              {
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingVertical: 14,
+              },
+            ]}
+            activeOpacity={0.75}
+            onPress={() =>
+              navigation.navigate('AppInstallProtection', {
+                device: initialDevice,
+              })
+            }
+          >
+            <View style={{ flex: 1, marginRight: 12 }}>
+              <Text style={styles.ruleTitle}>
+                🛡 Global Install & Uninstall Protection
+              </Text>
+              <Text style={styles.ruleDesc}>
+                Configure Allow All or Block All for app installs & uninstalls
+              </Text>
+            </View>
+            <View style={styles.manageBtn}>
+              <Text style={styles.manageBtnText}>Configure ›</Text>
+            </View>
+          </TouchableOpacity>
 
           {/* SECTION 1: Blocked Apps */}
           <View style={styles.sectionCard}>

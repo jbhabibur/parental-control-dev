@@ -221,6 +221,9 @@ class MonitorForegroundService : Service() {
             }
         }
 
+        // 2b. Sync Child's latest GPS coordinates for Geofencing
+        syncChildGpsLocationToBackend(baseUrl, hwId, deviceId)
+
         // 3. Periodically sync installed apps (every 3rd cycle ~2.25 mins, and on first cycle)
         if (syncTickCount % 3 == 0) {
             try {
@@ -251,6 +254,40 @@ class MonitorForegroundService : Service() {
             }
         }
         syncTickCount++
+    }
+
+    private fun syncChildGpsLocationToBackend(baseUrl: String, hwId: String, deviceId: String) {
+        try {
+            val hasFine = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            val hasCoarse = checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!hasFine && !hasCoarse) return
+
+            val lm = getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager ?: return
+            val providers = listOf(
+                android.location.LocationManager.GPS_PROVIDER,
+                android.location.LocationManager.NETWORK_PROVIDER,
+                android.location.LocationManager.PASSIVE_PROVIDER
+            )
+            var bestLoc: android.location.Location? = null
+            for (p in providers) {
+                val loc = try { lm.getLastKnownLocation(p) } catch (_: Exception) { null }
+                if (loc != null && (bestLoc == null || loc.time > bestLoc.time)) {
+                    bestLoc = loc
+                }
+            }
+            if (bestLoc != null) {
+                val payload = JSONObject().apply {
+                    put("hardwareId", hwId)
+                    if (deviceId.isNotBlank()) put("childDeviceId", deviceId)
+                    put("latitude", bestLoc.latitude)
+                    put("longitude", bestLoc.longitude)
+                }
+                postJson("$baseUrl/app-management/child-location", payload)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun postJson(endpointUrl: String, payload: JSONObject) {
