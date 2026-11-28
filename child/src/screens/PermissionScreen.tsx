@@ -48,6 +48,8 @@ export interface PermissionStatusMap {
   accessibility: boolean;
   batteryOptimization: boolean;
   notifications: boolean;
+  camera: boolean;
+  location: boolean;
   deviceAdmin: boolean;
 }
 
@@ -63,6 +65,8 @@ interface StepItem {
     | 'ACCESSIBILITY'
     | 'BATTERY'
     | 'NOTIFICATIONS'
+    | 'CAMERA'
+    | 'LOCATION'
     | 'DEVICE_ADMIN';
   badge: string;
   title: string;
@@ -173,6 +177,32 @@ const STEPS: StepItem[] = [
     toggleLabel: 'Allow Notifications',
   },
   {
+    id: 'camera',
+    permKey: 'camera',
+    nativeType: 'CAMERA',
+    isOptional: true,
+    badge: 'Remote Safety • Optional',
+    title: 'Camera Permission',
+    subtitle:
+      'Allows Parent to check surroundings safely via Remote Camera supervision.',
+    content:
+      'Turn on the toggle below and select "While using the app" or "Allow" on the system prompt.',
+    toggleLabel: 'Allow Camera Access',
+  },
+  {
+    id: 'location',
+    permKey: 'location',
+    nativeType: 'LOCATION',
+    isOptional: true,
+    badge: 'Geofencing • Optional',
+    title: 'Location Permission',
+    subtitle:
+      'Shares live device location and geofence safety alerts with Parent.',
+    content:
+      'Turn on the toggle below and allow location access on the system prompt.',
+    toggleLabel: 'Allow Location Access',
+  },
+  {
     id: 'admin',
     permKey: 'deviceAdmin',
     nativeType: 'DEVICE_ADMIN',
@@ -235,6 +265,8 @@ export default function PermissionScreen({
     accessibility: false,
     batteryOptimization: false,
     notifications: false,
+    camera: false,
+    location: false,
     deviceAdmin: false,
   });
 
@@ -342,6 +374,8 @@ export default function PermissionScreen({
         accessibility: Boolean(instPerms?.canAccessibility),
         batteryOptimization: Boolean(instPerms?.isBatteryOptimizationIgnored),
         notifications: Boolean(instPerms?.canPostNotifications),
+        camera: Boolean(instPerms?.canCamera),
+        location: Boolean(instPerms?.canLocation),
         deviceAdmin: Boolean(instPerms?.isDeviceAdmin),
       };
 
@@ -442,6 +476,32 @@ export default function PermissionScreen({
         } catch {}
       }
       InstalledAppsModule?.openNotificationSettings?.();
+      return;
+    }
+
+    if (step.nativeType === 'CAMERA') {
+      if (Platform.OS === 'android') {
+        try {
+          await PermissionsAndroid.request(
+            PermissionsAndroid.PERMISSIONS.CAMERA,
+          );
+          await checkAllPermissions();
+          return;
+        } catch {}
+      }
+      return;
+    }
+
+    if (step.nativeType === 'LOCATION') {
+      if (Platform.OS === 'android') {
+        try {
+          await PermissionsAndroid.request(
+            PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+          );
+          await checkAllPermissions();
+          return;
+        } catch {}
+      }
       return;
     }
 

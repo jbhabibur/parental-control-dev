@@ -131,6 +131,11 @@ export interface ChildDevice {
   installMode?: AppManagementMode;
   uninstallMode?: AppManagementMode;
   isDeviceOwner?: boolean;
+  batteryLevel?: number | null;
+  isCharging?: boolean;
+  networkType?: string | null;
+  osVersion?: string | null;
+  lastSyncedAt?: string | null;
   createdAt?: string;
   appSummary?: {
     total: number;
@@ -325,6 +330,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const [selectedChildId, setSelectedChildId] = useState<string | null>(
     parent?.devices?.[0]?.id ?? null,
   );
+  const [deviceMetaModalVisible, setDeviceMetaModalVisible] = useState(false);
+  const [togglingInstantBlock, setTogglingInstantBlock] = useState(false);
   const [liveScreenBanner, setLiveScreenBanner] = useState<{
     deviceName: string;
     state: 'ON' | 'OFF';
@@ -828,6 +835,39 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       setDevices(prev => prev.filter(d => d.id !== payload.deviceId));
     };
 
+    const handleTelemetryUpdated = (payload: {
+      deviceId?: string;
+      batteryLevel?: number | null;
+      isCharging?: boolean;
+      networkType?: string | null;
+      lastSyncedAt?: string;
+    }) => {
+      if (!payload?.deviceId) return;
+      setDevices(prev =>
+        prev.map(device =>
+          device.id === payload.deviceId
+            ? {
+                ...device,
+                batteryLevel:
+                  payload.batteryLevel !== undefined
+                    ? payload.batteryLevel
+                    : device.batteryLevel,
+                isCharging:
+                  payload.isCharging !== undefined
+                    ? payload.isCharging
+                    : device.isCharging,
+                networkType:
+                  payload.networkType !== undefined
+                    ? payload.networkType
+                    : device.networkType,
+                lastSyncedAt: payload.lastSyncedAt ?? device.lastSyncedAt,
+                isActive: true,
+              }
+            : device,
+        ),
+      );
+    };
+
     socket.on('family:sync', handleFamilySync);
     socket.on('parent:apps_updated', handleAppsUpdated);
     socket.on('parent:usage_synced', handleUsageSynced);
@@ -842,6 +882,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     socket.on('device:alert', handleDeviceAlert);
     socket.on('parent:device_alert', handleDeviceAlert);
     socket.on('parent:device_unbound', handleDeviceUnbound);
+    socket.on('parent:telemetry_updated', handleTelemetryUpdated);
 
     const handleScreenEvent = (payload: {
       deviceId?: string;
@@ -1078,6 +1119,69 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       (selectedChild.alertSummary?.pendingRequestsCount ?? 0)
     : 0;
 
+  const orderedDevices = useMemo(() => {
+    if (!selectedChildId) return devices;
+    const idx = devices.findIndex(d => d.id === selectedChildId);
+    if (idx <= 0) return devices;
+    const copy = [...devices];
+    const [picked] = copy.splice(idx, 1);
+    return [picked, ...copy];
+  }, [devices, selectedChildId]);
+
+  const todayScreenTimeSummary = useMemo(() => {
+    const usageMap = selectedChild?.todayUsageByPackage || {};
+    const entries = Object.entries(usageMap)
+      .map(([pkg, mins]) => ({ pkg, mins: Number(mins) || 0 }))
+      .filter(e => e.mins > 0)
+      .sort((a, b) => b.mins - a.mins);
+
+    const totalMinutes = entries.reduce((sum, e) => sum + e.mins, 0);
+    const h = Math.floor(totalMinutes / 60);
+    const m = totalMinutes % 60;
+    const formattedTotal = h > 0 ? `${h}h ${m}m` : `${m}m`;
+
+    const topEntry = entries[0];
+    const topAppObj = topEntry
+      ? (selectedChild?.installedApps || []).find(
+          a => a.packageName === topEntry.pkg,
+        )
+      : null;
+
+    return {
+      totalMinutes,
+      formattedTotal,
+      activeAppsCount: entries.length,
+      topAppName: topAppObj?.appName || topEntry?.pkg || null,
+      topAppMinutes: topEntry?.mins || 0,
+      topAppObj,
+    };
+  }, [selectedChild]);
+
+  const handleToggleInstantBlock = async () => {
+    if (!selectedChild || togglingInstantBlock) return;
+    const nextLocked = !Boolean(selectedChild.isLocked);
+    setTogglingInstantBlock(true);
+    setDevices(prev =>
+      prev.map(d =>
+        d.id === selectedChild.id ? { ...d, isLocked: nextLocked } : d,
+      ),
+    );
+    try {
+      await apiClient.post(`/device/${selectedChild.id}/remote-control`, {
+        isLocked: nextLocked,
+      });
+    } catch {
+      setDevices(prev =>
+        prev.map(d =>
+          d.id === selectedChild.id ? { ...d, isLocked: !nextLocked } : d,
+        ),
+      );
+      Alert.alert('Failed', 'Could not toggle Instant Block.');
+    } finally {
+      setTogglingInstantBlock(false);
+    }
+  };
+
   const latestAccessRequest = useMemo<PermissionRequestItem | null>(() => {
     if (pendingRequestsList.length > 0) {
       return pendingRequestsList[0];
@@ -1251,22 +1355,39 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     ]}
                   >
                     {selectedChild
-                      ? selectedChild.isActive
-                        ? 'Online'
-                        : 'Offline'
+                      ? `🔋 ${
+                          selectedChild.batteryLevel !== null &&
+                          selectedChild.batteryLevel !== undefined
+                            ? `${selectedChild.batteryLevel}%`
+                            : '--%'
+                        }${selectedChild.isCharging ? ' ⚡' : ''}`
                       : 'No Device'}
                   </Text>
                 </View>
 
-                <Text
+                <View
                   style={[
-                    styles.modelSubtitle,
-                    { fontSize: rFont(11.5, screenWidth) },
+                    styles.statusChip,
+                    selectedChild?.isActive
+                      ? styles.statusChipOnline
+                      : styles.statusChipOffline,
                   ]}
-                  numberOfLines={1}
                 >
-                  {selectedChild?.deviceModel || parent?.email || ''}
-                </Text>
+                  <Text
+                    style={[
+                      styles.statusChipText,
+                      { fontSize: rFont(10.5, screenWidth) },
+                    ]}
+                  >
+                    {selectedChild?.networkType === 'WIFI'
+                      ? '📶 Wi-Fi'
+                      : selectedChild?.networkType === 'MOBILE_DATA'
+                      ? '📶 Mobile Data'
+                      : selectedChild?.isActive
+                      ? '📶 Online'
+                      : 'Offline'}
+                  </Text>
+                </View>
               </View>
             </View>
           </TouchableOpacity>
@@ -1794,7 +1915,244 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               </View>
             ) : (
               <>
-                {/* Selected Child Info & Details Trigger */}
+                {/* 1. Today's Event Card (Total Apps Screen Time Today) */}
+                <TouchableOpacity
+                  style={[
+                    styles.childSummaryCard,
+                    {
+                      padding: rScale(15, screenWidth),
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                  activeOpacity={0.85}
+                  onPress={() => {
+                    if (todayScreenTimeSummary.topAppObj) {
+                      navigation.navigate('AppDetailUsage', {
+                        device: selectedChild as any,
+                        app: todayScreenTimeSummary.topAppObj as any,
+                      });
+                    } else {
+                      handleOpenAppManagement();
+                    }
+                  }}
+                >
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 8,
+                    }}
+                  >
+                    <View>
+                      <Text
+                        style={{
+                          color: theme.textPrimary,
+                          fontSize: rFont(15.5, screenWidth),
+                          fontWeight: '800',
+                        }}
+                      >
+                        Today&apos;s Event
+                      </Text>
+                      <Text
+                        style={{
+                          color: theme.textSecondary,
+                          fontSize: rFont(11.5, screenWidth),
+                          marginTop: 1,
+                        }}
+                      >
+                        Detailed event report
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.rightChevron,
+                        { fontSize: rFont(21, screenWidth) },
+                      ]}
+                    >
+                      ›
+                    </Text>
+                  </View>
+
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      backgroundColor: theme.screenBg,
+                      borderRadius: 12,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                    }}
+                  >
+                    <View>
+                      <Text
+                        style={{
+                          color: theme.textSecondary,
+                          fontSize: rFont(11, screenWidth),
+                          fontWeight: '600',
+                        }}
+                      >
+                        Total Apps Screen Time Today
+                      </Text>
+                      <Text
+                        style={{
+                          color: theme.primary,
+                          fontSize: rFont(22, screenWidth),
+                          fontWeight: '800',
+                          marginTop: 2,
+                        }}
+                      >
+                        {todayScreenTimeSummary.formattedTotal}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end', maxWidth: '52%' }}>
+                      <Text
+                        style={{
+                          color: theme.textPrimary,
+                          fontSize: rFont(12, screenWidth),
+                          fontWeight: '700',
+                        }}
+                        numberOfLines={1}
+                      >
+                        {todayScreenTimeSummary.activeAppsCount} apps used
+                      </Text>
+                      <Text
+                        style={{
+                          color: theme.textSecondary,
+                          fontSize: rFont(11, screenWidth),
+                          marginTop: 2,
+                        }}
+                        numberOfLines={1}
+                      >
+                        {todayScreenTimeSummary.topAppName
+                          ? `Top: ${todayScreenTimeSummary.topAppName} (${todayScreenTimeSummary.topAppMinutes}m)`
+                          : 'No app usage recorded yet'}
+                      </Text>
+                    </View>
+                  </View>
+                </TouchableOpacity>
+
+                {/* 2. Quick Actions Card (Remote Camera, Screen Mirroring, One-Way Audio) */}
+                <View
+                  style={[
+                    styles.childSummaryCard,
+                    {
+                      paddingVertical: rScale(14, screenWidth),
+                      paddingHorizontal: rScale(10, screenWidth),
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      flexDirection: 'row',
+                      justifyContent: 'space-around',
+                      alignItems: 'center',
+                    },
+                  ]}
+                >
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      navigation.navigate('RemoteCamera', {
+                        device: selectedChild,
+                      })
+                    }
+                    style={{ alignItems: 'center', flex: 1 }}
+                  >
+                    <View
+                      style={{
+                        width: 46,
+                        height: 46,
+                        borderRadius: 14,
+                        backgroundColor: '#EFF6FF',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        marginBottom: 6,
+                      }}
+                    >
+                      <Text style={{ fontSize: 22 }}>📷</Text>
+                    </View>
+                    <Text
+                      style={{
+                        color: theme.textPrimary,
+                        fontSize: rFont(12, screenWidth),
+                        fontWeight: '600',
+                        textAlign: 'center',
+                      }}
+                    >
+                      Remote{'\n'}Camera
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      navigation.navigate('ScreenMirroring', {
+                        device: selectedChild,
+                      })
+                    }
+                    style={{ alignItems: 'center', flex: 1 }}
+                  >
+                    <View
+                      style={{
+                        width: 46,
+                        height: 46,
+                        borderRadius: 14,
+                        backgroundColor: '#FEF3C7',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        marginBottom: 6,
+                      }}
+                    >
+                      <Text style={{ fontSize: 22 }}>📱</Text>
+                    </View>
+                    <Text
+                      style={{
+                        color: theme.textPrimary,
+                        fontSize: rFont(12, screenWidth),
+                        fontWeight: '600',
+                        textAlign: 'center',
+                      }}
+                    >
+                      Screen{'\n'}Mirroring
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      navigation.navigate('RemoteCamera', {
+                        device: selectedChild,
+                      })
+                    }
+                    style={{ alignItems: 'center', flex: 1 }}
+                  >
+                    <View
+                      style={{
+                        width: 46,
+                        height: 46,
+                        borderRadius: 14,
+                        backgroundColor: '#ECFDF5',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        marginBottom: 6,
+                      }}
+                    >
+                      <Text style={{ fontSize: 22 }}>🎧</Text>
+                    </View>
+                    <Text
+                      style={{
+                        color: theme.textPrimary,
+                        fontSize: rFont(12, screenWidth),
+                        fontWeight: '600',
+                        textAlign: 'center',
+                      }}
+                    >
+                      One-Way{'\n'}Audio
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {/* 3. Selected Child Info & Full Device Meta Trigger */}
                 <TouchableOpacity
                   style={[
                     styles.childSummaryCard,
@@ -1805,7 +2163,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     },
                   ]}
                   activeOpacity={0.9}
-                  onPress={handleOpenChildDeviceDetails}
+                  onPress={() => setDeviceMetaModalVisible(true)}
                 >
                   <View style={styles.childSummaryTop}>
                     <View style={styles.flexShrinkWrap}>
@@ -2316,25 +2674,49 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   </TouchableOpacity>
                 </View>
 
-                {/* Screen Time & Apps (Only App Management) */}
-                <View style={styles.sectionHeader}>
-                  <View
-                    style={[
-                      styles.themeBar,
-                      { backgroundColor: theme.primary },
-                    ]}
-                  />
-                  <Text
-                    style={[
-                      styles.sectionHeading,
-                      {
-                        color: theme.textPrimary,
-                        fontSize: rFont(15.5, screenWidth),
-                      },
-                    ]}
+                {/* Screen Time & Apps (Instant Block, Downtime, App Management) */}
+                <View
+                  style={[
+                    styles.sectionHeader,
+                    { justifyContent: 'space-between' },
+                  ]}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                    <View
+                      style={[
+                        styles.themeBar,
+                        { backgroundColor: theme.primary },
+                      ]}
+                    />
+                    <Text
+                      style={[
+                        styles.sectionHeading,
+                        {
+                          color: theme.textPrimary,
+                          fontSize: rFont(15.5, screenWidth),
+                        },
+                      ]}
+                    >
+                      Screen Time &amp; Apps
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() =>
+                      navigation.navigate('AppLimits', {
+                        device: selectedChild,
+                      })
+                    }
                   >
-                    Screen Time & Apps
-                  </Text>
+                    <Text
+                      style={{
+                        color: theme.textSecondary,
+                        fontSize: rFont(13, screenWidth),
+                        fontWeight: '600',
+                      }}
+                    >
+                      Plan ›
+                    </Text>
+                  </TouchableOpacity>
                 </View>
 
                 <View
@@ -2347,6 +2729,105 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     },
                   ]}
                 >
+                  <TouchableOpacity
+                    style={[
+                      styles.menuRow,
+                      {
+                        paddingVertical: rScale(13, screenWidth),
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.border,
+                      },
+                    ]}
+                    activeOpacity={0.75}
+                    onPress={handleToggleInstantBlock}
+                  >
+                    <View style={styles.menuLeft}>
+                      <View style={styles.menuIconBox}>
+                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
+                          {selectedChild.isLocked ? '🔒' : '🔓'}
+                        </Text>
+                      </View>
+                      <View>
+                        <Text
+                          style={[
+                            styles.menuTitle,
+                            {
+                              color: theme.textPrimary,
+                              fontSize: rFont(14.5, screenWidth),
+                            },
+                          ]}
+                        >
+                          Instant Block
+                        </Text>
+                        <Text
+                          style={{
+                            color: selectedChild.isLocked
+                              ? '#DC2626'
+                              : theme.textSecondary,
+                            fontSize: rFont(11.5, screenWidth),
+                            marginTop: 1,
+                          }}
+                        >
+                          {selectedChild.isLocked
+                            ? 'Device is currently locked'
+                            : 'Tap to lock child device immediately'}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text
+                      style={[
+                        styles.rightChevron,
+                        { fontSize: rFont(21, screenWidth) },
+                      ]}
+                    >
+                      ›
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.menuRow,
+                      {
+                        paddingVertical: rScale(13, screenWidth),
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.border,
+                      },
+                    ]}
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      navigation.navigate('AppLimits', {
+                        device: selectedChild,
+                      })
+                    }
+                  >
+                    <View style={styles.menuLeft}>
+                      <View style={styles.menuIconBox}>
+                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
+                          ⏳
+                        </Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.menuTitle,
+                          {
+                            color: theme.textPrimary,
+                            fontSize: rFont(14.5, screenWidth),
+                          },
+                        ]}
+                      >
+                        Downtime &amp; App Limits
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.rightChevron,
+                        { fontSize: rFont(21, screenWidth) },
+                      ]}
+                    >
+                      ›
+                    </Text>
+                  </TouchableOpacity>
+
                   <TouchableOpacity
                     style={[
                       styles.menuRow,
@@ -2448,6 +2929,113 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       ›
                     </Text>
                   </TouchableOpacity>
+                </View>
+
+                {/* Content Safety Section (Matches Reference Layout) */}
+                <View style={styles.sectionHeader}>
+                  <View
+                    style={[
+                      styles.themeBar,
+                      { backgroundColor: theme.primary },
+                    ]}
+                  />
+                  <Text
+                    style={[
+                      styles.sectionHeading,
+                      {
+                        color: theme.textPrimary,
+                        fontSize: rFont(15.5, screenWidth),
+                      },
+                    ]}
+                  >
+                    Content Safety
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.menuCard,
+                    {
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      paddingHorizontal: rScale(14, screenWidth),
+                    },
+                  ]}
+                >
+                  {[
+                    {
+                      icon: '💬',
+                      title: 'Notification Monitoring',
+                      onPress: () => handleOpenDeviceAlerts('all'),
+                    },
+                    {
+                      icon: '👁️',
+                      title: 'Social Content Detection',
+                      onPress: () =>
+                        navigation.navigate('WebsiteRestrictions', {
+                          device: selectedChild,
+                        }),
+                    },
+                    {
+                      icon: '🖼️',
+                      title: 'Inappropriate Image Detection',
+                      onPress: handleOpenChildDeviceDetails,
+                    },
+                    {
+                      icon: '📸',
+                      title: 'Screen & Camera Snapshots',
+                      onPress: () =>
+                        navigation.navigate('RemoteCamera', {
+                          device: selectedChild,
+                        }),
+                    },
+                    {
+                      icon: '📞',
+                      title: 'Calls & SMS Monitoring',
+                      onPress: handleOpenChildDeviceDetails,
+                    },
+                  ].map((item, idx, arr) => (
+                    <TouchableOpacity
+                      key={item.title}
+                      style={[
+                        styles.menuRow,
+                        {
+                          paddingVertical: rScale(13, screenWidth),
+                          borderBottomWidth: idx < arr.length - 1 ? 1 : 0,
+                          borderBottomColor: theme.border,
+                        },
+                      ]}
+                      activeOpacity={0.75}
+                      onPress={item.onPress}
+                    >
+                      <View style={styles.menuLeft}>
+                        <View style={styles.menuIconBox}>
+                          <Text style={{ fontSize: rFont(20, screenWidth) }}>
+                            {item.icon}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[
+                            styles.menuTitle,
+                            {
+                              color: theme.textPrimary,
+                              fontSize: rFont(14.5, screenWidth),
+                            },
+                          ]}
+                        >
+                          {item.title}
+                        </Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.rightChevron,
+                          { fontSize: rFont(21, screenWidth) },
+                        ]}
+                      >
+                        ›
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
                 </View>
 
                 {/* Safe Browsing Section (Matches AirDroid Kids Layout) */}
@@ -3252,7 +3840,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               Switch Child Device
             </Text>
 
-            {devices.map(child => {
+            {orderedDevices.map(child => {
               const isSelected = selectedChild?.id === child.id;
               return (
                 <TouchableOpacity
@@ -3346,6 +3934,182 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
+      </Modal>
+
+      {/* Device Meta All Info Modal */}
+      <Modal
+        visible={deviceMetaModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setDeviceMetaModalVisible(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15,23,42,0.55)',
+            justifyContent: 'flex-end',
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: theme.cardBg,
+              borderTopLeftRadius: 24,
+              borderTopRightRadius: 24,
+              padding: 18,
+              maxHeight: '82%',
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 14,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: rFont(17, screenWidth),
+                  fontWeight: '800',
+                  color: theme.textPrimary,
+                }}
+              >
+                Device Meta &amp; System Info
+              </Text>
+              <TouchableOpacity
+                onPress={() => setDeviceMetaModalVisible(false)}
+                style={{ paddingHorizontal: 10, paddingVertical: 4 }}
+              >
+                <Text
+                  style={{
+                    color: theme.primary,
+                    fontWeight: '700',
+                    fontSize: rFont(14, screenWidth),
+                  }}
+                >
+                  Close
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {selectedChild && (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                {[
+                  ['Device Name', selectedChild.deviceName],
+                  ['Model', selectedChild.deviceModel || 'Android Device'],
+                  ['OS Version', selectedChild.osVersion || 'Android'],
+                  ['Hardware ID', selectedChild.hardwareId || 'N/A'],
+                  [
+                    'Status',
+                    selectedChild.isActive ? '🟢 Online' : '⚫ Offline',
+                  ],
+                  [
+                    'Battery',
+                    `${selectedChild.batteryLevel ?? '--'}%${
+                      selectedChild.isCharging ? ' (Charging)' : ''
+                    }`,
+                  ],
+                  [
+                    'Network',
+                    selectedChild.networkType === 'WIFI'
+                      ? 'Wi-Fi'
+                      : selectedChild.networkType === 'MOBILE_DATA'
+                      ? 'Mobile Data'
+                      : selectedChild.networkType || 'Unknown',
+                  ],
+                  [
+                    'Device Owner',
+                    selectedChild.isDeviceOwner ? 'Active (Protected)' : 'No',
+                  ],
+                  [
+                    'Instant Block',
+                    selectedChild.isLocked ? 'Locked' : 'Unlocked',
+                  ],
+                  [
+                    'Install Mode',
+                    selectedChild.installMode === 'ALLOW_ALL'
+                      ? 'Allow All'
+                      : 'Block All',
+                  ],
+                  [
+                    'Uninstall Mode',
+                    selectedChild.uninstallMode === 'ALLOW_ALL'
+                      ? 'Allow All'
+                      : 'Block All',
+                  ],
+                  [
+                    'Installed Apps',
+                    String(selectedChild.appSummary?.installed ?? 0),
+                  ],
+                  [
+                    'Last Synced',
+                    selectedChild.lastSyncedAt
+                      ? new Date(selectedChild.lastSyncedAt).toLocaleString()
+                      : 'N/A',
+                  ],
+                ].map(([label, value], idx) => (
+                  <View
+                    key={label}
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      paddingVertical: 10,
+                      borderTopWidth: idx > 0 ? 1 : 0,
+                      borderTopColor: theme.border,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: theme.textSecondary,
+                        fontSize: rFont(13, screenWidth),
+                        fontWeight: '600',
+                      }}
+                    >
+                      {label}
+                    </Text>
+                    <Text
+                      style={{
+                        color: theme.textPrimary,
+                        fontSize: rFont(13, screenWidth),
+                        fontWeight: '700',
+                        maxWidth: '60%',
+                        textAlign: 'right',
+                      }}
+                      numberOfLines={1}
+                    >
+                      {value}
+                    </Text>
+                  </View>
+                ))}
+
+                <TouchableOpacity
+                  onPress={() => {
+                    setDeviceMetaModalVisible(false);
+                    handleOpenChildDeviceDetails();
+                  }}
+                  style={{
+                    marginTop: 14,
+                    marginBottom: 8,
+                    backgroundColor: theme.primary,
+                    borderRadius: 14,
+                    paddingVertical: 13,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: '#FFFFFF',
+                      fontWeight: '800',
+                      fontSize: rFont(14, screenWidth),
+                    }}
+                  >
+                    Open Full App Inventory &amp; Details ›
+                  </Text>
+                </TouchableOpacity>
+              </ScrollView>
+            )}
+          </View>
+        </View>
       </Modal>
 
       {/* Live Screen ON/OFF Notification Banner */}

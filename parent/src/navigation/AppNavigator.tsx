@@ -42,6 +42,8 @@ import AppDetailUsageScreen from '../screens/AppDetailUsageScreen';
 import WebsiteRestrictionsScreen from '../screens/WebsiteRestrictionsScreen';
 import BrowsingHistoryScreen from '../screens/BrowsingHistoryScreen';
 import AppInstallProtectionScreen from '../screens/AppInstallProtectionScreen';
+import RemoteCameraScreen from '../screens/RemoteCameraScreen';
+import ScreenMirroringScreen from '../screens/ScreenMirroringScreen';
 
 // ==========================================
 // 1. NAVIGATION TYPES
@@ -89,6 +91,8 @@ export type RootStackParamList = {
   WebsiteRestrictions: { device: ChildDevice | ChildDeviceItem };
   BrowsingHistory: { device: ChildDevice | ChildDeviceItem };
   AppInstallProtection: { device: ChildDevice | ChildDeviceItem };
+  RemoteCamera: { device: ChildDevice | ChildDeviceItem };
+  ScreenMirroring: { device: ChildDevice | ChildDeviceItem };
 };
 
 interface DeviceRoleResponse {
@@ -330,6 +334,14 @@ const AppNavigator: React.FC = () => {
           <Stack.Screen
             name="AppInstallProtection"
             component={AppInstallProtectionScreen}
+          />
+          <Stack.Screen
+            name="RemoteCamera"
+            component={RemoteCameraScreen}
+          />
+          <Stack.Screen
+            name="ScreenMirroring"
+            component={ScreenMirroringScreen}
           />
         </Stack.Navigator>
       </NavigationContainer>

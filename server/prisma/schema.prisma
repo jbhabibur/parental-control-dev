@@ -116,6 +116,8 @@ model ChildDevice {
   isDeviceOwner      Boolean             @default(false) // True when provisioned via DevicePolicyManager
   installUnlockUntil DateTime?           // Temporary window until app installation is allowed
   batteryLevel       Int?                // Track child's battery percentage
+  isCharging         Boolean             @default(false)
+  networkType        String?             // "WIFI" | "MOBILE_DATA" | "OFFLINE"
   lastLatitude       Float?              // Last known GPS latitude
   lastLongitude      Float?              // Last known GPS longitude
   lastSyncedAt       DateTime?           // Check if child device is online or offline
@@ -131,6 +133,7 @@ model ChildDevice {
   browsingHistory    BrowsingHistory[]
   galleryPhotos      ChildGalleryPhoto[]
   geofencePlaces     GeofencePlace[]
+  remoteMediaSessions RemoteMediaSession[]
 
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
@@ -317,4 +320,37 @@ model GeofencePlace {
   updatedAt     DateTime    @updatedAt
 
   @@index([childDeviceId, createdAt])
+}
+
+enum RemoteMediaType {
+  REMOTE_CAMERA
+  SCREEN_MIRRORING
+  ONE_WAY_AUDIO
+}
+
+enum RemoteMediaStatus {
+  REQUESTED
+  ACTIVE
+  ENDED
+  FAILED
+}
+
+model RemoteMediaSession {
+  id                String            @id @default(uuid())
+  childDeviceId     String
+  childDevice       ChildDevice       @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  parentId          String
+  type              RemoteMediaType
+  cameraFacing      String            @default("BACK") // "BACK" | "FRONT"
+  status            RemoteMediaStatus @default(REQUESTED)
+  framesCount       Int               @default(0)
+  lastSnapshotBase64 String?
+  errorMessage      String?
+  startedAt         DateTime          @default(now())
+  endedAt           DateTime?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  @@index([childDeviceId, type, createdAt])
+  @@index([parentId, createdAt])
 }

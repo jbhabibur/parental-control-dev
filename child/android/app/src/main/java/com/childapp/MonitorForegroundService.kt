@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.provider.Settings
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -247,6 +248,12 @@ class MonitorForegroundService : Service() {
         // 2b. Sync Child's latest GPS coordinates for Geofencing
         syncChildGpsLocationToBackend(baseUrl, hwId, deviceId)
 
+        // 2c. Sync Child's Battery, Charging & Network Type (WIFI / MOBILE_DATA)
+        syncChildTelemetryToBackend(baseUrl, hwId)
+
+        // 2d. Poll pending Remote Camera / Screen Mirroring command
+        pollRemoteMediaCommand(baseUrl, hwId, deviceId)
+
         // 3. Periodically sync installed apps (every 3rd cycle ~2.25 mins, and on first cycle)
         if (syncTickCount % 3 == 0) {
             try {
@@ -310,6 +317,73 @@ class MonitorForegroundService : Service() {
                 postJson("$baseUrl/app-management/child-location", payload)
             }
         } catch (_: Exception) {
+        }
+    }
+
+    private fun syncChildTelemetryToBackend(baseUrl: String, hwId: String) {
+        try {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+            val batteryLevel = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                ?.takeIf { it in 0..100 }
+            val isCharging = bm?.isCharging ?: false
+
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            var networkType = "OFFLINE"
+            if (cm != null) {
+                val activeNet = cm.activeNetwork
+                val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
+                networkType = when {
+                    caps == null -> "OFFLINE"
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "MOBILE_DATA"
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "WIFI"
+                    else -> "ONLINE"
+                }
+            }
+
+            val payload = JSONObject().apply {
+                put("hardwareId", hwId)
+                if (batteryLevel != null) put("batteryLevel", batteryLevel)
+                put("isCharging", isCharging)
+                put("networkType", networkType)
+            }
+            postJson("$baseUrl/remote-media/telemetry", payload)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun pollRemoteMediaCommand(baseUrl: String, hwId: String, deviceId: String) {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL("$baseUrl/remote-media/child-command/$hwId").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4000
+                readTimeout = 4000
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode in 200..299) {
+                val resp = conn.inputStream.bufferedReader().use { it.readText() }
+                val root = JSONObject(resp)
+                val data = root.optJSONObject("data")
+                if (data == null) {
+                    if (RemoteMediaService.activeSessionId.isNotBlank()) {
+                        RemoteMediaService.stop(this)
+                    }
+                    return
+                }
+                val sessionId = data.optString("id", "")
+                val type = data.optString("type", "")
+                val facing = data.optString("cameraFacing", "BACK")
+                if (sessionId.isNotBlank() && sessionId != RemoteMediaService.activeSessionId) {
+                    when (type) {
+                        "REMOTE_CAMERA" -> RemoteMediaService.startCamera(this, sessionId, deviceId, facing)
+                        "SCREEN_MIRRORING" -> RemoteMediaService.requestScreenMirroring(this, sessionId, deviceId)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            conn?.disconnect()
         }
     }
 

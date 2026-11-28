@@ -24,6 +24,7 @@ import {
   PermissionsAndroid,
   Platform,
   DeviceEventEmitter,
+  Animated,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -134,6 +135,18 @@ interface InstalledAppsNativeModule {
   getCachedPolicy(): Promise<CachedPolicyData | null>;
   getTodayUsageSessions(): Promise<any[]>;
   getHistoricalUsageSessions?(days: number): Promise<any[]>;
+  startRemoteMedia?(
+    sessionId: string,
+    deviceId: string,
+    type: string,
+    cameraFacing: string,
+  ): Promise<boolean>;
+  switchRemoteCamera?(
+    sessionId: string,
+    deviceId: string,
+    cameraFacing: string,
+  ): Promise<boolean>;
+  stopRemoteMedia?(): Promise<boolean>;
 }
 
 type FilterTab = 'ALL' | 'BLOCKED' | 'ALWAYS_ALLOWED' | 'LIMITED' | 'SAFE_CORE';
@@ -226,6 +239,38 @@ export default function ChildHomeScreen({
   boundChildRef.current = boundChild;
 
   const hasSyncedMonthlyHistoryRef = useRef<boolean>(false);
+
+  const [parentToast, setParentToast] = useState<{
+    message: string;
+    icon: string;
+  } | null>(null);
+  const toastAnim = useRef(new Animated.Value(0)).current;
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showParentStateToast = useCallback(
+    (message: string, icon = '🔔') => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      setParentToast({ message, icon });
+      toastAnim.setValue(0);
+      Animated.spring(toastAnim, {
+        toValue: 1,
+        useNativeDriver: true,
+        tension: 90,
+        friction: 10,
+      }).start();
+
+      toastTimerRef.current = setTimeout(() => {
+        Animated.timing(toastAnim, {
+          toValue: 0,
+          duration: 220,
+          useNativeDriver: true,
+        }).start(() => setParentToast(null));
+      }, 3200);
+    },
+    [toastAnim],
+  );
 
   const refreshPermissions = useCallback(async () => {
     if (!InstalledAppsModule) return;
@@ -776,6 +821,20 @@ export default function ChildHomeScreen({
         }));
       }
       await applyAndCacheServerPolicy(payload);
+
+      if (payload?.status === 'APPROVED') {
+        showParentStateToast(
+          `Parent approved ${payload.appName || payload.packageName || 'your request'}`,
+          '✅',
+        );
+      } else if (payload?.status === 'REJECTED') {
+        showParentStateToast(
+          `Parent declined ${payload.appName || payload.packageName || 'your request'}`,
+          '🚫',
+        );
+      } else {
+        showParentStateToast('Parent updated app rules & limits', '🛡️');
+      }
     };
 
     const handleUninstallExpired = (payload: {
@@ -793,6 +852,7 @@ export default function ChildHomeScreen({
           return next;
         });
       }
+      showParentStateToast('Temporary uninstall access expired', '⏱️');
     };
 
     const handleUninstallCompleted = async (payload: {
@@ -839,6 +899,13 @@ export default function ChildHomeScreen({
           Boolean(payload?.isInternetBlocked),
           payload?.screenAction || null,
         );
+        if (payload?.isLocked) {
+          showParentStateToast('Parent locked this device', '🔒');
+        } else if (payload?.isInternetBlocked) {
+          showParentStateToast('Parent paused internet access', '🌐');
+        } else {
+          showParentStateToast('Parent updated device controls', '🔓');
+        }
       } catch {}
     };
 
@@ -892,10 +959,62 @@ export default function ChildHomeScreen({
       } catch {}
     };
 
+    const handleRemoteMediaStart = (payload: {
+      sessionId?: string;
+      deviceId?: string;
+      type?: string;
+      cameraFacing?: string;
+    }) => {
+      if (!payload?.sessionId || !payload?.type) return;
+      InstalledAppsModule?.startRemoteMedia?.(
+        String(payload.sessionId),
+        String(payload.deviceId || boundChild?.id || ''),
+        String(payload.type),
+        String(payload.cameraFacing || 'BACK'),
+      ).catch(() => null);
+      showParentStateToast(
+        payload.type === 'SCREEN_MIRRORING'
+          ? 'Parent started Screen Mirroring'
+          : 'Parent started Remote Camera',
+        payload.type === 'SCREEN_MIRRORING' ? '📱' : '📷',
+      );
+    };
+
+    const handleRemoteMediaStop = () => {
+      InstalledAppsModule?.stopRemoteMedia?.().catch(() => null);
+      showParentStateToast('Parent stopped live supervision', '⏹️');
+    };
+
+    const handleRemoteCameraSwitch = (payload: {
+      sessionId?: string;
+      deviceId?: string;
+      cameraFacing?: string;
+    }) => {
+      InstalledAppsModule?.switchRemoteCamera?.(
+        String(payload?.sessionId || ''),
+        String(payload?.deviceId || boundChild?.id || ''),
+        String(payload?.cameraFacing || 'BACK'),
+      ).catch(() => null);
+      showParentStateToast(
+        `Parent switched to ${
+          payload?.cameraFacing === 'FRONT' ? 'Front' : 'Rear'
+        } camera`,
+        '🔄',
+      );
+    };
+
+    const handleSafeBrowsingUpdated = () => {
+      showParentStateToast('Parent updated Safe Browsing rules', '🌐');
+    };
+
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
     socket.on('child:unbound', handleDeviceUnbound);
     socket.on('child:remote_control', handleRemoteControl);
+    socket.on('child:remote_media_start', handleRemoteMediaStart);
+    socket.on('child:remote_media_stop', handleRemoteMediaStop);
+    socket.on('child:remote_camera_switch', handleRemoteCameraSwitch);
+    socket.on('safe_browsing:policy_updated', handleSafeBrowsingUpdated);
     socket.on('child:request_gallery_highres', handleGalleryHighResRequest);
     socket.on('child:delete_gallery_photos', handleDeleteGalleryPhotos);
     socket.on('child:rules_updated', handleRulesUpdated);
@@ -912,6 +1031,10 @@ export default function ChildHomeScreen({
       socket.off('disconnect', handleDisconnect);
       socket.off('child:unbound', handleDeviceUnbound);
       socket.off('child:remote_control', handleRemoteControl);
+      socket.off('child:remote_media_start', handleRemoteMediaStart);
+      socket.off('child:remote_media_stop', handleRemoteMediaStop);
+      socket.off('child:remote_camera_switch', handleRemoteCameraSwitch);
+      socket.off('safe_browsing:policy_updated', handleSafeBrowsingUpdated);
       socket.off('child:request_gallery_highres', handleGalleryHighResRequest);
       socket.off('child:delete_gallery_photos', handleDeleteGalleryPhotos);
       socket.off('child:rules_updated', handleRulesUpdated);
@@ -922,7 +1045,7 @@ export default function ChildHomeScreen({
       socket.off('APP_UNINSTALL_APPROVAL_EXPIRED', handleUninstallExpired);
       socket.off('APP_UNINSTALL_COMPLETED', handleUninstallCompleted);
     };
-  }, [boundChild, applyAndCacheServerPolicy, syncAppsToBackend, fetchApps, navigation]);
+  }, [boundChild, applyAndCacheServerPolicy, syncAppsToBackend, fetchApps, navigation, showParentStateToast]);
 
   // Report native Device Owner status to backend whenever permissions or boundChild updates
   useEffect(() => {
@@ -1731,6 +1854,54 @@ export default function ChildHomeScreen({
           </View>
         </View>
       </Modal>
+
+      {/* Single Bottom Toast for Parent State Changes */}
+      {parentToast && (
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            left: 16,
+            right: 16,
+            bottom: 22,
+            backgroundColor: '#0F172A',
+            borderRadius: 14,
+            paddingHorizontal: 14,
+            paddingVertical: 12,
+            flexDirection: 'row',
+            alignItems: 'center',
+            shadowColor: '#000',
+            shadowOffset: { width: 0, height: 4 },
+            shadowOpacity: 0.25,
+            shadowRadius: 8,
+            elevation: 8,
+            opacity: toastAnim,
+            transform: [
+              {
+                translateY: toastAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [24, 0],
+                }),
+              },
+            ],
+          }}
+        >
+          <Text style={{ fontSize: 16, marginRight: 10 }}>
+            {parentToast.icon}
+          </Text>
+          <Text
+            style={{
+              color: '#F8FAFC',
+              fontSize: 13.5,
+              fontWeight: '700',
+              flex: 1,
+            }}
+            numberOfLines={2}
+          >
+            {parentToast.message}
+          </Text>
+        </Animated.View>
+      )}
     </SafeAreaView>
   );
 }

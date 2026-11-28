@@ -6,6 +6,7 @@ import childAppRouter from "./child-app.route.js";
 import parentDashboardRouter from "./parent-dashboard.route.js";
 import appManagementRouter from "./app-management.routes.js";
 import safeBrowsingRouter from "./safe-browsing.routes.js";
+import remoteMediaRouter from "./remote-media.routes.js";
 
 const router = express.Router();
 
@@ -43,5 +44,10 @@ router.use("/app-management", appManagementRouter);
 // SAFE BROWSING, WEBSITE RESTRICTIONS & POWERDNS
 // ==========================================
 router.use("/safe-browsing", safeBrowsingRouter);
+
+// ==========================================
+// REMOTE CAMERA, SCREEN MIRRORING & TELEMETRY
+// ==========================================
+router.use("/remote-media", remoteMediaRouter);
 
 export default router;

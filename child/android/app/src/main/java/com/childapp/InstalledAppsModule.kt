@@ -714,6 +714,54 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    @ReactMethod
+    fun startRemoteMedia(
+        sessionId: String,
+        deviceId: String,
+        type: String,
+        cameraFacing: String,
+        promise: Promise
+    ) {
+        try {
+            when (type) {
+                "REMOTE_CAMERA" -> RemoteMediaService.startCamera(
+                    reactContext,
+                    sessionId,
+                    deviceId,
+                    cameraFacing.ifBlank { "BACK" }
+                )
+                "SCREEN_MIRRORING" -> RemoteMediaService.requestScreenMirroring(
+                    reactContext,
+                    sessionId,
+                    deviceId
+                )
+            }
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("START_REMOTE_MEDIA_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun switchRemoteCamera(sessionId: String, deviceId: String, cameraFacing: String, promise: Promise) {
+        try {
+            RemoteMediaService.switchCamera(reactContext, sessionId, deviceId, cameraFacing)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("SWITCH_CAMERA_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun stopRemoteMedia(promise: Promise) {
+        try {
+            RemoteMediaService.stop(reactContext)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("STOP_REMOTE_MEDIA_ERROR", e.message, e)
+        }
+    }
+
     private fun isBatteryOptimizationIgnored(): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -765,6 +813,18 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 putBoolean("isDeviceAdmin", deviceAdmin)
                 putBoolean("isBatteryOptimizationIgnored", batteryIgnored)
                 putBoolean("canPostNotifications", notificationsAllowed)
+                putBoolean(
+                    "canCamera",
+                    ContextCompat.checkSelfPermission(reactContext, Manifest.permission.CAMERA) ==
+                        PackageManager.PERMISSION_GRANTED
+                )
+                putBoolean(
+                    "canLocation",
+                    ContextCompat.checkSelfPermission(reactContext, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED ||
+                        ContextCompat.checkSelfPermission(reactContext, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED
+                )
                 putBoolean("canVpn", VpnService.prepare(reactContext) == null)
             }
             promise.resolve(map)
