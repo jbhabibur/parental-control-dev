@@ -309,14 +309,36 @@ export default function WebsiteRestrictionsScreen({
   const handleSaveDns = async () => {
     setSaving(true);
     try {
-      await apiClient.patch(`/safe-browsing/${device.id}/config`, {
-        dnsProvider: 'POWERDNS_DOH',
-        dohEndpoint: dohInput.trim() || null,
-        dotHostname: dotInput.trim() || null,
+      const rawDoh = dohInput.trim();
+      const normalizedDoh = rawDoh
+        ? /^https?:\/\//i.test(rawDoh)
+          ? rawDoh
+          : `https://${rawDoh}`
+        : null;
+      const rawDot = dotInput
+        .trim()
+        .replace(/^https?:\/\//i, '')
+        .split('/')[0]
+        .split(':')[0]
+        .trim();
+      const normalizedDot = rawDot || null;
+
+      const res = await apiClient.patch(`/safe-browsing/${device.id}/config`, {
+        dnsProvider: normalizedDoh || normalizedDot ? 'POWERDNS_DOH' : 'SYSTEM_DEFAULT',
+        dohEndpoint: normalizedDoh,
+        dotHostname: normalizedDot,
       });
+
+      if (res.data?.data) {
+        setConfig(prev => ({ ...prev, ...res.data.data }));
+        setDohInput(res.data.data.dohEndpoint || '');
+        setDotInput(res.data.data.dotHostname || '');
+      }
+      await fetchPolicy();
+
       Alert.alert(
         'PowerDNS Profile Saved ✅',
-        'SafeBrowser and Child Device Agent updated in real time.',
+        'Saved to database and synced with SafeBrowser & Child Device in real time.',
       );
     } catch (err: any) {
       Alert.alert(
@@ -370,7 +392,7 @@ export default function WebsiteRestrictionsScreen({
   ) => {
     setRespondingId(reqId);
     try {
-      await apiClient.patch(`/permission-requests/${reqId}/respond`, {
+      await apiClient.post(`/device/permission-request/${reqId}/respond`, {
         status,
         approvalType: 'PERMANENT',
       });

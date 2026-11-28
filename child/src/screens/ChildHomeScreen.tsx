@@ -375,6 +375,7 @@ export default function ChildHomeScreen({
 
     if (InstalledAppsModule?.syncPolicyCache) {
       try {
+        const localSession = await getChildSession();
         const syncPayload: any = {
           isLocked: nextLocked,
           allowAppInstall: nextAllowInstall,
@@ -397,6 +398,8 @@ export default function ChildHomeScreen({
           childDeviceId: policy.deviceId || boundChildRef.current?.id || '',
           hardwareId:
             policy.hardwareId || boundChildRef.current?.hardwareId || '',
+          sessionToken:
+            policy.sessionToken || localSession?.sessionToken || '',
         };
         if (Array.isArray(policy.pendingRequestPackages)) {
           syncPayload.pendingRequestPackages = policy.pendingRequestPackages;
@@ -677,8 +680,10 @@ export default function ChildHomeScreen({
         const latestApps = await fetchApps();
         if (boundChildRef.current) {
           try {
+            const localSession = await getChildSession();
             const vRes = await apiClient.post('/device/verify-child', {
               hardwareId: boundChildRef.current.hardwareId,
+              sessionToken: localSession?.sessionToken || null,
             });
             if (vRes.data && vRes.data.isPaired === false && mounted) {
               await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
@@ -689,6 +694,14 @@ export default function ChildHomeScreen({
                 routes: [{ name: 'JoinFamily' }],
               });
               return;
+            }
+            if (vRes.data?.isPaired && vRes.data?.child && mounted) {
+              const nextToken =
+                vRes.data.sessionToken || localSession?.sessionToken || '';
+              if (nextToken) {
+                await saveChildSession(nextToken, vRes.data.child);
+              }
+              setBoundChild(vRes.data.child);
             }
           } catch {}
           await syncAppsToBackend(boundChildRef.current, latestApps);

@@ -120,3 +120,20 @@ adb shell dpm set-device-owner com.childapp/.ChildDeviceAdminReceiver
    - **DoH JSON endpoint**: `https://dns.your-isp.com/dns-query` (returning `Status: 3` NXDOMAIN or `0.0.0.0` for blocked domains).
    - **DoT (TLS on port 853)**: `dns.your-isp.com` with a valid SSL certificate.
 2. In **Parent App → Website Restrictions → PowerDNS & External Browser Guard**, enter both values and tap **Save PowerDNS Profile**.
+
+
+
+আপনার প্রোজেক্টের Parent App → Website Restrictions → PowerDNS & External Browser Guard সেকশনে (এবং README.md-তে) থাকা এই ৩টি অপশনের কাজ নিচে সহজভাবে দেওয়া হলো:
+
+১. ISP PowerDNS DoH Endpoint
+উদাহরণ: https://dns.your-isp.com/dns-query
+কাজ: এটি আপনার PowerDNS / dnsdist সার্ভারের DNS-over-HTTPS (DoH) JSON এন্ডপয়েন্ট URL।
+SafeBrowser কোনো ওয়েবসাইট লোড করার আগে ব্যাকএন্ডের /api/safe-browsing/dns-check-এর মাধ্যমে এই URL-এ চেক করে ডোমেইনটি ISP-এর ব্লকলিস্টে (RPZ) আছে কি না। PowerDNS সার্ভার যদি NXDOMAIN (Status: 3) বা 0.0.0.0 রিটার্ন করে, তাহলে সাইটটি ব্লক হয়ে যায় (dnsFilterService.ts)।
+২. Android Private DNS (DoT) Hostname
+উদাহরণ: dns.your-isp.com (এখানে https:// বা /dns-query থাকবে না, শুধু হোস্টনেম, আর সার্ভারটি Port 853-এ valid SSL সহ চলতে হবে)।
+কাজ: এটি DNS-over-TLS (DoT) সার্ভারের ঠিকানা।
+চাইল্ড ডিভাইস Device Owner হিসেবে সেটআপ করা থাকলে (Android 10+), Child App অটোমেটিক ফোনের সিস্টেম-ওয়াইড Private DNS-এ এই হোস্টনেমটি লক করে দেয় (PolicyStore.kt)।
+এর ফলে শুধু SafeBrowser নয়, চাইল্ড ফোনের সব অ্যাপ ও ব্রাউজারের ইন্টারনেট রিকোয়েস্ট আপনার PowerDNS সার্ভার দিয়ে ফিল্টার হয়।
+৩. Save PowerDNS Profile
+কাজ: উপরের দুটি মান (DoH Endpoint এবং DoT Hostname) ইনপুট দিয়ে Save PowerDNS Profile বাটনে চাপ দিলে সেগুলো সার্ভারে সেভ হয় এবং চাইল্ড ডিভাইস ও SafeBrowser-এ সিঙ্ক হয়ে যায়।
+নোট: এটি Optional (ঐচ্ছিক)—আপনার নিজস্ব বা ISP-এর PowerDNS সার্ভার না থাকলে এগুলো খালি রাখলেও প্রোজেক্টের নিজস্ব ওয়েবসাইট ব্লকলিস্ট কাজ করবে।

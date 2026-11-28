@@ -11,6 +11,7 @@ export const EMERGENCY_AND_DIALER_PACKAGES = new Set([
   "com.google.android.apps.safetyhub",
   "com.android.settings",
   "com.android.systemui",
+  "com.safebrowser",
 ]);
 
 /**

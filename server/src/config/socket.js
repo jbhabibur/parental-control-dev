@@ -1335,6 +1335,12 @@ const initializeSocket = (httpServer) => {
 
       if (role === "CHILD" && device?.id) {
         try {
+          // Only mark child offline if no other socket (e.g. Child App vs SafeBrowser) remains in the device room
+          const remainingSockets = await io.in(roomName).fetchSockets();
+          if (remainingSockets.length > 0) {
+            return;
+          }
+
           await prisma.childDevice.update({
             where: { id: device.id },
             data: { isActive: false },
