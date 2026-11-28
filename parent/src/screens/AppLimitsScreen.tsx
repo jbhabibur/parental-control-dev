@@ -1549,60 +1549,80 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                     </Text>
                   </TouchableOpacity>
 
-                  <View
-                    style={[
-                      styles.appIconBox,
-                      {
-                        width: appIconSize,
-                        height: appIconSize,
-                        borderRadius: rScale(10, screenWidth),
-                        overflow: 'hidden',
-                      },
-                    ]}
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      navigation.navigate('AppDetailUsage', {
+                        device: device as any,
+                        app: app as any,
+                        isAlwaysAllowed: alwaysAllowedPackagesSet.has(
+                          app.packageName,
+                        ),
+                        isBlocked: blockedPackagesSet.has(app.packageName),
+                        activeLimitRule: existingRule,
+                      })
+                    }
+                    style={{
+                      flex: 1,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                    }}
                   >
-                    {app.appIconUrl ? (
-                      <Image
-                        source={{
-                          uri: app.appIconUrl.startsWith('http')
-                            ? app.appIconUrl
-                            : `data:image/png;base64,${app.appIconUrl}`,
-                        }}
-                        style={{ width: '100%', height: '100%' }}
-                        resizeMode="cover"
-                      />
-                    ) : (
+                    <View
+                      style={[
+                        styles.appIconBox,
+                        {
+                          width: appIconSize,
+                          height: appIconSize,
+                          borderRadius: rScale(10, screenWidth),
+                          overflow: 'hidden',
+                        },
+                      ]}
+                    >
+                      {app.appIconUrl ? (
+                        <Image
+                          source={{
+                            uri: app.appIconUrl.startsWith('http')
+                              ? app.appIconUrl
+                              : `data:image/png;base64,${app.appIconUrl}`,
+                          }}
+                          style={{ width: '100%', height: '100%' }}
+                          resizeMode="cover"
+                        />
+                      ) : (
+                        <Text
+                          style={[
+                            styles.appIconLetter,
+                            { fontSize: rFont(15, screenWidth) },
+                          ]}
+                        >
+                          {app.appName ? app.appName.charAt(0).toUpperCase() : '?'}
+                        </Text>
+                      )}
+                    </View>
+
+                    <View style={{ flex: 1, marginRight: 8 }}>
                       <Text
                         style={[
-                          styles.appIconLetter,
+                          styles.selectedAppName,
                           { fontSize: rFont(15, screenWidth) },
                         ]}
+                        numberOfLines={1}
                       >
-                        {app.appName ? app.appName.charAt(0).toUpperCase() : '?'}
+                        {app.appName}
                       </Text>
-                    )}
-                  </View>
-
-                  <View style={{ flex: 1, marginRight: 8 }}>
-                    <Text
-                      style={[
-                        styles.selectedAppName,
-                        { fontSize: rFont(15, screenWidth) },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {app.appName}
-                    </Text>
-                    <Text
-                      style={{
-                        fontSize: rFont(11.5, screenWidth),
-                        color: usedMins > 0 ? '#3B66F5' : '#6B7280',
-                        fontWeight: '600',
-                        marginTop: 2,
-                      }}
-                    >
-                      Used today: {formatMinutes(usedMins)}
-                    </Text>
-                  </View>
+                      <Text
+                        style={{
+                          fontSize: rFont(11.5, screenWidth),
+                          color: usedMins > 0 ? '#3B66F5' : '#6B7280',
+                          fontWeight: '600',
+                          marginTop: 2,
+                        }}
+                      >
+                        Used today: {formatMinutes(usedMins)}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
 
                   {limitType === 'INDIVIDUAL_TIME' && (
                     <TouchableOpacity

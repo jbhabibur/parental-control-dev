@@ -84,6 +84,46 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
     return map;
   }, [device.installedApps, device.uninstalledApps]);
 
+  const handleOpenAppUsage = (
+    packageName?: string | null,
+    appName?: string | null,
+    appIconUrl?: string | null,
+    isSystemApp?: boolean,
+  ) => {
+    if (!packageName) return;
+    const matched = (device.installedApps || []).find(
+      a => a.packageName === packageName,
+    );
+    const appPayload: any = matched || {
+      packageName,
+      appName: appName || packageName,
+      appIconUrl: appIconUrl || null,
+      isSystemApp: Boolean(isSystemApp),
+    };
+    const isAlwaysAllowed = Array.isArray(device.alwaysAllowedPackages)
+      ? device.alwaysAllowedPackages.includes(packageName)
+      : false;
+    const isBlocked = Array.isArray(device.blockedPackages)
+      ? device.blockedPackages.includes(packageName)
+      : false;
+    const activeLimitRule = Array.isArray((device as any).appLimitRules)
+      ? (device as any).appLimitRules.find(
+          (r: any) =>
+            r.isActive !== false &&
+            Array.isArray(r.targetPackages) &&
+            r.targetPackages.includes(packageName),
+        )
+      : undefined;
+
+    navigation.navigate('AppDetailUsage', {
+      device: device as any,
+      app: appPayload,
+      isAlwaysAllowed,
+      isBlocked,
+      activeLimitRule,
+    });
+  };
+
   const renderAppIcon = (
     iconUrl: string | null | undefined,
     fallbackLetter: string,
@@ -609,7 +649,14 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
 
             return (
               <View style={styles.requestCard}>
-                <View style={styles.requestTopRow}>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  disabled={!item.packageName}
+                  onPress={() =>
+                    handleOpenAppUsage(item.packageName, appTitle, iconUrl)
+                  }
+                  style={styles.requestTopRow}
+                >
                   {renderAppIcon(iconUrl, appTitle.charAt(0).toUpperCase())}
 
                   <View style={styles.appDetails}>
@@ -656,7 +703,7 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
                         : effectiveStatus}
                     </Text>
                   </View>
-                </View>
+                </TouchableOpacity>
 
                 {isPending && (
                   <View style={styles.reqActionsRow}>
@@ -810,7 +857,18 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
               const isTempUninstallUnlocked = unlockUntilMs > nowEpochMs;
 
               return (
-                <View style={styles.appCard}>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() =>
+                    handleOpenAppUsage(
+                      item.packageName,
+                      item.appName,
+                      item.appIconUrl,
+                      item.isSystemApp,
+                    )
+                  }
+                  style={styles.appCard}
+                >
                   {renderAppIcon(
                     item.appIconUrl,
                     item.appName ? item.appName.charAt(0).toUpperCase() : '?',
@@ -868,7 +926,7 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
                         : '🔒 Protected'}
                     </Text>
                   </View>
-                </View>
+                </TouchableOpacity>
               );
             }}
           />

@@ -394,15 +394,24 @@ export const getAppDetailUsage = async (req, res, next) => {
     }
 
     const now = new Date();
-    const fallbackDate = `${now.getFullYear()}-${String(
-      now.getMonth() + 1,
-    ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const targetDate = req.query.date || fallbackDate;
+    const formatYmd = (d) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate(),
+      ).padStart(2, "0")}`;
+    const fallbackDate = formatYmd(now);
+    const targetDate = String(req.query.date || fallbackDate);
+    const range = String(req.query.range || "TODAY").toUpperCase();
 
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+    const thirtyDaysAgo = new Date(now);
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 29);
+    thirtyDaysAgo.setHours(0, 0, 0, 0);
 
-    const [daySessions, recentSessions] = await Promise.all([
+    const sevenDaysAgo = new Date(now);
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
+    sevenDaysAgo.setHours(0, 0, 0, 0);
+    const sevenDaysAgoStr = formatYmd(sevenDaysAgo);
+
+    const [daySessions, monthlySessions] = await Promise.all([
       prisma.appUsageSession.findMany({
         where: {
           childDeviceId: device.id,
@@ -415,25 +424,67 @@ export const getAppDetailUsage = async (req, res, next) => {
         where: {
           childDeviceId: device.id,
           packageName: decodedPackage,
-          startTime: { gte: sevenDaysAgo },
+          startTime: { gte: thirtyDaysAgo },
         },
-        select: { durationMinutes: true },
+        orderBy: { startTime: "desc" },
       }),
     ]);
 
-    const totalMinutes = daySessions.reduce(
-      (sum, s) => sum + s.durationMinutes,
-      0,
-    );
-    const launchCount = daySessions.length;
-    const lastUsedAt =
-      daySessions.length > 0 ? daySessions[0].endTime.toISOString() : null;
+    // Build 30-day daily breakdown map ("YYYY-MM-DD" -> minutes)
+    const minutesByDate = new Map();
+    let sevenDayTotalMinutes = 0;
+    let thirtyDayTotalMinutes = 0;
 
-    const total7DaysMinutes = recentSessions.reduce(
-      (sum, s) => sum + s.durationMinutes,
-      0,
-    );
-    const dailyAverageMinutes = Math.round(total7DaysMinutes / 7);
+    for (const s of monthlySessions) {
+      const mins = Number(s.durationMinutes) || 0;
+      thirtyDayTotalMinutes += mins;
+      if (s.date >= sevenDaysAgoStr) {
+        sevenDayTotalMinutes += mins;
+      }
+      minutesByDate.set(s.date, (minutesByDate.get(s.date) || 0) + mins);
+    }
+
+    const dailyBreakdown = [];
+    for (let i = 29; i >= 0; i--) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - i);
+      const ymd = formatYmd(d);
+      const label = d.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      });
+      dailyBreakdown.push({
+        date: ymd,
+        label,
+        minutes: minutesByDate.get(ymd) || 0,
+      });
+    }
+
+    const weeklyBreakdown = dailyBreakdown.slice(-7);
+    const activeRangeSessions =
+      range === "30D"
+        ? monthlySessions
+        : range === "7D"
+        ? monthlySessions.filter((s) => s.date >= sevenDaysAgoStr)
+        : daySessions;
+
+    const totalMinutes =
+      range === "30D"
+        ? thirtyDayTotalMinutes
+        : range === "7D"
+        ? sevenDayTotalMinutes
+        : daySessions.reduce((sum, s) => sum + s.durationMinutes, 0);
+
+    const launchCount = activeRangeSessions.length;
+    const lastUsedAt =
+      activeRangeSessions.length > 0
+        ? activeRangeSessions[0].endTime.toISOString()
+        : monthlySessions.length > 0
+        ? monthlySessions[0].endTime.toISOString()
+        : null;
+
+    const dailyAverageMinutes = Math.round(sevenDayTotalMinutes / 7);
+    const monthlyAverageMinutes = Math.round(thirtyDayTotalMinutes / 30);
 
     const slots = [
       { label: "08 AM", startHour: 0, endHour: 9, minutes: 0 },
@@ -461,8 +512,9 @@ export const getAppDetailUsage = async (req, res, next) => {
       minutes,
     }));
 
-    const formattedSessions = daySessions.map((s) => ({
+    const formattedSessions = activeRangeSessions.slice(0, 60).map((s) => ({
       id: s.id,
+      date: s.date,
       startTime: new Date(s.startTime).toLocaleTimeString("en-US", {
         hour: "2-digit",
         minute: "2-digit",
@@ -479,9 +531,13 @@ export const getAppDetailUsage = async (req, res, next) => {
       data: {
         totalMinutes,
         dailyAverageMinutes,
+        monthlyAverageMinutes,
+        thirtyDayTotalMinutes,
         launchCount,
         lastUsedAt,
         hourlyBreakdown,
+        dailyBreakdown,
+        weeklyBreakdown,
         sessions: formattedSessions,
       },
     });

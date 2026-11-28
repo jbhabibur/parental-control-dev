@@ -657,6 +657,37 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
               if (item.category === 'device') {
                 handleMarkDeviceEventRead(item.id);
               }
+              if (
+                item.packageName &&
+                (item.requestType as string) !== 'WEBSITE_ACCESS'
+              ) {
+                const allApps = [
+                  ...(Array.isArray(deviceObj?.installedApps)
+                    ? deviceObj.installedApps
+                    : []),
+                  ...(Array.isArray(deviceObj?.uninstalledApps)
+                    ? deviceObj.uninstalledApps
+                    : []),
+                ];
+                const matched = allApps.find(
+                  (a: any) => a.packageName === item.packageName,
+                );
+                const appPayload: any = matched || {
+                  packageName: item.packageName,
+                  appName: item.appName || item.packageName,
+                  appIconUrl: item.appIconUrl || null,
+                };
+                navigation.navigate('AppDetailUsage', {
+                  device: deviceObj as any,
+                  app: appPayload,
+                  isAlwaysAllowed: Array.isArray(deviceObj?.alwaysAllowedPackages)
+                    ? deviceObj.alwaysAllowedPackages.includes(item.packageName)
+                    : false,
+                  isBlocked: Array.isArray(deviceObj?.blockedPackages)
+                    ? deviceObj.blockedPackages.includes(item.packageName)
+                    : false,
+                });
+              }
             }}
             style={styles.titleRow}
           >

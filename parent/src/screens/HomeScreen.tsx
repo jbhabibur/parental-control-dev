@@ -1101,6 +1101,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       a => a.packageName === first.pkg,
     );
     return {
+      packageName: first.pkg,
+      matchedApp,
       appName: matchedApp?.appName || first.pkg,
       countdownText: `${String(mins).padStart(2, '0')}:${String(secs).padStart(
         2,
@@ -2250,7 +2252,18 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
 
                     {/* Live Countdown Pill if a Temporary Access approval is currently active */}
                     {activeTempUnlockOverview && (
-                      <View
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={() => {
+                          if (!selectedChild) return;
+                          navigation.navigate('AppDetailUsage', {
+                            device: selectedChild as any,
+                            app: (activeTempUnlockOverview.matchedApp || {
+                              packageName: activeTempUnlockOverview.packageName,
+                              appName: activeTempUnlockOverview.appName,
+                            }) as any,
+                          });
+                        }}
                         style={{
                           marginTop: 8,
                           paddingTop: 8,
@@ -2298,7 +2311,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             {activeTempUnlockOverview.countdownText} left
                           </Text>
                         </View>
-                      </View>
+                      </TouchableOpacity>
                     )}
                   </TouchableOpacity>
                 </View>

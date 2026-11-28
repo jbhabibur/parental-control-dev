@@ -124,6 +124,127 @@ object UsageSessionCollector {
         return sessionsArray
     }
 
+    /**
+     * Collects up to [days] (default 30) days of historical usage sessions.
+     * Uses granular UsageEvents for recent days (~10 days) and falls back to
+     * UsageStatsManager.INTERVAL_DAILY for older days up to 30 days.
+     */
+    fun collectHistoricalUsageSessionsJson(context: Context, days: Int = 30): JSONArray {
+        val sessionsArray = JSONArray()
+        if (!hasUsageStatsPermission(context)) return sessionsArray
+
+        try {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val nowCal = Calendar.getInstance()
+            val endTime = nowCal.timeInMillis
+
+            val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            val coveredPkgDays = HashSet<String>()
+
+            // 1. Granular events for recent days (Android typically retains 7-10 days of raw events)
+            val eventDays = minOf(days, 10)
+            val eventsStartCal = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -(eventDays - 1))
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val events = usm.queryEvents(eventsStartCal.timeInMillis, endTime)
+            val event = UsageEvents.Event()
+            val activeStartMap = mutableMapOf<String, Long>()
+
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val pkg = event.packageName ?: continue
+                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    activeStartMap[pkg] = event.timeStamp
+                } else if (
+                    event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
+                    event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
+                ) {
+                    val started = activeStartMap.remove(pkg)
+                    if (started != null && event.timeStamp > started) {
+                        val durMs = event.timeStamp - started
+                        if (durMs >= 15_000L) {
+                            val mins = maxOf(1, Math.round(durMs / 60_000f))
+                            val dateKey = dayFmt.format(java.util.Date(started))
+                            coveredPkgDays.add("$pkg|$dateKey")
+
+                            val obj = JSONObject().apply {
+                                put("packageName", pkg)
+                                put("startTime", started.toDouble())
+                                put("endTime", event.timeStamp.toDouble())
+                                put("durationMinutes", mins)
+                            }
+                            sessionsArray.put(obj)
+                        }
+                    }
+                }
+            }
+
+            // 2. Daily aggregated stats fallback for older days up to 30 days
+            val statsStartCal = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -(days - 1))
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val dailyStats = usm.queryUsageStats(
+                UsageStatsManager.INTERVAL_DAILY,
+                statsStartCal.timeInMillis,
+                endTime
+            ) ?: emptyList()
+
+            val aggregatedByPkgDay = mutableMapOf<String, Pair<Long, Long>>()
+            for (stat in dailyStats) {
+                val pkg = stat.packageName ?: continue
+                val fgMs = stat.totalTimeInForeground
+                if (fgMs < 60_000L) continue
+                val stamp = if (stat.lastTimeUsed > 0L) stat.lastTimeUsed else stat.firstTimeStamp
+                if (stamp < statsStartCal.timeInMillis) continue
+                val dateKey = dayFmt.format(java.util.Date(stamp))
+                val key = "$pkg|$dateKey"
+                if (coveredPkgDays.contains(key)) continue
+
+                val prev = aggregatedByPkgDay[key]
+                val nextMs = (prev?.first ?: 0L) + fgMs
+                aggregatedByPkgDay[key] = Pair(nextMs, stamp)
+            }
+
+            for ((key, pair) in aggregatedByPkgDay) {
+                val parts = key.split("|", limit = 2)
+                if (parts.size != 2) continue
+                val pkg = parts[0]
+                val dateKey = parts[1]
+                val totalMs = pair.first
+                val mins = maxOf(1, Math.round(totalMs / 60_000f))
+
+                val parsedDay = try { dayFmt.parse(dateKey) } catch (_: Exception) { null } ?: continue
+                val noonCal = Calendar.getInstance().apply {
+                    time = parsedDay
+                    set(Calendar.HOUR_OF_DAY, 12)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                val startMs = noonCal.timeInMillis
+                val endMs = startMs + totalMs
+
+                val obj = JSONObject().apply {
+                    put("packageName", pkg)
+                    put("startTime", startMs.toDouble())
+                    put("endTime", endMs.toDouble())
+                    put("durationMinutes", mins)
+                }
+                sessionsArray.put(obj)
+            }
+        } catch (_: Exception) {
+        }
+        return sessionsArray
+    }
+
     fun collectInstalledAppsPayload(context: Context): JSONArray {
         val result = JSONArray()
         try {

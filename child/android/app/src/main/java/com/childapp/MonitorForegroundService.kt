@@ -206,7 +206,7 @@ class MonitorForegroundService : Service() {
         } catch (_: Exception) {
         }
 
-        // 2. Sync today's UsageStats sessions to Parent backend
+        // 2. Sync today's UsageStats sessions to Parent backend (and 30-day backfill periodically)
         if (deviceId.isNotBlank() && UsageSessionCollector.hasUsageStatsPermission(this)) {
             try {
                 val sessions = UsageSessionCollector.collectTodayUsageSessionsJson(this)
@@ -218,6 +218,29 @@ class MonitorForegroundService : Service() {
                     postJson("$baseUrl/app-management/$deviceId/usage/sync", payload)
                 }
             } catch (_: Exception) {
+            }
+
+            if (syncTickCount % 12 == 0) {
+                try {
+                    val historySessions = UsageSessionCollector.collectHistoricalUsageSessionsJson(this, 30)
+                    val total = historySessions.length()
+                    val chunkSize = 250
+                    var idx = 0
+                    while (idx < total) {
+                        val end = minOf(idx + chunkSize, total)
+                        val chunk = JSONArray()
+                        for (i in idx until end) {
+                            chunk.put(historySessions.getJSONObject(i))
+                        }
+                        val payload = JSONObject().apply {
+                            put("hardwareId", hwId)
+                            put("sessions", chunk)
+                        }
+                        postJson("$baseUrl/app-management/$deviceId/usage/sync", payload)
+                        idx = end
+                    }
+                } catch (_: Exception) {
+                }
             }
         }
 

@@ -690,6 +690,30 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    @ReactMethod
+    fun getHistoricalUsageSessions(days: Int, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val safeDays = if (days > 0) days else 30
+                val jsonArr = UsageSessionCollector.collectHistoricalUsageSessionsJson(reactContext, safeDays)
+                val sessionsArray = Arguments.createArray()
+                for (i in 0 until jsonArr.length()) {
+                    val obj = jsonArr.optJSONObject(i) ?: continue
+                    val sMap = Arguments.createMap().apply {
+                        putString("packageName", obj.optString("packageName"))
+                        putDouble("startTime", obj.optDouble("startTime"))
+                        putDouble("endTime", obj.optDouble("endTime"))
+                        putInt("durationMinutes", obj.optInt("durationMinutes"))
+                    }
+                    sessionsArray.pushMap(sMap)
+                }
+                promise.resolve(sessionsArray)
+            } catch (_: Exception) {
+                promise.resolve(Arguments.createArray())
+            }
+        }
+    }
+
     private fun isBatteryOptimizationIgnored(): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

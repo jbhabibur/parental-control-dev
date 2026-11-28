@@ -27,15 +27,22 @@ import { AppLimitRulePayload } from './AppLimitsScreen';
 import apiClient from '../api/client';
 import { socket } from '../services/socketService';
 
-type DateRangeTab = 'TODAY' | 'YESTERDAY' | 'CUSTOM';
+type DateRangeTab = 'TODAY' | 'YESTERDAY' | '7D' | '30D' | 'CUSTOM';
 
 export interface HourlyUsagePoint {
   label: string;
   minutes: number;
 }
 
+export interface DailyUsagePoint {
+  date: string;
+  label: string;
+  minutes: number;
+}
+
 export interface AppUsageSession {
   id: string;
+  date?: string;
   startTime: string;
   endTime: string;
   durationMinutes: number;
@@ -44,9 +51,13 @@ export interface AppUsageSession {
 export interface AppUsageStatsResponse {
   totalMinutes: number;
   dailyAverageMinutes: number;
+  monthlyAverageMinutes?: number;
+  thirtyDayTotalMinutes?: number;
   launchCount: number;
   lastUsedAt: string | null;
   hourlyBreakdown: HourlyUsagePoint[];
+  dailyBreakdown?: DailyUsagePoint[];
+  weeklyBreakdown?: DailyUsagePoint[];
   sessions: AppUsageSession[];
 }
 
@@ -257,7 +268,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
 
   const recentCalendarDays = useMemo(() => {
     const days: Date[] = [];
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 30; i++) {
       const d = new Date();
       d.setDate(d.getDate() - i);
       days.push(d);
@@ -277,17 +288,17 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
   }, [selectedTab, customDate]);
 
   const cacheKey = useMemo(() => {
-    return `${device?.id || 'dev'}:${app?.packageName || 'pkg'}:${formatDateIso(
+    return `${device?.id || 'dev'}:${app?.packageName || 'pkg'}:${selectedTab}:${formatDateIso(
       resolvedDate,
     )}`;
-  }, [device?.id, app?.packageName, resolvedDate]);
+  }, [device?.id, app?.packageName, selectedTab, resolvedDate]);
 
   const fetchAppUsageDetails = useCallback(
     async (isPullRefresh = false, silentBackground = false) => {
       if (!device?.id || !app?.packageName) return;
 
       const dateParam = formatDateIso(resolvedDate);
-      const currentCacheKey = `${device.id}:${app.packageName}:${dateParam}`;
+      const currentCacheKey = `${device.id}:${app.packageName}:${selectedTab}:${dateParam}`;
       const existingCached = localUsageCacheRef.current.get(currentCacheKey);
 
       // Instant 0ms cache hydration before network roundtrip
@@ -320,6 +331,10 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           const freshUsage: AppUsageStatsResponse = {
             totalMinutes: usageRes.data.data.totalMinutes ?? 0,
             dailyAverageMinutes: usageRes.data.data.dailyAverageMinutes ?? 0,
+            monthlyAverageMinutes:
+              usageRes.data.data.monthlyAverageMinutes ?? 0,
+            thirtyDayTotalMinutes:
+              usageRes.data.data.thirtyDayTotalMinutes ?? 0,
             launchCount: usageRes.data.data.launchCount ?? 0,
             lastUsedAt: usageRes.data.data.lastUsedAt ?? null,
             hourlyBreakdown:
@@ -327,6 +342,12 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               usageRes.data.data.hourlyBreakdown.length > 0
                 ? usageRes.data.data.hourlyBreakdown
                 : DEFAULT_HOURLY_SLOTS,
+            dailyBreakdown: Array.isArray(usageRes.data.data.dailyBreakdown)
+              ? usageRes.data.data.dailyBreakdown
+              : [],
+            weeklyBreakdown: Array.isArray(usageRes.data.data.weeklyBreakdown)
+              ? usageRes.data.data.weeklyBreakdown
+              : [],
             sessions: Array.isArray(usageRes.data.data.sessions)
               ? usageRes.data.data.sessions
               : [],
@@ -682,12 +703,22 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     });
   };
 
+  const chartPoints = useMemo<HourlyUsagePoint[]>(() => {
+    if (selectedTab === '30D' && Array.isArray(usageData.dailyBreakdown) && usageData.dailyBreakdown.length > 0) {
+      return usageData.dailyBreakdown.map(d => ({ label: d.label, minutes: d.minutes }));
+    }
+    if (selectedTab === '7D' && Array.isArray(usageData.weeklyBreakdown) && usageData.weeklyBreakdown.length > 0) {
+      return usageData.weeklyBreakdown.map(d => ({ label: d.label, minutes: d.minutes }));
+    }
+    return usageData.hourlyBreakdown;
+  }, [selectedTab, usageData.dailyBreakdown, usageData.weeklyBreakdown, usageData.hourlyBreakdown]);
+
   // Peak usage slot calculation
   const peakSlotInfo = useMemo(() => {
     let maxMins = 0;
     let maxIdx = -1;
     let maxLabel = 'None';
-    usageData.hourlyBreakdown.forEach((pt, index) => {
+    chartPoints.forEach((pt, index) => {
       if (pt.minutes > maxMins) {
         maxMins = pt.minutes;
         maxIdx = index;
@@ -695,7 +726,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
       }
     });
     return { maxMins, maxIdx, maxLabel };
-  }, [usageData.hourlyBreakdown]);
+  }, [chartPoints]);
 
   const maxChartMinutes = useMemo(() => {
     const maxVal = Math.max(peakSlotInfo.maxMins, 30);
@@ -819,7 +850,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
 
   const selectedSlotPoint =
     selectedBarIndex !== null
-      ? usageData.hourlyBreakdown[selectedBarIndex] || null
+      ? chartPoints[selectedBarIndex] || null
       : null;
 
   const avatarSize = rScale(isSmallScreen ? 48 : 56, screenWidth);
@@ -1210,12 +1241,15 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               { paddingVertical: rScale(8, screenWidth) },
               selectedTab === 'TODAY' && styles.dateTabActive,
             ]}
-            onPress={() => setSelectedTab('TODAY')}
+            onPress={() => {
+              setSelectedBarIndex(null);
+              setSelectedTab('TODAY');
+            }}
           >
             <Text
               style={[
                 styles.dateTabText,
-                { fontSize: rFont(isSmallScreen ? 12 : 13.5, screenWidth) },
+                { fontSize: rFont(isSmallScreen ? 11 : 12.5, screenWidth) },
                 selectedTab === 'TODAY' && styles.dateTabTextActive,
               ]}
               numberOfLines={1}
@@ -1230,12 +1264,15 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               { paddingVertical: rScale(8, screenWidth) },
               selectedTab === 'YESTERDAY' && styles.dateTabActive,
             ]}
-            onPress={() => setSelectedTab('YESTERDAY')}
+            onPress={() => {
+              setSelectedBarIndex(null);
+              setSelectedTab('YESTERDAY');
+            }}
           >
             <Text
               style={[
                 styles.dateTabText,
-                { fontSize: rFont(isSmallScreen ? 12 : 13.5, screenWidth) },
+                { fontSize: rFont(isSmallScreen ? 11 : 12.5, screenWidth) },
                 selectedTab === 'YESTERDAY' && styles.dateTabTextActive,
               ]}
               numberOfLines={1}
@@ -1248,9 +1285,56 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             style={[
               styles.dateTab,
               { paddingVertical: rScale(8, screenWidth) },
+              selectedTab === '7D' && styles.dateTabActive,
+            ]}
+            onPress={() => {
+              setSelectedBarIndex(null);
+              setSelectedTab('7D');
+            }}
+          >
+            <Text
+              style={[
+                styles.dateTabText,
+                { fontSize: rFont(isSmallScreen ? 11 : 12.5, screenWidth) },
+                selectedTab === '7D' && styles.dateTabTextActive,
+              ]}
+              numberOfLines={1}
+            >
+              7 Days
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.dateTab,
+              { paddingVertical: rScale(8, screenWidth) },
+              selectedTab === '30D' && styles.dateTabActive,
+            ]}
+            onPress={() => {
+              setSelectedBarIndex(null);
+              setSelectedTab('30D');
+            }}
+          >
+            <Text
+              style={[
+                styles.dateTabText,
+                { fontSize: rFont(isSmallScreen ? 11 : 12.5, screenWidth) },
+                selectedTab === '30D' && styles.dateTabTextActive,
+              ]}
+              numberOfLines={1}
+            >
+              1 Month
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.dateTab,
+              { paddingVertical: rScale(8, screenWidth) },
               selectedTab === 'CUSTOM' && styles.dateTabActive,
             ]}
             onPress={() => {
+              setSelectedBarIndex(null);
               setSelectedTab('CUSTOM');
               setIsCalendarVisible(true);
             }}
@@ -1258,7 +1342,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             <Text
               style={[
                 styles.dateTabText,
-                { fontSize: rFont(isSmallScreen ? 12 : 13.5, screenWidth) },
+                { fontSize: rFont(isSmallScreen ? 11 : 12.5, screenWidth) },
                 selectedTab === 'CUSTOM' && styles.dateTabTextActive,
               ]}
               numberOfLines={1}
@@ -1268,7 +1352,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                     month: 'short',
                     day: 'numeric',
                   })
-                : 'Customize'}
+                : 'Calendar'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -1289,7 +1373,12 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                 ]}
                 numberOfLines={1}
               >
-                Screen Time • {formatDisplayDate(resolvedDate)}
+                Screen Time •{' '}
+                {selectedTab === '30D'
+                  ? 'Last 30 Days'
+                  : selectedTab === '7D'
+                  ? 'Last 7 Days'
+                  : formatDisplayDate(resolvedDate)}
               </Text>
               <View style={styles.heroDurationRow}>
                 <Text
@@ -1447,7 +1536,11 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                   { fontSize: rFont(11.5, screenWidth) },
                 ]}
               >
-                💡 Tap any bar below to inspect hourly usage details
+                💡 Tap any bar below to inspect{' '}
+                {selectedTab === '30D' || selectedTab === '7D'
+                  ? 'daily'
+                  : 'hourly'}{' '}
+                usage details
               </Text>
             )}
           </View>
@@ -1492,13 +1585,24 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                 </Text>
               </View>
 
-              <View style={styles.barsArea}>
+              <ScrollView
+                horizontal={selectedTab === '30D'}
+                showsHorizontalScrollIndicator={selectedTab === '30D'}
+                contentContainerStyle={[
+                  styles.barsArea,
+                  selectedTab === '30D' && {
+                    width: Math.max(screenWidth - 96, chartPoints.length * 42),
+                    flex: 0,
+                  },
+                ]}
+                style={selectedTab === '30D' ? { flex: 1 } : { flex: 1 }}
+              >
                 {/* Subtle Horizontal Dashed Reference Lines */}
                 <View style={[styles.gridLine, { top: 18 }]} />
                 <View style={[styles.gridLine, { top: '52%' }]} />
                 <View style={[styles.gridLine, { bottom: 22 }]} />
 
-                {usageData.hourlyBreakdown.map((point, idx) => {
+                {chartPoints.map((point, idx) => {
                   const heightPercent = Math.min(
                     100,
                     Math.round((point.minutes / maxChartMinutes) * 100),
@@ -1595,7 +1699,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                     </TouchableOpacity>
                   );
                 })}
-              </View>
+              </ScrollView>
             </View>
           )}
 

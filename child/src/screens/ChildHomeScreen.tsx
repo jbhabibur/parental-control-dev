@@ -133,6 +133,7 @@ interface InstalledAppsNativeModule {
   }): Promise<boolean>;
   getCachedPolicy(): Promise<CachedPolicyData | null>;
   getTodayUsageSessions(): Promise<any[]>;
+  getHistoricalUsageSessions?(days: number): Promise<any[]>;
 }
 
 type FilterTab = 'ALL' | 'BLOCKED' | 'ALWAYS_ALLOWED' | 'LIMITED' | 'SAFE_CORE';
@@ -223,6 +224,8 @@ export default function ChildHomeScreen({
 
   const boundChildRef = useRef<ChildDeviceData | null>(null);
   boundChildRef.current = boundChild;
+
+  const hasSyncedMonthlyHistoryRef = useRef<boolean>(false);
 
   const refreshPermissions = useCallback(async () => {
     if (!InstalledAppsModule) return;
@@ -495,6 +498,30 @@ export default function ChildHomeScreen({
                 .post(`/app-management/${deviceData.id}/usage/sync`, {
                   hardwareId: deviceData.hardwareId,
                   sessions,
+                })
+                .catch(() => null);
+            }
+          }
+        } catch {}
+      }
+
+      if (
+        InstalledAppsModule?.getHistoricalUsageSessions &&
+        deviceData.id &&
+        !hasSyncedMonthlyHistoryRef.current
+      ) {
+        try {
+          hasSyncedMonthlyHistoryRef.current = true;
+          const historySessions =
+            await InstalledAppsModule.getHistoricalUsageSessions(30);
+          if (Array.isArray(historySessions) && historySessions.length > 0) {
+            const chunkSize = 250;
+            for (let i = 0; i < historySessions.length; i += chunkSize) {
+              const chunk = historySessions.slice(i, i + chunkSize);
+              await apiClient
+                .post(`/app-management/${deviceData.id}/usage/sync`, {
+                  hardwareId: deviceData.hardwareId,
+                  sessions: chunk,
                 })
                 .catch(() => null);
             }
