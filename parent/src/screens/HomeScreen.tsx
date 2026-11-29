@@ -2808,7 +2808,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   )}
                 </TouchableOpacity>
 
-                {/* 3. Quick Actions Card (Remote Camera, Screen Mirroring, One-Way Audio) */}
+                {/* 3. Quick Actions Card (Remote Camera, Screen Mirroring, One-Way Audio) - Hidden, preserved */}
+                {Boolean(false) && selectedChild && (
                 <View
                   style={[
                     styles.childSummaryCard,
@@ -2926,6 +2927,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     </Text>
                   </TouchableOpacity>
                 </View>
+                )}
 
                 {/* Modern Industry-Standard Device Alerts Card (with App Access Requests + Live Overview & Countdown) */}
                 <View
@@ -3631,6 +3633,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     {
                       icon: <MessageSquare size={19} color="#2563EB" strokeWidth={2.1} />,
                       title: 'Notification Monitoring',
+                      hidden: true,
                       onPress: () =>
                         navigation.navigate('NotificationMonitoring', {
                           device: selectedChild,
@@ -3639,6 +3642,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     {
                       icon: <Eye size={19} color="#7C3AED" strokeWidth={2.1} />,
                       title: 'Social Content Detection',
+                      hidden: true,
                       onPress: () =>
                         navigation.navigate('SocialContent', {
                           device: selectedChild,
@@ -3647,6 +3651,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     {
                       icon: <ImageIcon size={19} color="#059669" strokeWidth={2.1} />,
                       title: 'Inappropriate Image Detection',
+                      hidden: true,
                       onPress: () =>
                         navigation.navigate('ImageSafety', {
                           device: selectedChild,
@@ -3655,6 +3660,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     {
                       icon: <Camera size={19} color="#D97706" strokeWidth={2.1} />,
                       title: 'Screen & Camera Snapshots',
+                      hidden: true,
                       onPress: () =>
                         navigation.navigate('Snapshots', {
                           device: selectedChild,
@@ -3663,12 +3669,15 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     {
                       icon: <Phone size={19} color="#DC2626" strokeWidth={2.1} />,
                       title: 'Calls & SMS Monitoring',
+                      hidden: false,
                       onPress: () =>
                         navigation.navigate('CallsSmsMonitoring', {
                           device: selectedChild,
                         }),
                     },
-                  ].map((item, idx, arr) => (
+                  ]
+                    .filter(item => !item.hidden)
+                    .map((item, idx, arr) => (
                     <TouchableOpacity
                       key={item.title}
                       style={[
@@ -4098,7 +4107,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   </TouchableOpacity>
                 </View>
 
-                {/* SECTION: Activity & Media (Unified Layout Matching Above Sections) */}
+                {/* SECTION: Activity & Media (Hidden, preserved for future re-enable) */}
+                {Boolean(false) && selectedChild && (
+                <>
                 <View style={styles.sectionHeader}>
                   <View
                     style={[
@@ -4239,6 +4250,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     </Text>
                   </TouchableOpacity>
                 </View>
+                </>
+                )}
               </>
             )}
           </>
