@@ -48,10 +48,12 @@ export interface AppUsageSession {
   startTime: string;
   endTime: string;
   durationMinutes: number;
+  durationSeconds?: number;
 }
 
 export interface AppUsageStatsResponse {
   totalMinutes: number;
+  totalSeconds?: number;
   dailyAverageMinutes: number;
   monthlyAverageMinutes?: number;
   thirtyDayTotalMinutes?: number;
@@ -126,6 +128,16 @@ const formatDuration = (mins: number) => {
   if (h > 0 && m > 0) return `${h}h ${m}m`;
   if (h > 0) return `${h}h 0m`;
   return `${m}m`;
+};
+
+const formatDurationFromSeconds = (totalSecs: number) => {
+  const safe = Math.max(0, Math.round(totalSecs || 0));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) return s > 0 ? `${h}h ${m}m ${s}s` : `${h}h ${m}m`;
+  if (m > 0) return s > 0 ? `${m}m ${s}s` : `${m}m`;
+  return `${s}s`;
 };
 
 const formatDateIso = (date: Date) => {
@@ -345,6 +357,9 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
         if (usageRes.data?.success && usageRes.data?.data) {
           const freshUsage: AppUsageStatsResponse = {
             totalMinutes: usageRes.data.data.totalMinutes ?? 0,
+            totalSeconds:
+              usageRes.data.data.totalSeconds ??
+              (usageRes.data.data.totalMinutes ?? 0) * 60,
             dailyAverageMinutes: usageRes.data.data.dailyAverageMinutes ?? 0,
             monthlyAverageMinutes:
               usageRes.data.data.monthlyAverageMinutes ?? 0,
@@ -534,9 +549,19 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     const handleUsageSynced = (payload: {
       deviceId?: string;
       todayUsageByPackage?: Record<string, number>;
+      todayUsageSecondsByPackage?: Record<string, number>;
     }) => {
       if (payload?.deviceId === device.id) {
         if (selectedTab === 'TODAY') {
+          const liveSecs =
+            payload?.todayUsageSecondsByPackage?.[app.packageName];
+          if (typeof liveSecs === 'number') {
+            setUsageData(prev => ({
+              ...prev,
+              totalSeconds: liveSecs,
+              totalMinutes: Math.floor(liveSecs / 60),
+            }));
+          }
           lastSyncedAtRef.current = Date.now();
           fetchAppUsageDetails(false, true);
         }
@@ -1484,7 +1509,9 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                     { fontSize: rFont(28, screenWidth) },
                   ]}
                 >
-                  {formatDuration(usageData.totalMinutes)}
+                  {formatDurationFromSeconds(
+                    usageData.totalSeconds ?? usageData.totalMinutes * 60,
+                  )}
                 </Text>
 
                 {/* vs 7-Day Average Insight Pill */}
@@ -1547,7 +1574,10 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                   ]}
                 >
                   ⏱ Daily Limit Usage:{' '}
-                  {formatDuration(usageData.totalMinutes)} /{' '}
+                  {formatDurationFromSeconds(
+                    usageData.totalSeconds ?? usageData.totalMinutes * 60,
+                  )}{' '}
+                  /{' '}
                   {formatDuration(configuredLimitMinutes)}
                 </Text>
                 <Text
@@ -1556,7 +1586,9 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                     {
                       fontSize: rFont(11.5, screenWidth),
                       color:
-                        usageData.totalMinutes >= configuredLimitMinutes
+                        (usageData.totalSeconds ??
+                          usageData.totalMinutes * 60) >=
+                        configuredLimitMinutes * 60
                           ? '#DC2626'
                           : '#2563EB',
                     },
@@ -1565,7 +1597,9 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                   {Math.min(
                     100,
                     Math.round(
-                      (usageData.totalMinutes / configuredLimitMinutes) * 100,
+                      ((usageData.totalSeconds ?? usageData.totalMinutes * 60) /
+                        (configuredLimitMinutes * 60)) *
+                        100,
                     ),
                   )}
                   %
@@ -1579,15 +1613,20 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                       width: `${Math.min(
                         100,
                         Math.round(
-                          (usageData.totalMinutes / configuredLimitMinutes) *
+                          ((usageData.totalSeconds ??
+                            usageData.totalMinutes * 60) /
+                            (configuredLimitMinutes * 60)) *
                             100,
                         ),
                       )}%`,
                       backgroundColor:
-                        usageData.totalMinutes >= configuredLimitMinutes
+                        (usageData.totalSeconds ??
+                          usageData.totalMinutes * 60) >=
+                        configuredLimitMinutes * 60
                           ? '#EF4444'
-                          : usageData.totalMinutes >=
-                            configuredLimitMinutes * 0.8
+                          : (usageData.totalSeconds ??
+                              usageData.totalMinutes * 60) >=
+                            configuredLimitMinutes * 60 * 0.8
                           ? '#F59E0B'
                           : '#2563EB',
                     },
@@ -2082,7 +2121,9 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                           { fontSize: rFont(13, screenWidth) },
                         ]}
                       >
-                        {formatDuration(session.durationMinutes)}
+                        {session.durationSeconds != null
+                          ? formatDurationFromSeconds(session.durationSeconds)
+                          : formatDuration(session.durationMinutes)}
                       </Text>
                     </View>
                   </View>

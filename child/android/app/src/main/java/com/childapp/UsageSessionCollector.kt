@@ -84,41 +84,58 @@ object UsageSessionCollector {
             val events = usm.queryEvents(startTime, endTime)
             val event = UsageEvents.Event()
             val activeStartMap = mutableMapOf<String, Long>()
-            val usageMinutesByPkg = mutableMapOf<String, Int>()
+            val usageSecondsByPkg = mutableMapOf<String, Int>()
+
+            fun recordSession(pkg: String, started: Long, ended: Long) {
+                if (ended <= started) return
+                val durMs = ended - started
+                if (durMs >= 1_000L) {
+                    val secs = maxOf(1, Math.round(durMs / 1000f))
+                    val mins = maxOf(1, Math.round(durMs / 60_000f))
+                    usageSecondsByPkg[pkg] = (usageSecondsByPkg[pkg] ?: 0) + secs
+
+                    val obj = JSONObject().apply {
+                        put("packageName", pkg)
+                        put("startTime", started.toDouble())
+                        put("endTime", ended.toDouble())
+                        put("durationMinutes", mins)
+                        put("durationSeconds", secs)
+                    }
+                    sessionsArray.put(obj)
+                }
+            }
 
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 val pkg = event.packageName ?: continue
                 if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                    activeStartMap[pkg] = event.timeStamp
+                    if (!activeStartMap.containsKey(pkg)) {
+                        activeStartMap[pkg] = event.timeStamp
+                    }
                 } else if (
                     event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
                     event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
                 ) {
                     val started = activeStartMap.remove(pkg)
-                    if (started != null && event.timeStamp > started) {
-                        val durMs = event.timeStamp - started
-                        if (durMs >= 15_000L) {
-                            val mins = Math.max(1, Math.round(durMs / 60_000f))
-                            usageMinutesByPkg[pkg] = (usageMinutesByPkg[pkg] ?: 0) + mins
-
-                            val obj = JSONObject().apply {
-                                put("packageName", pkg)
-                                put("startTime", started.toDouble())
-                                put("endTime", event.timeStamp.toDouble())
-                                put("durationMinutes", mins)
-                            }
-                            sessionsArray.put(obj)
-                        }
+                    if (started != null) {
+                        recordSession(pkg, started, event.timeStamp)
                     }
                 }
             }
 
-            val usageJson = JSONObject()
-            for ((pkg, mins) in usageMinutesByPkg) {
-                usageJson.put(pkg, mins)
+            // Include currently active foreground app session up to right now (real-time 1s accuracy)
+            for ((pkg, started) in activeStartMap) {
+                recordSession(pkg, started, endTime)
             }
-            PolicyStore.updateTodayUsageJson(context, usageJson.toString())
+
+            val usageMinsJson = JSONObject()
+            val usageSecsJson = JSONObject()
+            for ((pkg, secs) in usageSecondsByPkg) {
+                usageSecsJson.put(pkg, secs)
+                usageMinsJson.put(pkg, secs / 60)
+            }
+            PolicyStore.updateTodayUsageJson(context, usageMinsJson.toString())
+            PolicyStore.updateTodayUsageSecondsJson(context, usageSecsJson.toString())
         } catch (_: Exception) {
         }
         return sessionsArray
@@ -139,9 +156,10 @@ object UsageSessionCollector {
             val endTime = nowCal.timeInMillis
 
             val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            val todayDateKey = dayFmt.format(java.util.Date(endTime))
             val coveredPkgDays = HashSet<String>()
 
-            // 1. Granular events for recent days (Android typically retains 7-10 days of raw events)
+            // 1. Granular events for recent days (excluding today, which is synced live by collectTodayUsageSessionsJson)
             val eventDays = minOf(days, 10)
             val eventsStartCal = Calendar.getInstance().apply {
                 add(Calendar.DAY_OF_YEAR, -(eventDays - 1))
@@ -158,7 +176,9 @@ object UsageSessionCollector {
                 events.getNextEvent(event)
                 val pkg = event.packageName ?: continue
                 if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                    activeStartMap[pkg] = event.timeStamp
+                    if (!activeStartMap.containsKey(pkg)) {
+                        activeStartMap[pkg] = event.timeStamp
+                    }
                 } else if (
                     event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
                     event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
@@ -166,9 +186,10 @@ object UsageSessionCollector {
                     val started = activeStartMap.remove(pkg)
                     if (started != null && event.timeStamp > started) {
                         val durMs = event.timeStamp - started
-                        if (durMs >= 15_000L) {
+                        val dateKey = dayFmt.format(java.util.Date(started))
+                        if (dateKey != todayDateKey && durMs >= 1_000L) {
+                            val secs = maxOf(1, Math.round(durMs / 1000f))
                             val mins = maxOf(1, Math.round(durMs / 60_000f))
-                            val dateKey = dayFmt.format(java.util.Date(started))
                             coveredPkgDays.add("$pkg|$dateKey")
 
                             val obj = JSONObject().apply {
@@ -176,6 +197,7 @@ object UsageSessionCollector {
                                 put("startTime", started.toDouble())
                                 put("endTime", event.timeStamp.toDouble())
                                 put("durationMinutes", mins)
+                                put("durationSeconds", secs)
                             }
                             sessionsArray.put(obj)
                         }

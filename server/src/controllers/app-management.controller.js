@@ -432,18 +432,26 @@ export const getAppDetailUsage = async (req, res, next) => {
       }),
     ]);
 
-    // Build 30-day daily breakdown map ("YYYY-MM-DD" -> minutes)
-    const minutesByDate = new Map();
-    let sevenDayTotalMinutes = 0;
-    let thirtyDayTotalMinutes = 0;
+    // Build 30-day daily breakdown map ("YYYY-MM-DD" -> seconds & minutes)
+    const getSessionSeconds = (s) => {
+      if (s.startTime && s.endTime) {
+        const diff = new Date(s.endTime).getTime() - new Date(s.startTime).getTime();
+        if (diff >= 1000) return Math.round(diff / 1000);
+      }
+      return Math.max(0, (Number(s.durationMinutes) || 0) * 60);
+    };
+
+    const secondsByDate = new Map();
+    let sevenDayTotalSeconds = 0;
+    let thirtyDayTotalSeconds = 0;
 
     for (const s of monthlySessions) {
-      const mins = Number(s.durationMinutes) || 0;
-      thirtyDayTotalMinutes += mins;
+      const secs = getSessionSeconds(s);
+      thirtyDayTotalSeconds += secs;
       if (s.date >= sevenDaysAgoStr) {
-        sevenDayTotalMinutes += mins;
+        sevenDayTotalSeconds += secs;
       }
-      minutesByDate.set(s.date, (minutesByDate.get(s.date) || 0) + mins);
+      secondsByDate.set(s.date, (secondsByDate.get(s.date) || 0) + secs);
     }
 
     const dailyBreakdown = [];
@@ -455,10 +463,12 @@ export const getAppDetailUsage = async (req, res, next) => {
         month: "short",
         day: "numeric",
       });
+      const daySecs = secondsByDate.get(ymd) || 0;
       dailyBreakdown.push({
         date: ymd,
         label,
-        minutes: minutesByDate.get(ymd) || 0,
+        minutes: Math.floor(daySecs / 60),
+        seconds: daySecs,
       });
     }
 
@@ -470,12 +480,15 @@ export const getAppDetailUsage = async (req, res, next) => {
         ? monthlySessions.filter((s) => s.date >= sevenDaysAgoStr)
         : daySessions;
 
-    const totalMinutes =
+    const totalSeconds =
       range === "30D"
-        ? thirtyDayTotalMinutes
+        ? thirtyDayTotalSeconds
         : range === "7D"
-        ? sevenDayTotalMinutes
-        : daySessions.reduce((sum, s) => sum + s.durationMinutes, 0);
+        ? sevenDayTotalSeconds
+        : daySessions.reduce((sum, s) => sum + getSessionSeconds(s), 0);
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    const sevenDayTotalMinutes = Math.floor(sevenDayTotalSeconds / 60);
+    const thirtyDayTotalMinutes = Math.floor(thirtyDayTotalSeconds / 60);
 
     const launchCount = activeRangeSessions.length;
     const lastUsedAt =
@@ -489,14 +502,14 @@ export const getAppDetailUsage = async (req, res, next) => {
     const monthlyAverageMinutes = Math.round(thirtyDayTotalMinutes / 30);
 
     const slots = [
-      { label: "08 AM", startHour: 0, endHour: 9, minutes: 0 },
-      { label: "10 AM", startHour: 9, endHour: 11, minutes: 0 },
-      { label: "12 PM", startHour: 11, endHour: 13, minutes: 0 },
-      { label: "02 PM", startHour: 13, endHour: 15, minutes: 0 },
-      { label: "04 PM", startHour: 15, endHour: 17, minutes: 0 },
-      { label: "06 PM", startHour: 17, endHour: 19, minutes: 0 },
-      { label: "08 PM", startHour: 19, endHour: 21, minutes: 0 },
-      { label: "10 PM", startHour: 21, endHour: 24, minutes: 0 },
+      { label: "08 AM", startHour: 0, endHour: 9, seconds: 0 },
+      { label: "10 AM", startHour: 9, endHour: 11, seconds: 0 },
+      { label: "12 PM", startHour: 11, endHour: 13, seconds: 0 },
+      { label: "02 PM", startHour: 13, endHour: 15, seconds: 0 },
+      { label: "04 PM", startHour: 15, endHour: 17, seconds: 0 },
+      { label: "06 PM", startHour: 17, endHour: 19, seconds: 0 },
+      { label: "08 PM", startHour: 19, endHour: 21, seconds: 0 },
+      { label: "10 PM", startHour: 21, endHour: 24, seconds: 0 },
     ];
 
     daySessions.forEach((session) => {
@@ -505,33 +518,41 @@ export const getAppDetailUsage = async (req, res, next) => {
         (slot) => hour >= slot.startHour && hour < slot.endHour,
       );
       if (matchedSlot) {
-        matchedSlot.minutes += session.durationMinutes;
+        matchedSlot.seconds += getSessionSeconds(session);
       }
     });
 
-    const hourlyBreakdown = slots.map(({ label, minutes }) => ({
+    const hourlyBreakdown = slots.map(({ label, seconds }) => ({
       label,
-      minutes,
+      minutes: Math.floor(seconds / 60),
+      seconds,
     }));
 
-    const formattedSessions = activeRangeSessions.slice(0, 60).map((s) => ({
-      id: s.id,
-      date: s.date,
-      startTime: new Date(s.startTime).toLocaleTimeString("en-US", {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-      endTime: new Date(s.endTime).toLocaleTimeString("en-US", {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-      durationMinutes: s.durationMinutes,
-    }));
+    const formattedSessions = activeRangeSessions.slice(0, 60).map((s) => {
+      const durSecs = getSessionSeconds(s);
+      return {
+        id: s.id,
+        date: s.date,
+        startTime: new Date(s.startTime).toLocaleTimeString("en-US", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        }),
+        endTime: new Date(s.endTime).toLocaleTimeString("en-US", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        }),
+        durationMinutes: Math.floor(durSecs / 60),
+        durationSeconds: durSecs,
+      };
+    });
 
     return res.status(200).json({
       success: true,
       data: {
         totalMinutes,
+        totalSeconds,
         dailyAverageMinutes,
         monthlyAverageMinutes,
         thirtyDayTotalMinutes,
@@ -547,6 +568,117 @@ export const getAppDetailUsage = async (req, res, next) => {
     console.error("[getAppDetailUsage ERROR]:", error);
     next(error);
   }
+};
+
+export const upsertAppUsageSessionsAndBuildMaps = async (
+  childDeviceId,
+  sessions,
+) => {
+  const formattedData = sessions
+    .filter((s) => s.packageName && s.startTime && s.endTime)
+    .map((s) => {
+      const start = new Date(s.startTime);
+      const end = new Date(s.endTime);
+      const yyyy = start.getFullYear();
+      const mm = String(start.getMonth() + 1).padStart(2, "0");
+      const dd = String(start.getDate()).padStart(2, "0");
+      const durSecs = Math.max(
+        1,
+        Math.round((end.getTime() - start.getTime()) / 1000),
+      );
+
+      return {
+        childDeviceId,
+        packageName: String(s.packageName),
+        startTime: start,
+        endTime: end,
+        durationMinutes: Math.max(1, Math.round(durSecs / 60)),
+        date: `${yyyy}-${mm}-${dd}`,
+      };
+    });
+
+  if (formattedData.length === 0) {
+    return {
+      syncedCount: 0,
+      todayUsageByPackage: {},
+      todayUsageSecondsByPackage: {},
+    };
+  }
+
+  const now = new Date();
+  const todayDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+
+  await prisma.appUsageSession.createMany({
+    data: formattedData,
+    skipDuplicates: true,
+  });
+
+  const todayIncoming = formattedData.filter((s) => s.date === todayDate);
+  if (todayIncoming.length > 0) {
+    const existingToday = await prisma.appUsageSession.findMany({
+      where: { childDeviceId, date: todayDate },
+      select: { id: true, packageName: true, startTime: true, endTime: true },
+    });
+    const existingMap = new Map(
+      existingToday.map((e) => [
+        `${e.packageName}|${new Date(e.startTime).getTime()}`,
+        e,
+      ]),
+    );
+    const updates = [];
+    for (const inc of todayIncoming) {
+      const match = existingMap.get(
+        `${inc.packageName}|${inc.startTime.getTime()}`,
+      );
+      if (match && inc.endTime.getTime() > new Date(match.endTime).getTime()) {
+        updates.push(
+          prisma.appUsageSession.update({
+            where: { id: match.id },
+            data: {
+              endTime: inc.endTime,
+              durationMinutes: inc.durationMinutes,
+            },
+          }),
+        );
+      }
+    }
+    if (updates.length > 0) {
+      await Promise.all(updates);
+    }
+  }
+
+  const todaySessions = await prisma.appUsageSession.findMany({
+    where: { childDeviceId, date: todayDate },
+    select: {
+      packageName: true,
+      startTime: true,
+      endTime: true,
+      durationMinutes: true,
+    },
+  });
+
+  const todayUsageSecondsByPackage = {};
+  for (const s of todaySessions) {
+    const diff =
+      new Date(s.endTime).getTime() - new Date(s.startTime).getTime();
+    const secs =
+      diff >= 1000
+        ? Math.round(diff / 1000)
+        : Math.max(0, (s.durationMinutes || 0) * 60);
+    todayUsageSecondsByPackage[s.packageName] =
+      (todayUsageSecondsByPackage[s.packageName] || 0) + secs;
+  }
+
+  const todayUsageByPackage = {};
+  for (const [pkg, secs] of Object.entries(todayUsageSecondsByPackage)) {
+    todayUsageByPackage[pkg] = Math.floor(secs / 60);
+  }
+
+  return {
+    syncedCount: formattedData.length,
+    todayUsageByPackage,
+    todayUsageSecondsByPackage,
+  };
 };
 
 /**
@@ -578,43 +710,27 @@ export const syncAppUsageSessions = async (req, res, next) => {
         .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
-    const formattedData = sessions
-      .filter((s) => s.packageName && s.startTime && s.endTime)
-      .map((s) => {
-        const start = new Date(s.startTime);
-        const yyyy = start.getFullYear();
-        const mm = String(start.getMonth() + 1).padStart(2, "0");
-        const dd = String(start.getDate()).padStart(2, "0");
+    const { syncedCount, todayUsageByPackage, todayUsageSecondsByPackage } =
+      await upsertAppUsageSessionsAndBuildMaps(device.id, sessions);
 
-        return {
-          childDeviceId: device.id,
-          packageName: s.packageName,
-          startTime: start,
-          endTime: new Date(s.endTime),
-          durationMinutes: Math.max(
-            1,
-            Math.round(Number(s.durationMinutes) || 1),
-          ),
-          date: `${yyyy}-${mm}-${dd}`,
-        };
-      });
-
-    if (formattedData.length > 0) {
-      await prisma.appUsageSession.createMany({
-        data: formattedData,
-        skipDuplicates: true,
-      });
-
+    if (syncedCount > 0) {
       try {
         const io = getIO();
-        io.to(`parent:${device.parentId}`).emit("parent:usage_synced", {
+        const usagePayload = {
           deviceId: device.id,
-          syncedCount: formattedData.length,
-        });
-        io.to(`parent_${device.parentId}`).emit("parent:usage_synced", {
-          deviceId: device.id,
-          syncedCount: formattedData.length,
-        });
+          hardwareId: device.hardwareId,
+          syncedCount,
+          todayUsageByPackage,
+          todayUsageSecondsByPackage,
+        };
+        io.to(`parent:${device.parentId}`).emit(
+          "parent:usage_synced",
+          usagePayload,
+        );
+        io.to(`parent_${device.parentId}`).emit(
+          "parent:usage_synced",
+          usagePayload,
+        );
       } catch (err) {
         console.warn("[SOCKET WARN] parent:usage_synced:", err.message);
       }
@@ -623,7 +739,11 @@ export const syncAppUsageSessions = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       message: "Usage sessions synced successfully",
-      data: { syncedCount: formattedData.length },
+      data: {
+        syncedCount,
+        todayUsageByPackage,
+        todayUsageSecondsByPackage,
+      },
     });
   } catch (error) {
     console.error("[syncAppUsageSessions ERROR]:", error);
@@ -1363,7 +1483,12 @@ export const getAppLimitRules = async (req, res, next) => {
       }),
       prisma.appUsageSession.findMany({
         where: { childDeviceId: device.id, date: todayStr },
-        select: { packageName: true, durationMinutes: true },
+        select: {
+          packageName: true,
+          startTime: true,
+          endTime: true,
+          durationMinutes: true,
+        },
       }),
       prisma.childDevice.findUnique({
         where: { id: device.id },
@@ -1375,10 +1500,23 @@ export const getAppLimitRules = async (req, res, next) => {
       }),
     ]);
 
-    const todayUsageByPackage = {};
+    const todayUsageSecondsByPackage = {};
     for (const s of todaySessions) {
-      todayUsageByPackage[s.packageName] =
-        (todayUsageByPackage[s.packageName] || 0) + (s.durationMinutes || 0);
+      const diff =
+        s.startTime && s.endTime
+          ? new Date(s.endTime).getTime() - new Date(s.startTime).getTime()
+          : 0;
+      const secs =
+        diff >= 1000
+          ? Math.round(diff / 1000)
+          : Math.max(0, (s.durationMinutes || 0) * 60);
+      todayUsageSecondsByPackage[s.packageName] =
+        (todayUsageSecondsByPackage[s.packageName] || 0) + secs;
+    }
+
+    const todayUsageByPackage = {};
+    for (const [pkg, secs] of Object.entries(todayUsageSecondsByPackage)) {
+      todayUsageByPackage[pkg] = Math.floor(secs / 60);
     }
 
     const {
@@ -1409,6 +1547,7 @@ export const getAppLimitRules = async (req, res, next) => {
         blockedPackages,
         alwaysAllowedPackages,
         todayUsageByPackage,
+        todayUsageSecondsByPackage,
       },
     });
   } catch (error) {

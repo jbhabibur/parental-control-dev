@@ -88,6 +88,8 @@ export const getParentDashboard = async (req, res) => {
               where: { date: todayDate },
               select: {
                 packageName: true,
+                startTime: true,
+                endTime: true,
                 durationMinutes: true,
               },
             },
@@ -167,13 +169,26 @@ export const getParentDashboard = async (req, res) => {
           device.appLimitRules || [],
         ) || {};
 
-        const todayUsageByPackage = {};
+        const todayUsageSecondsByPackage = {};
         if (Array.isArray(device.usageSessions)) {
           for (const session of device.usageSessions) {
-            todayUsageByPackage[session.packageName] =
-              (todayUsageByPackage[session.packageName] || 0) +
-              session.durationMinutes;
+            const diff =
+              session.startTime && session.endTime
+                ? new Date(session.endTime).getTime() -
+                  new Date(session.startTime).getTime()
+                : 0;
+            const secs =
+              diff >= 1000
+                ? Math.round(diff / 1000)
+                : Math.max(0, (session.durationMinutes || 0) * 60);
+            todayUsageSecondsByPackage[session.packageName] =
+              (todayUsageSecondsByPackage[session.packageName] || 0) + secs;
           }
+        }
+
+        const todayUsageByPackage = {};
+        for (const [pkg, secs] of Object.entries(todayUsageSecondsByPackage)) {
+          todayUsageByPackage[pkg] = Math.floor(secs / 60);
         }
 
         const allRequests = Array.isArray(device.permissionRequests)
@@ -351,6 +366,7 @@ export const getParentDashboard = async (req, res) => {
           uninstallUnlocks,
           appLimitRules: device.appLimitRules || [],
           todayUsageByPackage,
+          todayUsageSecondsByPackage,
           safeBrowsingSummary,
         };
       }),

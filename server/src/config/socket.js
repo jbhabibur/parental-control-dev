@@ -8,7 +8,10 @@ import {
   isExemptSystemOrDialerApp,
 } from "../utils/app-policy.helper.js";
 import { cacheDevicePolicy } from "../utils/policy-cache.util.js";
-import { pruneRestrictedPackagesFromLimitRules } from "../controllers/app-management.controller.js";
+import {
+  pruneRestrictedPackagesFromLimitRules,
+  upsertAppUsageSessionsAndBuildMaps,
+} from "../controllers/app-management.controller.js";
 
 let ioInstance = null;
 
@@ -1247,64 +1250,17 @@ const initializeSocket = (httpServer) => {
         }
 
         try {
-          const formattedData = sessions
-            .filter(
-              (session) =>
-                session?.packageName && session?.startTime && session?.endTime,
-            )
-            .map((session) => {
-              const start = new Date(session.startTime);
+          const { syncedCount, todayUsageByPackage, todayUsageSecondsByPackage } =
+            await upsertAppUsageSessionsAndBuildMaps(device.id, sessions);
 
-              const yyyy = start.getFullYear();
-              const mm = String(start.getMonth() + 1).padStart(2, "0");
-              const dd = String(start.getDate()).padStart(2, "0");
-
-              return {
-                childDeviceId: device.id,
-                packageName: String(session.packageName),
-                startTime: start,
-                endTime: new Date(session.endTime),
-                durationMinutes: Math.max(
-                  1,
-                  Math.round(Number(session.durationMinutes) || 1),
-                ),
-                date: `${yyyy}-${mm}-${dd}`,
-              };
-            });
-
-          if (formattedData.length === 0) return;
-
-          await prisma.appUsageSession.createMany({
-            data: formattedData,
-            skipDuplicates: true,
-          });
-
-          const todayDate = getTodayIsoDate();
-
-          const todaySessions = await prisma.appUsageSession.findMany({
-            where: {
-              childDeviceId: device.id,
-              date: todayDate,
-            },
-            select: {
-              packageName: true,
-              durationMinutes: true,
-            },
-          });
-
-          const todayUsageByPackage = {};
-
-          for (const item of todaySessions) {
-            todayUsageByPackage[item.packageName] =
-              (todayUsageByPackage[item.packageName] || 0) +
-              item.durationMinutes;
-          }
+          if (syncedCount === 0) return;
 
           const usagePayload = {
             deviceId: device.id,
             hardwareId: device.hardwareId,
-            syncedCount: formattedData.length,
+            syncedCount,
             todayUsageByPackage,
+            todayUsageSecondsByPackage,
           };
 
           io.to(`parent:${device.parentId}`).emit(
@@ -1317,7 +1273,7 @@ const initializeSocket = (httpServer) => {
           );
 
           console.log(
-            `[SOCKET] Synced ${formattedData.length} usage sessions for ${device.deviceName}`,
+            `[SOCKET] Synced ${syncedCount} usage sessions for ${device.deviceName}`,
           );
         } catch (error) {
           console.error(

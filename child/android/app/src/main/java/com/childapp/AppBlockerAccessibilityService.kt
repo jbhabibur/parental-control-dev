@@ -592,6 +592,8 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             val rulesArray = JSONArray(rulesJson)
             val usageJsonStr = PolicyStore.todayUsageByPackageJson
             val usageMap = JSONObject(usageJsonStr)
+            val usageSecJsonStr = PolicyStore.todayUsageSecondsByPackageJson
+            val usageSecMap = JSONObject(usageSecJsonStr)
 
             val cal = Calendar.getInstance()
             val dayNames = arrayOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
@@ -666,17 +668,17 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     val indObj = rule.optJSONObject("individualLimits")
                     val limitMins = indObj?.optInt(pkg, rule.optInt("totalMinutes", 60))
                         ?: rule.optInt("totalMinutes", 60)
-                    val usedMins = usageMap.optInt(pkg, 0)
-                    if (usedMins >= limitMins) {
+                    val usedSecs = usageSecMap.optInt(pkg, usageMap.optInt(pkg, 0) * 60)
+                    if (usedSecs >= limitMins * 60) {
                         return "Daily time limit reached (${limitMins}m)$zoneSuffix."
                     }
                 } else if (limitType == "TOTAL_TIME") {
                     val totalLimitMins = rule.optInt("totalMinutes", 60)
-                    var groupUsedMins = 0
+                    var groupUsedSecs = 0
                     for (tPkg in targetList) {
-                        groupUsedMins += usageMap.optInt(tPkg, 0)
+                        groupUsedSecs += usageSecMap.optInt(tPkg, usageMap.optInt(tPkg, 0) * 60)
                     }
-                    if (groupUsedMins >= totalLimitMins) {
+                    if (groupUsedSecs >= totalLimitMins * 60) {
                         return "Group daily time limit reached (${totalLimitMins}m)$zoneSuffix."
                     }
                 }

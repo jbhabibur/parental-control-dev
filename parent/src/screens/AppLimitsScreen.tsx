@@ -84,7 +84,7 @@ const rFont = (size: number, screenWidth: number): number => {
 };
 
 const WEEK_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const DURATION_OPTIONS = [15, 30, 45, 60, 90, 120, 180, 240];
+const DURATION_OPTIONS = [1, 15, 30, 45, 60, 90, 120, 180, 240];
 const TIME_SLOTS = [
   '08:00 PM',
   '09:00 PM',

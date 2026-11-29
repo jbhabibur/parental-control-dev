@@ -107,6 +107,10 @@ object PolicyStore {
         private set
 
     @Volatile
+    var todayUsageSecondsByPackageJson: String = "{}"
+        private set
+
+    @Volatile
     var serverBaseUrl: String = "http://localhost:5000/api"
         private set
 
@@ -215,6 +219,7 @@ object PolicyStore {
 
         appLimitRulesJson = prefs.getString("appLimitRulesJson", "[]") ?: "[]"
         todayUsageByPackageJson = prefs.getString("todayUsageByPackageJson", "{}") ?: "{}"
+        todayUsageSecondsByPackageJson = prefs.getString("todayUsageSecondsByPackageJson", "{}") ?: "{}"
 
         val defaultUrl = getDefaultServerBaseUrl(context)
         val savedUrl = prefs.getString("serverBaseUrl", defaultUrl) ?: defaultUrl
@@ -1243,6 +1248,16 @@ object PolicyStore {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putString("todayUsageByPackageJson", usageJson)
+            .commit()
+    }
+
+    @Synchronized
+    fun updateTodayUsageSecondsJson(context: Context, usageSecondsJson: String) {
+        ensureInitialized(context)
+        todayUsageSecondsByPackageJson = usageSecondsJson
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("todayUsageSecondsByPackageJson", usageSecondsJson)
             .commit()
     }
 
