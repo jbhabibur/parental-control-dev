@@ -246,7 +246,6 @@ export const getParentDashboard = async (req, res) => {
           (r) => r.type === "WEBSITE_ACCESS" && r.status === "PENDING",
         ).length;
         const safeBrowsingSummary = {
-          filterMode: _sbCfg?.filterMode || "BLOCKLIST",
           safeSearchEnabled: Boolean(_sbCfg?.safeSearchEnabled ?? true),
           externalBrowserProtection: Boolean(_sbCfg?.externalBrowserProtection ?? true),
           blockExternalBrowsers: Boolean(_sbCfg?.blockExternalBrowsers ?? false),

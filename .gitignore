@@ -4,10 +4,13 @@
 # Build outputs
 **/dist/
 **/build/
+**/.next/
+**/out/
 **/.expo/
 **/android/.gradle/
 **/android/app/build/
 **/ios/Pods/
+**/*.tsbuildinfo
 
 # Environment secrets
 **/.env

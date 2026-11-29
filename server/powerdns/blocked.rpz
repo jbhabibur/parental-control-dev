@@ -1,0 +1,18 @@
+$TTL 60
+@       IN SOA  localhost. root.localhost. (
+                2026112901 ; Serial
+                3600       ; Refresh
+                600        ; Retry
+                86400      ; Expire
+                60 )       ; Minimum TTL
+        IN NS   localhost.
+
+; Sinkhole prohibited domains to 0.0.0.0 (or CNAME . for NXDOMAIN)
+*.pornhub.com       IN A 0.0.0.0
+pornhub.com         IN A 0.0.0.0
+*.xvideos.com       IN A 0.0.0.0
+xvideos.com         IN A 0.0.0.0
+*.1xbet.com         IN A 0.0.0.0
+1xbet.com           IN A 0.0.0.0
+*.bet365.com        IN A 0.0.0.0
+bet365.com          IN A 0.0.0.0

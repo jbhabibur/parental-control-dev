@@ -118,14 +118,13 @@ export const buildSafeBrowsingPolicyPayload = async (childDeviceId) => {
     select: { packageName: true },
   });
 
-  const activeCategoryKeywords = [];
-  if (config.blockAdult) activeCategoryKeywords.push(...CATEGORY_PATTERNS.ADULT);
-  if (config.blockGambling)
-    activeCategoryKeywords.push(...CATEGORY_PATTERNS.GAMBLING);
-  if (config.blockMalware)
-    activeCategoryKeywords.push(...CATEGORY_PATTERNS.MALWARE);
-  if (config.blockPhishing)
-    activeCategoryKeywords.push(...CATEGORY_PATTERNS.PHISHING);
+  // Default prohibited categories are ALWAYS blocked by default (cannot be bypassed)
+  const activeCategoryKeywords = [
+    ...CATEGORY_PATTERNS.ADULT,
+    ...CATEGORY_PATTERNS.GAMBLING,
+    ...CATEGORY_PATTERNS.MALWARE,
+    ...CATEGORY_PATTERNS.PHISHING,
+  ];
   if (config.blockSocialMedia)
     activeCategoryKeywords.push(...CATEGORY_PATTERNS.SOCIAL);
 
@@ -166,7 +165,6 @@ export const broadcastSafeBrowsingPolicy = async (req, childDevice) => {
     if (childDevice.parentId) {
       const parentSummary = {
         deviceId: childDevice.id,
-        filterMode: policy.config?.filterMode || "BLOCKLIST",
         safeSearchEnabled: Boolean(policy.config?.safeSearchEnabled ?? true),
         externalBrowserProtection: Boolean(policy.config?.externalBrowserProtection ?? true),
         blockExternalBrowsers: Boolean(policy.config?.blockExternalBrowsers ?? false),
@@ -274,7 +272,6 @@ export const updateSafeBrowsingConfig = async (req, res, next) => {
     }
 
     const allowedFields = [
-      "filterMode",
       "safeSearchEnabled",
       "blockAdult",
       "blockGambling",
@@ -592,17 +589,6 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
       });
     }
 
-    if (config.filterMode === "WHITELIST_ONLY") {
-      return res.status(200).json({
-        success: true,
-        allowed: false,
-        domain,
-        category: "WHITELIST_ONLY",
-        reason: "Only Parent-approved websites are allowed",
-        dnsProvider: config.dnsProvider,
-      });
-    }
-
     const detectedCat = detectDomainCategory(domain, url);
     const matchedKeyword = activeCategoryKeywords.some(
       (kw) => domain.includes(kw) || String(url).toLowerCase().includes(kw),
@@ -660,6 +646,78 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
       category: detectedCat,
       dnsProvider: config.dnsProvider,
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/safe-browsing/:deviceId/test-dns (Parent Auth)
+export const testPowerDnsConnection = async (req, res, next) => {
+  try {
+    const { deviceId } = req.params;
+    const { dohEndpoint } = req.body;
+    const parentId = req.parent?.id || req.user?.id;
+
+    const device = await prisma.childDevice.findFirst({
+      where: { id: deviceId, parentId },
+      select: { id: true },
+    });
+    if (!device) {
+      return res.status(404).json({
+        success: false,
+        message: "Child device not found.",
+      });
+    }
+
+    const endpoint = String(dohEndpoint || "").trim();
+    if (!endpoint || !/^https?:\/\//i.test(endpoint)) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid DoH endpoint URL (https://...) is required.",
+      });
+    }
+
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    try {
+      const testUrl = `${endpoint}?name=example.com&type=A`;
+      const dohRes = await fetch(testUrl, {
+        headers: { Accept: "application/dns-json" },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      const latencyMs = Date.now() - startedAt;
+
+      if (!dohRes.ok) {
+        return res.status(200).json({
+          success: false,
+          connected: false,
+          statusCode: dohRes.status,
+          latencyMs,
+          message: `PowerDNS DoH responded with HTTP ${dohRes.status}`,
+        });
+      }
+
+      const data = await dohRes.json().catch(() => null);
+      return res.status(200).json({
+        success: true,
+        connected: true,
+        latencyMs,
+        dnsStatus: data?.Status ?? null,
+        message: `Connected to PowerDNS DoH (${latencyMs}ms)`,
+      });
+    } catch (err) {
+      clearTimeout(timeout);
+      return res.status(200).json({
+        success: false,
+        connected: false,
+        message:
+          err?.name === "AbortError"
+            ? "Connection timed out after 4 seconds."
+            : err?.message || "Could not reach PowerDNS DoH endpoint.",
+      });
+    }
   } catch (error) {
     next(error);
   }

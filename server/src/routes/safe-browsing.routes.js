@@ -9,6 +9,7 @@ import {
   logBrowsingHistory,
   getBrowsingHistory,
   checkDnsAndUrlPolicy,
+  testPowerDnsConnection,
 } from "../controllers/safe-browsing.controller.js";
 
 const safeBrowsingRouter = express.Router();
@@ -21,6 +22,7 @@ safeBrowsingRouter.post("/dns-check", checkDnsAndUrlPolicy);
 // Parent authenticated endpoints
 safeBrowsingRouter.get("/:deviceId/policy", protectParent, getParentSafeBrowsingPolicy);
 safeBrowsingRouter.patch("/:deviceId/config", protectParent, updateSafeBrowsingConfig);
+safeBrowsingRouter.post("/:deviceId/test-dns", protectParent, testPowerDnsConnection);
 safeBrowsingRouter.post("/:deviceId/rules", protectParent, upsertWebsiteRule);
 safeBrowsingRouter.delete("/:deviceId/rules/:ruleId", protectParent, deleteWebsiteRule);
 safeBrowsingRouter.get("/:deviceId/history", protectParent, getBrowsingHistory);

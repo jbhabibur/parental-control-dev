@@ -1104,7 +1104,6 @@ object PolicyStore {
     @Synchronized
     fun applySafeBrowsingJson(context: Context, data: JSONObject) {
         val cfg = data.optJSONObject("config")
-        val mode = cfg?.optString("filterMode", "BLOCKLIST") ?: "BLOCKLIST"
         val extProt = cfg?.optBoolean("externalBrowserProtection", true) ?: true
         val blkExt = cfg?.optBoolean("blockExternalBrowsers", false) ?: false
         val blkIncog = cfg?.optBoolean("blockIncognitoAndDoh", true) ?: true
@@ -1115,7 +1114,6 @@ object PolicyStore {
         val nextAllowed = jsonArrayToSet(data.optJSONArray("allowedDomains"))
         val nextKeywords = jsonArrayToSet(data.optJSONArray("activeCategoryKeywords"))
 
-        safeBrowsingFilterMode = mode
         externalBrowserProtection = extProt
         blockExternalBrowsers = blkExt
         blockIncognitoAndDoh = blkIncog
@@ -1127,7 +1125,6 @@ object PolicyStore {
 
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
-            .putString("safeBrowsingFilterMode", mode)
             .putBoolean("externalBrowserProtection", extProt)
             .putBoolean("blockExternalBrowsers", blkExt)
             .putBoolean("blockIncognitoAndDoh", blkIncog)
@@ -1230,9 +1227,6 @@ object PolicyStore {
         }
         if (blockedDomains.any { domain == it || domain.endsWith(".$it") }) {
             return "This website ($domain) is blocked by Parent Website Restrictions."
-        }
-        if (safeBrowsingFilterMode == "WHITELIST_ONLY") {
-            return "Only Parent-approved websites are allowed ($domain)."
         }
         val lowerFull = rawUrlOrDomain.lowercase()
         if (categoryKeywords.any { domain.contains(it) || lowerFull.contains(it) }) {

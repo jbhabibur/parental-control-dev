@@ -46,11 +46,6 @@ enum WebsiteRuleType {
   ALLOW
 }
 
-enum SafeBrowsingFilterMode {
-  BLOCKLIST
-  WHITELIST_ONLY
-}
-
 enum RequestStatus {
   PENDING
   APPROVED
@@ -234,7 +229,6 @@ model SafeBrowsingConfig {
   id                        String                 @id @default(uuid())
   childDeviceId             String                 @unique
   childDevice               ChildDevice            @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
-  filterMode                SafeBrowsingFilterMode @default(BLOCKLIST)
   safeSearchEnabled         Boolean                @default(true)
   blockAdult                Boolean                @default(true)
   blockGambling             Boolean                @default(true)

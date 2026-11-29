@@ -5,7 +5,6 @@ export interface SafeBrowsingPolicyData {
   hardwareId: string;
   deviceName: string;
   config: {
-    filterMode: 'BLOCKLIST' | 'WHITELIST_ONLY';
     safeSearchEnabled: boolean;
     blockAdult: boolean;
     blockGambling: boolean;
@@ -126,19 +125,21 @@ export const evaluateUrlLocally = (
   policy: SafeBrowsingPolicyData | null,
 ): FilterResult => {
   const lower = url.toLowerCase().trim();
+  if (lower.startsWith('blob:') || lower.startsWith('data:')) {
+    return { allowed: true, domain: '' };
+  }
   if (
     lower.startsWith('javascript:') ||
     lower.startsWith('file:') ||
-    lower.startsWith('data:') ||
     lower.startsWith('view-source:') ||
-    lower.startsWith('blob:') ||
-    lower.startsWith('intent:')
+    lower.startsWith('intent:') ||
+    lower.startsWith('vnd.youtube:')
   ) {
     return {
       allowed: false,
       domain: 'unsafe-scheme',
       category: 'NETWORK_PROTECTION',
-      reason: 'Unsafe URL scheme blocked by Network Protection.',
+      reason: 'External app / unsafe URL scheme blocked by Network Protection.',
     };
   }
 
@@ -189,8 +190,23 @@ export const evaluateUrlLocally = (
 
   if (!policy) return { allowed: true, domain };
 
+  const isYouTubeAllowed = policy.allowedDomains.some(
+    d => d === 'youtube.com' || d.endsWith('.youtube.com'),
+  );
+  const youtubeCompanionDomains = [
+    'youtu.be',
+    'youtube-nocookie.com',
+    'googlevideo.com',
+    'ytimg.com',
+    'ggpht.com',
+  ];
+
   if (
-    policy.allowedDomains.some(d => domain === d || domain.endsWith(`.${d}`))
+    policy.allowedDomains.some(d => domain === d || domain.endsWith(`.${d}`)) ||
+    (isYouTubeAllowed &&
+      youtubeCompanionDomains.some(
+        d => domain === d || domain.endsWith(`.${d}`),
+      ))
   ) {
     return { allowed: true, domain };
   }
@@ -203,15 +219,6 @@ export const evaluateUrlLocally = (
       domain,
       category: 'CUSTOM_BLOCK',
       reason: `${domain} is blocked by Parent Website Restrictions.`,
-    };
-  }
-
-  if (policy.config.filterMode === 'WHITELIST_ONLY') {
-    return {
-      allowed: false,
-      domain,
-      category: 'WHITELIST_ONLY',
-      reason: `Only Parent-approved websites are allowed (${domain}).`,
     };
   }
 
