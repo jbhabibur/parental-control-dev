@@ -19,6 +19,14 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
+import {
+  Zap,
+  CheckCircle2,
+  AlertCircle,
+  X,
+  Server,
+  Lock,
+} from 'lucide-react-native';
 import apiClient from '../api/client';
 import { socket, connectParentSocket } from '../services/socketService';
 import { RootStackParamList } from '../navigation/AppNavigator';
@@ -240,6 +248,11 @@ export default function WebsiteRestrictionsScreen({
   );
   const [respondingId, setRespondingId] = useState<string | null>(null);
   const [modeTrackWidth, setModeTrackWidth] = useState(0);
+  const [dnsTestResult, setDnsTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    latencyMs?: number;
+  } | null>(null);
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const scrollViewRef = useRef<any>(null);
@@ -434,33 +447,99 @@ export default function WebsiteRestrictionsScreen({
     }
   };
 
+  const extractHostname = (urlStr: string): string => {
+    const trimmed = urlStr.trim();
+    if (!trimmed) return '';
+    return trimmed
+      .replace(/^https?:\/\//i, '')
+      .split('/')[0]
+      .split(':')[0]
+      .trim();
+  };
+
   const handleTestDns = async () => {
     const rawDoh = dohInput.trim();
     if (!rawDoh) {
-      Alert.alert('Missing Endpoint', 'Enter your ISP PowerDNS DoH endpoint first.');
+      setDnsTestResult({
+        ok: false,
+        message: 'Enter your ISP PowerDNS DoH endpoint first.',
+      });
       return;
     }
     const normalizedDoh = /^https?:\/\//i.test(rawDoh)
       ? rawDoh
       : `https://${rawDoh}`;
     setTestingDns(true);
+    setDnsTestResult(null);
     try {
       const res = await apiClient.post(`/safe-browsing/${device.id}/test-dns`, {
         dohEndpoint: normalizedDoh,
       });
       if (res.data?.connected) {
-        Alert.alert('PowerDNS Connected', res.data.message || 'DoH endpoint is reachable.');
+        setDnsTestResult({
+          ok: true,
+          latencyMs: res.data?.latencyMs,
+          message: res.data.message || 'DoH endpoint is reachable.',
+        });
       } else {
-        Alert.alert('Connection Failed', res.data?.message || 'Could not reach PowerDNS DoH endpoint.');
+        setDnsTestResult({
+          ok: false,
+          latencyMs: res.data?.latencyMs,
+          message:
+            res.data?.message || 'Could not reach PowerDNS DoH endpoint.',
+        });
       }
     } catch (err: any) {
-      Alert.alert(
-        'Test Failed',
-        err?.response?.data?.message || 'Could not test PowerDNS connection.',
-      );
+      setDnsTestResult({
+        ok: false,
+        message:
+          err?.response?.data?.message || 'Could not test PowerDNS connection.',
+      });
     } finally {
       setTestingDns(false);
     }
+  };
+
+  const handleDisconnectDns = () => {
+    Alert.alert(
+      'Disconnect PowerDNS?',
+      'This will clear your ISP DoH & Private DNS settings and revert to default filtering.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Disconnect',
+          style: 'destructive',
+          onPress: async () => {
+            setSaving(true);
+            try {
+              const res = await apiClient.patch(
+                `/safe-browsing/${device.id}/config`,
+                {
+                  dnsProvider: 'SYSTEM_DEFAULT',
+                  dohEndpoint: null,
+                  dotHostname: null,
+                },
+              );
+              if (res.data?.data) {
+                setConfig(prev => ({ ...prev, ...res.data.data }));
+              }
+              setDohInput('');
+              setDotInput('');
+              setDnsTestResult(null);
+              await fetchPolicy({ silent: true });
+            } catch (err: any) {
+              Alert.alert(
+                'Error',
+                err?.response?.data?.message ||
+                  'Failed to disconnect PowerDNS.',
+              );
+            } finally {
+              setSaving(false);
+            }
+          },
+        },
+      ],
+    );
   };
 
   const handleSaveDns = async () => {
@@ -789,91 +868,222 @@ export default function WebsiteRestrictionsScreen({
         <AnimatedSectionCard index={2} style={styles.card}>
           <View style={styles.sectionHeader}>
             <View style={[styles.iconBadge, { backgroundColor: '#EFF6FF' }]}>
-              <Text style={styles.iconBadgeText}>⚡</Text>
+              <Zap size={18} color="#2563EB" strokeWidth={2.2} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.sectionTitle}>
-                ISP PowerDNS Connect
-              </Text>
+              <Text style={styles.sectionTitle}>ISP PowerDNS Connect</Text>
               <Text style={styles.sectionCaption}>
-                Connect your ISP PowerDNS (DoH / DoT) resolver for network-level filtering
+                Network-level DNS filtering via your ISP PowerDNS resolver
               </Text>
             </View>
             <View
-              style={{
-                backgroundColor: config.dohEndpoint || config.dotHostname ? '#DCFCE7' : '#F1F5F9',
-                paddingHorizontal: 8,
-                paddingVertical: 4,
-                borderRadius: 999,
-              }}
+              style={[
+                styles.dnsStatusBadge,
+                {
+                  backgroundColor:
+                    config.dohEndpoint || config.dotHostname
+                      ? '#DCFCE7'
+                      : '#F1F5F9',
+                },
+              ]}
             >
+              <View
+                style={[
+                  styles.dnsStatusDot,
+                  {
+                    backgroundColor:
+                      config.dohEndpoint || config.dotHostname
+                        ? '#16A34A'
+                        : '#94A3B8',
+                  },
+                ]}
+              />
               <Text
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: '800',
-                  color: config.dohEndpoint || config.dotHostname ? '#15803D' : '#64748B',
-                }}
+                style={[
+                  styles.dnsStatusText,
+                  {
+                    color:
+                      config.dohEndpoint || config.dotHostname
+                        ? '#15803D'
+                        : '#64748B',
+                  },
+                ]}
               >
-                {config.dohEndpoint || config.dotHostname ? 'CONNECTED' : 'OPTIONAL'}
+                {config.dohEndpoint || config.dotHostname
+                  ? 'CONNECTED'
+                  : 'OPTIONAL'}
               </Text>
             </View>
           </View>
 
-          <Text style={styles.inputLabel}>ISP PowerDNS DoH Endpoint</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="https://dns.your-isp.net/dns-query"
-            placeholderTextColor="#94A3B8"
-            value={dohInput}
-            onChangeText={setDohInput}
-            autoCapitalize="none"
-            onFocus={() => {
-              setTimeout(() => {
-                scrollViewRef.current?.scrollToEnd({ animated: true });
-              }, 140);
-            }}
-          />
+          {(config.dohEndpoint || config.dotHostname) && (
+            <View style={styles.activeDnsBox}>
+              <View style={styles.activeDnsHeader}>
+                <Text style={styles.activeDnsTitle}>Active Configuration</Text>
+                <TouchableOpacity
+                  onPress={handleDisconnectDns}
+                  disabled={saving || testingDns}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Text style={styles.disconnectLink}>Disconnect</Text>
+                </TouchableOpacity>
+              </View>
+              {!!config.dohEndpoint && (
+                <Text style={styles.activeDnsItem} numberOfLines={1}>
+                  DoH: {config.dohEndpoint}
+                </Text>
+              )}
+              {!!config.dotHostname && (
+                <Text style={styles.activeDnsItem} numberOfLines={1}>
+                  DoT: {config.dotHostname}
+                </Text>
+              )}
+            </View>
+          )}
 
-          <Text style={styles.inputLabel}>
-            Android Private DNS (DoT Hostname)
+          <View style={styles.dnsLabelRow}>
+            <View style={styles.dnsLabelLeft}>
+              <Server size={13} color="#475569" />
+              <Text style={styles.dnsFieldLabel}>DoH Endpoint</Text>
+            </View>
+            <View style={styles.dnsTagPill}>
+              <Text style={styles.dnsTagText}>SafeBrowser</Text>
+            </View>
+          </View>
+          <View style={styles.inputWrapper}>
+            <TextInput
+              style={styles.inputInner}
+              placeholder="https://dns.your-isp.net/dns-query"
+              placeholderTextColor="#94A3B8"
+              value={dohInput}
+              onChangeText={val => {
+                setDohInput(val);
+                if (dnsTestResult) setDnsTestResult(null);
+              }}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              onFocus={() => {
+                setTimeout(() => {
+                  scrollViewRef.current?.scrollToEnd({ animated: true });
+                }, 140);
+              }}
+            />
+            {!!dohInput && (
+              <TouchableOpacity
+                onPress={() => {
+                  setDohInput('');
+                  setDnsTestResult(null);
+                }}
+                style={styles.clearInputBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <X size={15} color="#64748B" />
+              </TouchableOpacity>
+            )}
+          </View>
+          <Text style={styles.dnsHelperText}>
+            Filters domains inside SafeBrowser using your ISP&apos;s DNS-over-HTTPS.
           </Text>
-          <TextInput
-            style={styles.input}
-            placeholder="dns.your-isp.net"
-            placeholderTextColor="#94A3B8"
-            value={dotInput}
-            onChangeText={setDotInput}
-            autoCapitalize="none"
-            onFocus={() => {
-              setTimeout(() => {
-                scrollViewRef.current?.scrollToEnd({ animated: true });
-              }, 140);
-            }}
-          />
 
-          <View style={{ flexDirection: 'row', gap: 10 }}>
-            <TouchableOpacity
+          <View style={styles.dnsLabelRow}>
+            <View style={styles.dnsLabelLeft}>
+              <Lock size={13} color="#475569" />
+              <Text style={styles.dnsFieldLabel}>Private DNS (DoT Hostname)</Text>
+            </View>
+            {!!extractHostname(dohInput) && !dotInput.trim() ? (
+              <TouchableOpacity
+                onPress={() => setDotInput(extractHostname(dohInput))}
+                style={[styles.dnsTagPill, { backgroundColor: '#EFF6FF' }]}
+              >
+                <Text style={[styles.dnsTagText, { color: '#2563EB' }]}>
+                  Use DoH host
+                </Text>
+              </TouchableOpacity>
+            ) : (
+              <View style={styles.dnsTagPill}>
+                <Text style={styles.dnsTagText}>System-wide</Text>
+              </View>
+            )}
+          </View>
+          <View style={styles.inputWrapper}>
+            <TextInput
+              style={styles.inputInner}
+              placeholder="dns.your-isp.net"
+              placeholderTextColor="#94A3B8"
+              value={dotInput}
+              onChangeText={setDotInput}
+              autoCapitalize="none"
+              autoCorrect={false}
+              onFocus={() => {
+                setTimeout(() => {
+                  scrollViewRef.current?.scrollToEnd({ animated: true });
+                }, 140);
+              }}
+            />
+            {!!dotInput && (
+              <TouchableOpacity
+                onPress={() => setDotInput('')}
+                style={styles.clearInputBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <X size={15} color="#64748B" />
+              </TouchableOpacity>
+            )}
+          </View>
+          <Text style={styles.dnsHelperText}>
+            Applies Android Private DNS across all apps &amp; external browsers.
+          </Text>
+
+          {dnsTestResult && (
+            <View
               style={[
-                styles.saveDnsBtn,
-                { flex: 1, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE' },
+                styles.dnsTestBanner,
+                dnsTestResult.ok
+                  ? styles.dnsTestBannerOk
+                  : styles.dnsTestBannerErr,
               ]}
+            >
+              {dnsTestResult.ok ? (
+                <CheckCircle2 size={16} color="#15803D" />
+              ) : (
+                <AlertCircle size={16} color="#DC2626" />
+              )}
+              <Text
+                style={[
+                  styles.dnsTestBannerText,
+                  { color: dnsTestResult.ok ? '#166534' : '#991B1B' },
+                ]}
+              >
+                {dnsTestResult.message}
+              </Text>
+            </View>
+          )}
+
+          <View style={styles.dnsBtnRow}>
+            <TouchableOpacity
+              style={styles.testDnsBtn}
               onPress={handleTestDns}
               disabled={testingDns || saving}
               activeOpacity={0.85}
             >
-              <Text style={[styles.saveDnsBtnText, { color: '#1D4ED8' }]}>
-                {testingDns ? 'Testing...' : 'Test DoH'}
-              </Text>
+              {testingDns ? (
+                <ActivityIndicator size="small" color="#1D4ED8" />
+              ) : (
+                <Text style={styles.testDnsBtnText}>Test DoH</Text>
+              )}
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.saveDnsBtn, { flex: 1.5 }]}
+              style={styles.saveDnsPrimaryBtn}
               onPress={handleSaveDns}
               disabled={saving || testingDns}
               activeOpacity={0.85}
             >
-              <Text style={styles.saveDnsBtnText}>
-                {saving ? 'Connecting...' : 'Save & Connect'}
-              </Text>
+              {saving ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={styles.saveDnsBtnText}>Save &amp; Connect</Text>
+              )}
             </TouchableOpacity>
           </View>
         </AnimatedSectionCard>
@@ -1084,6 +1294,129 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   saveDnsBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+  dnsStatusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  dnsStatusDot: { width: 6, height: 6, borderRadius: 3 },
+  dnsStatusText: { fontSize: 10.5, fontWeight: '800', letterSpacing: 0.3 },
+  activeDnsBox: {
+    marginTop: 12,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 4,
+  },
+  activeDnsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+  },
+  activeDnsTitle: { fontSize: 11.5, fontWeight: '800', color: '#166534' },
+  disconnectLink: { fontSize: 11.5, fontWeight: '700', color: '#DC2626' },
+  activeDnsItem: { fontSize: 12, fontWeight: '600', color: '#15803D' },
+  dnsLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 14,
+    marginBottom: 6,
+  },
+  dnsLabelLeft: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  dnsFieldLabel: { fontSize: 12.5, fontWeight: '700', color: '#334155' },
+  dnsTagPill: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 6,
+  },
+  dnsTagText: { fontSize: 10.5, fontWeight: '700', color: '#64748B' },
+  inputWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+  },
+  inputInner: {
+    flex: 1,
+    paddingVertical: 11,
+    fontSize: 13.5,
+    color: '#0F172A',
+  },
+  clearInputBtn: {
+    padding: 4,
+    marginLeft: 4,
+  },
+  dnsHelperText: {
+    fontSize: 11.5,
+    color: '#64748B',
+    marginTop: 5,
+    lineHeight: 16,
+  },
+  dnsTestBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  dnsTestBannerOk: {
+    backgroundColor: '#F0FDF4',
+    borderColor: '#BBF7D0',
+  },
+  dnsTestBannerErr: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+  },
+  dnsTestBannerText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  dnsBtnRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 16,
+  },
+  testDnsBtn: {
+    flex: 1,
+    minHeight: 46,
+    borderRadius: 12,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  testDnsBtnText: { color: '#1D4ED8', fontWeight: '700', fontSize: 13.5 },
+  saveDnsPrimaryBtn: {
+    flex: 1.5,
+    minHeight: 46,
+    borderRadius: 12,
+    backgroundColor: '#2563EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#2563EB',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.22,
+    shadowRadius: 8,
+    elevation: 3,
+  },
   modeTrack: {
     flexDirection: 'row',
     backgroundColor: '#F1F5F9',

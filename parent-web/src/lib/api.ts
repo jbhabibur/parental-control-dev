@@ -44,7 +44,7 @@ const isFailoverEligibleError = (err: AxiosError) => {
 
 const apiClient = axios.create({
   baseURL: `${activeServerUrl}/api`,
-  timeout: 15000,
+  timeout: 45000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -63,7 +63,13 @@ apiClient.interceptors.request.use(config => {
 });
 
 apiClient.interceptors.response.use(
-  res => res,
+  res => {
+    const succeededBase = (res.config.baseURL || '').replace(/\/api\/?$/, '');
+    if (succeededBase && SERVER_URLS.includes(succeededBase)) {
+      setActiveServerUrl(succeededBase);
+    }
+    return res;
+  },
   async err => {
     const config = err?.config as RetryableRequestConfig | undefined;
 
@@ -75,7 +81,6 @@ apiClient.interceptors.response.use(
       if (nextUrl) {
         config._triedServerUrls = [...tried, nextUrl];
         config.baseURL = `${nextUrl}/api`;
-        setActiveServerUrl(nextUrl);
         return apiClient.request(config);
       }
     }

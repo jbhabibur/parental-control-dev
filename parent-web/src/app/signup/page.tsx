@@ -3,32 +3,74 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Shield, Mail, Lock, User } from 'lucide-react';
+import { Shield, Mail, Lock } from 'lucide-react';
 import apiClient from '@/lib/api';
+
+// Generate or retrieve a persistent device ID for the browser to satisfy backend hardwareId check
+const getWebHardwareId = (): string => {
+  if (typeof window === 'undefined') return 'web-ssr-fallback';
+  let hwId = localStorage.getItem('parent_web_hardware_id');
+  if (!hwId) {
+    hwId = `web-${crypto.randomUUID()}`;
+    localStorage.setItem('parent_web_hardware_id', hwId);
+  }
+  return hwId;
+};
+
+// Match exact backend password complexity validation
+const isValidPassword = (password: string): boolean => {
+  if (!password || password.length < 8) return false;
+
+  const hasLetter = /[a-zA-Z]/.test(password);
+  const hasNumber = /[0-9]/.test(password);
+  const hasSymbol = /[^a-zA-Z0-9]/.test(password);
+
+  const criteriaMet = [hasLetter, hasNumber, hasSymbol].filter(Boolean).length;
+  return criteriaMet >= 2;
+};
 
 export default function SignUpPage() {
   const router = useRouter();
-  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!name.trim() || !email.trim() || password.length < 6) {
-      setError('Name, valid email, and at least 6-character password are required.');
+
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (!normalizedEmail || !password || !confirmPassword) {
+      setError('Email, password, and confirm password are required.');
       return;
     }
+
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+
+    if (!isValidPassword(password)) {
+      setError(
+        'Password must be at least 8 characters and contain at least two of: Letters, Numbers, and Symbols.'
+      );
+      return;
+    }
+
     setLoading(true);
     try {
       await apiClient.post('/parent-auth/signup', {
-        name: name.trim(),
-        email: email.trim().toLowerCase(),
+        email: normalizedEmail,
         password,
+        confirmPassword,
+        hardwareId: getWebHardwareId(),
+        deviceModel: typeof navigator !== 'undefined' ? navigator.userAgent : 'Web Browser',
       });
-      router.push(`/verify-otp?email=${encodeURIComponent(email.trim().toLowerCase())}`);
+
+      router.push(`/verify-otp?email=${encodeURIComponent(normalizedEmail)}`);
     } catch (err: any) {
       setError(err?.response?.data?.message || 'Sign up failed. Please try again.');
     } finally {
@@ -58,23 +100,6 @@ export default function SignUpPage() {
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
-              Full Name
-            </label>
-            <div className="relative">
-              <User className="absolute left-3.5 top-3.5 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={e => setName(e.target.value)}
-                placeholder="Parent Name"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-4 py-3 text-sm text-slate-900 outline-none focus:border-[#3563F6] focus:bg-white transition"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
               Email Address
             </label>
             <div className="relative">
@@ -99,10 +124,28 @@ export default function SignUpPage() {
               <input
                 type="password"
                 required
-                minLength={6}
+                minLength={8}
                 value={password}
                 onChange={e => setPassword(e.target.value)}
-                placeholder="Min 6 characters"
+                placeholder="Min 8 chars (letters, numbers/symbols)"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-4 py-3 text-sm text-slate-900 outline-none focus:border-[#3563F6] focus:bg-white transition"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+              Confirm Password
+            </label>
+            <div className="relative">
+              <Lock className="absolute left-3.5 top-3.5 h-4 w-4 text-slate-400" />
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={confirmPassword}
+                onChange={e => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter your password"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-4 py-3 text-sm text-slate-900 outline-none focus:border-[#3563F6] focus:bg-white transition"
               />
             </div>

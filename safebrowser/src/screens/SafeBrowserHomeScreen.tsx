@@ -525,7 +525,8 @@ export default function SafeBrowserHomeScreen({
 
               <Text style={styles.blockedReason}>{blockedState.reason}</Text>
 
-              {blockedState.category !== 'CUSTOM_BLOCK' ? (
+              {blockedState.category !== 'CUSTOM_BLOCK' &&
+                blockedState.category !== 'WHITELIST_ONLY' ? (
                 <View style={styles.statusBannerRejected}>
                   <XCircle size={16} color="#B91C1C" strokeWidth={2.2} />
                   <Text style={styles.statusBannerRejectedText}>

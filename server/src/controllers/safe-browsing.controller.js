@@ -293,6 +293,41 @@ export const updateSafeBrowsingConfig = async (req, res, next) => {
       }
     }
 
+    if (updateData.dohEndpoint !== undefined) {
+      const rawDoh = String(updateData.dohEndpoint ?? "").trim();
+      if (!rawDoh) {
+        updateData.dohEndpoint = null;
+      } else {
+        try {
+          const parsed = new URL(
+            /^https?:\/\//i.test(rawDoh) ? rawDoh : `https://${rawDoh}`,
+          );
+          if (!["http:", "https:"].includes(parsed.protocol)) {
+            return res.status(400).json({
+              success: false,
+              message: "DoH endpoint must use http:// or https://.",
+            });
+          }
+          updateData.dohEndpoint = parsed.toString();
+        } catch {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid DoH endpoint URL.",
+          });
+        }
+      }
+    }
+
+    if (updateData.dotHostname !== undefined) {
+      const rawDot = String(updateData.dotHostname ?? "")
+        .trim()
+        .replace(/^https?:\/\//i, "")
+        .split("/")[0]
+        .split(":")[0]
+        .trim();
+      updateData.dotHostname = rawDot || null;
+    }
+
     const config = await prisma.safeBrowsingConfig.upsert({
       where: { childDeviceId: device.id },
       update: updateData,
@@ -682,10 +717,29 @@ export const testPowerDnsConnection = async (req, res, next) => {
     const timeout = setTimeout(() => controller.abort(), 4000);
     try {
       const testUrl = `${endpoint}?name=example.com&type=A`;
-      const dohRes = await fetch(testUrl, {
+      let dohRes = await fetch(testUrl, {
         headers: { Accept: "application/dns-json" },
         signal: controller.signal,
       });
+
+      // Fallback to RFC 8484 DNS wireformat if server rejects application/dns-json
+      if (!dohRes.ok && (dohRes.status === 400 || dohRes.status === 415)) {
+        // Minimal DNS query for example.com (type A, class IN)
+        const wireQuery = Buffer.from(
+          "000101000001000000000000076578616d706c6503636f6d0000010001",
+          "hex",
+        );
+        dohRes = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/dns-message",
+            Accept: "application/dns-message",
+          },
+          body: wireQuery,
+          signal: controller.signal,
+        });
+      }
+
       clearTimeout(timeout);
       const latencyMs = Date.now() - startedAt;
 
@@ -699,7 +753,10 @@ export const testPowerDnsConnection = async (req, res, next) => {
         });
       }
 
-      const data = await dohRes.json().catch(() => null);
+      const contentType = dohRes.headers.get("content-type") || "";
+      const data = contentType.includes("json")
+        ? await dohRes.json().catch(() => null)
+        : null;
       return res.status(200).json({
         success: true,
         connected: true,
@@ -709,13 +766,17 @@ export const testPowerDnsConnection = async (req, res, next) => {
       });
     } catch (err) {
       clearTimeout(timeout);
+      const causeDetail = err?.cause?.code || err?.cause?.message;
+      const fallbackMsg = err?.message || "Could not reach PowerDNS DoH endpoint.";
       return res.status(200).json({
         success: false,
         connected: false,
         message:
           err?.name === "AbortError"
             ? "Connection timed out after 4 seconds."
-            : err?.message || "Could not reach PowerDNS DoH endpoint.",
+            : causeDetail && !fallbackMsg.includes(causeDetail)
+              ? `${fallbackMsg} (${causeDetail})`
+              : fallbackMsg,
       });
     }
   } catch (error) {
