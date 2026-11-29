@@ -271,6 +271,20 @@ export default function SafeBrowserHomeScreen({
     const reqUrl = request.url;
     if (!reqUrl || reqUrl === 'about:blank') return true;
 
+    const lowerReq = reqUrl.toLowerCase().trim();
+    if (lowerReq.startsWith('blob:') || lowerReq.startsWith('data:')) {
+      return true;
+    }
+    if (
+      lowerReq.startsWith('intent:') ||
+      lowerReq.startsWith('vnd.youtube:') ||
+      lowerReq.startsWith('market:')
+    ) {
+      // Silently prevent WebView from handing off to external YouTube/Play Store apps
+      // without replacing the current allowed page with a blocked screen.
+      return false;
+    }
+
     const verdict = evaluateUrlLocally(reqUrl, policy);
     if (!verdict.allowed) {
       setBlockedState({
@@ -511,7 +525,15 @@ export default function SafeBrowserHomeScreen({
 
               <Text style={styles.blockedReason}>{blockedState.reason}</Text>
 
-              {currentReqStatus === 'PENDING' ? (
+              {blockedState.category !== 'CUSTOM_BLOCK' &&
+              blockedState.category !== 'WHITELIST_ONLY' ? (
+                <View style={styles.statusBannerRejected}>
+                  <XCircle size={16} color="#B91C1C" strokeWidth={2.2} />
+                  <Text style={styles.statusBannerRejectedText}>
+                    Permanently blocked by Default Safety Policy
+                  </Text>
+                </View>
+              ) : currentReqStatus === 'PENDING' ? (
                 <View style={styles.statusBannerPending}>
                   <Clock size={16} color="#B45309" strokeWidth={2.2} />
                   <Text style={styles.statusBannerPendingText}>
@@ -562,6 +584,10 @@ export default function SafeBrowserHomeScreen({
             javaScriptEnabled
             domStorageEnabled
             allowsInlineMediaPlayback
+            allowsFullscreenVideo
+            mediaPlaybackRequiresUserAction={false}
+            mixedContentMode="compatibility"
+            thirdPartyCookiesEnabled
             style={styles.webview}
           />
         )}

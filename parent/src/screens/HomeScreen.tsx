@@ -3741,11 +3741,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   </Text>
                   <View
                     style={{
-                      backgroundColor: selectedChild.safeBrowsingSummary?.blockExternalBrowsers
-                        ? '#EFF6FF'
-                        : selectedChild.safeBrowsingSummary?.filterMode === 'WHITELIST_ONLY'
-                          ? '#FEF3C7'
-                          : '#ECFDF5',
+                      backgroundColor: '#ECFDF5',
                       paddingHorizontal: 10,
                       paddingVertical: 4,
                       borderRadius: 999,
@@ -3755,18 +3751,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       style={{
                         fontSize: rFont(11, screenWidth),
                         fontWeight: '700',
-                        color: selectedChild.safeBrowsingSummary?.blockExternalBrowsers
-                          ? '#2563EB'
-                          : selectedChild.safeBrowsingSummary?.filterMode === 'WHITELIST_ONLY'
-                            ? '#B45309'
-                            : '#059669',
+                        color: '#059669',
                       }}
                     >
-                      {selectedChild.safeBrowsingSummary?.blockExternalBrowsers
-                        ? 'SafeBrowser-Only'
-                        : selectedChild.safeBrowsingSummary?.filterMode === 'WHITELIST_ONLY'
-                          ? 'Allowlist Only'
-                          : 'Blocklist Active'}
+                      Protected
                     </Text>
                   </View>
                 </View>
@@ -3873,118 +3861,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       >
                         Requests
                       </Text>
-                    </View>
-                  </View>
-
-                  {/* Quick SafeBrowser-Only Toggle synced to DB + Socket */}
-                  <View
-                    style={[
-                      styles.menuRow,
-                      {
-                        paddingVertical: rScale(11, screenWidth),
-                        borderBottomWidth: 1,
-                        borderBottomColor: theme.border,
-                      },
-                    ]}
-                  >
-                    <View style={[styles.menuLeft, { flex: 1, paddingRight: 10 }]}>
-                      <View style={styles.menuIconBox}>
-                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
-                          🔒
-                        </Text>
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text
-                          style={[
-                            styles.menuTitle,
-                            {
-                              color: theme.textPrimary,
-                              fontSize: rFont(14, screenWidth),
-                            },
-                          ]}
-                        >
-                          SafeBrowser-Only Mode
-                        </Text>
-                        <Text
-                          style={{
-                            color: theme.textSecondary,
-                            fontSize: rFont(11.5, screenWidth),
-                            marginTop: 1,
-                          }}
-                          numberOfLines={1}
-                        >
-                          {selectedChild.safeBrowsingSummary?.blockExternalBrowsers
-                            ? 'Chrome & other browsers are blocked'
-                            : 'External browsers protected via URL guard'}
-                        </Text>
-                      </View>
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      {togglingSafeBrowsing && (
-                        <ActivityIndicator size="small" color={theme.primary} />
-                      )}
-                      <Switch
-                        disabled={togglingSafeBrowsing}
-                        value={Boolean(
-                          selectedChild.safeBrowsingSummary?.blockExternalBrowsers,
-                        )}
-                        onValueChange={async val => {
-                          if (togglingSafeBrowsing) return;
-                          const targetId = selectedChild.id;
-                          setTogglingSafeBrowsing(true);
-                          setDevices(prev =>
-                            prev.map(d =>
-                              d.id === targetId
-                                ? {
-                                  ...d,
-                                  safeBrowsingSummary: {
-                                    ...(d.safeBrowsingSummary || {
-                                      filterMode: 'BLOCKLIST',
-                                      safeSearchEnabled: true,
-                                      externalBrowserProtection: true,
-                                      blockExternalBrowsers: val,
-                                      blockIncognitoAndDoh: true,
-                                      blockVpnsAndProxies: true,
-                                      dohConfigured: false,
-                                      dotConfigured: false,
-                                      blockedDomainsCount: 0,
-                                      allowedDomainsCount: 0,
-                                      totalHistoryCount: 0,
-                                      blockedHistoryCount: 0,
-                                      pendingRequestsCount: 0,
-                                    }),
-                                    blockExternalBrowsers: val,
-                                  },
-                                }
-                                : d,
-                            ),
-                          );
-                          try {
-                            await apiClient.patch(
-                              `/safe-browsing/${targetId}/config`,
-                              { blockExternalBrowsers: val },
-                            );
-                          } catch {
-                            setDevices(prev =>
-                              prev.map(d =>
-                                d.id === targetId && d.safeBrowsingSummary
-                                  ? {
-                                    ...d,
-                                    safeBrowsingSummary: {
-                                      ...d.safeBrowsingSummary,
-                                      blockExternalBrowsers: !val,
-                                    },
-                                  }
-                                  : d,
-                              ),
-                            );
-                          } finally {
-                            setTogglingSafeBrowsing(false);
-                          }
-                        }}
-                        trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
-                        thumbColor="#FFFFFF"
-                      />
                     </View>
                   </View>
 

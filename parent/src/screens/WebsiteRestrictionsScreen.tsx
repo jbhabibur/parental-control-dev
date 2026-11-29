@@ -204,6 +204,7 @@ export default function WebsiteRestrictionsScreen({
   const [refreshing, setRefreshing] = useState(false);
   const [syncingBg, setSyncingBg] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [testingDns, setTestingDns] = useState(false);
   const [isSocketConnected, setIsSocketConnected] = useState(socket.connected);
 
   const [config, setConfig] = useState<SafeBrowsingConfig>(
@@ -445,6 +446,35 @@ export default function WebsiteRestrictionsScreen({
     }
   };
 
+  const handleTestDns = async () => {
+    const rawDoh = dohInput.trim();
+    if (!rawDoh) {
+      Alert.alert('Missing Endpoint', 'Enter your ISP PowerDNS DoH endpoint first.');
+      return;
+    }
+    const normalizedDoh = /^https?:\/\//i.test(rawDoh)
+      ? rawDoh
+      : `https://${rawDoh}`;
+    setTestingDns(true);
+    try {
+      const res = await apiClient.post(`/safe-browsing/${device.id}/test-dns`, {
+        dohEndpoint: normalizedDoh,
+      });
+      if (res.data?.connected) {
+        Alert.alert('PowerDNS Connected', res.data.message || 'DoH endpoint is reachable.');
+      } else {
+        Alert.alert('Connection Failed', res.data?.message || 'Could not reach PowerDNS DoH endpoint.');
+      }
+    } catch (err: any) {
+      Alert.alert(
+        'Test Failed',
+        err?.response?.data?.message || 'Could not test PowerDNS connection.',
+      );
+    } finally {
+      setTestingDns(false);
+    }
+  };
+
   const handleSaveDns = async () => {
     setSaving(true);
     try {
@@ -669,281 +699,26 @@ export default function WebsiteRestrictionsScreen({
           </Animated.View>
         )}
 
-        {/* ISP PowerDNS & External Browser Protection */}
-        <View
-          onLayout={e => {
-            dnsCardYRef.current = e.nativeEvent.layout.y;
-          }}
-        >
-        <AnimatedSectionCard index={0} style={styles.card}>
+        {/* Default Prohibited Domains (Always Protected) */}
+        <AnimatedSectionCard index={0} style={[styles.card, { borderColor: '#FECACA', backgroundColor: '#FFFBFB' }]}>
           <View style={styles.sectionHeader}>
-            <View style={[styles.iconBadge, { backgroundColor: '#EFF6FF' }]}>
+            <View style={[styles.iconBadge, { backgroundColor: '#FEE2E2' }]}>
               <Text style={styles.iconBadgeText}>🛡️</Text>
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.sectionTitle}>
-                PowerDNS & External Browser Guard
-              </Text>
+              <Text style={styles.sectionTitle}>Default Prohibited Protection</Text>
               <Text style={styles.sectionCaption}>
-                Encrypted DNS routing & real-time browser inspection
+                Adult, Gambling, Malware &amp; Phishing domains are always blocked by default. Child cannot request access to prohibited sites.
               </Text>
+            </View>
+            <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999 }}>
+              <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#15803D' }}>ALWAYS ON</Text>
             </View>
           </View>
-
-          <View style={styles.switchRow}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.rowTitle}>SafeBrowser-Only Mode</Text>
-              <Text style={styles.rowSub}>
-                Blocks Chrome, Firefox, Opera & all external browsers so web
-                access is only allowed inside SafeBrowser.
-              </Text>
-            </View>
-            <Switch
-              value={Boolean(config.blockExternalBrowsers)}
-              onValueChange={val =>
-                updateConfigField({ blockExternalBrowsers: val })
-              }
-              trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
-              thumbColor="#FFFFFF"
-            />
-          </View>
-
-          <View style={styles.switchRow}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.rowTitle}>
-                Protect Chrome & External Browsers
-              </Text>
-              <Text style={styles.rowSub}>
-                Inspects URLs in Chrome, Firefox, Edge, Phoenix & in-app
-                WebViews in real time.
-              </Text>
-            </View>
-            <Switch
-              value={config.externalBrowserProtection}
-              onValueChange={val =>
-                updateConfigField({ externalBrowserProtection: val })
-              }
-              trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
-              thumbColor="#FFFFFF"
-            />
-          </View>
-
-          <View style={styles.switchRow}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.rowTitle}>
-                Block Incognito & Browser Secure DNS
-              </Text>
-              <Text style={styles.rowSub}>
-                Prevents Private/Incognito tabs and disables browser DoH bypass
-                settings.
-              </Text>
-            </View>
-            <Switch
-              value={config.blockIncognitoAndDoh !== false}
-              onValueChange={val =>
-                updateConfigField({ blockIncognitoAndDoh: val })
-              }
-              trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
-              thumbColor="#FFFFFF"
-            />
-          </View>
-
-          <View style={styles.switchRow}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.rowTitle}>
-                Block VPNs, Private DNS & Web Proxies
-              </Text>
-              <Text style={styles.rowSub}>
-                Blocks VPN apps, Android Private DNS changes, direct IP sites,
-                AMP/Cache & proxy tools.
-              </Text>
-            </View>
-            <Switch
-              value={config.blockVpnsAndProxies !== false}
-              onValueChange={val =>
-                updateConfigField({ blockVpnsAndProxies: val })
-              }
-              trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
-              thumbColor="#FFFFFF"
-            />
-          </View>
-
-          <View style={[styles.switchRow, styles.switchRowLast]}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.rowTitle}>Enforce SafeSearch</Text>
-              <Text style={styles.rowSub}>
-                Forces strict SafeSearch on Google, Bing, DuckDuckGo & YouTube.
-              </Text>
-            </View>
-            <Switch
-              value={config.safeSearchEnabled}
-              onValueChange={val =>
-                updateConfigField({ safeSearchEnabled: val })
-              }
-              trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
-              thumbColor="#FFFFFF"
-            />
-          </View>
-
-          <Text style={styles.inputLabel}>ISP PowerDNS DoH Endpoint</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="https://dns.your-isp.net/dns-query"
-            placeholderTextColor="#94A3B8"
-            value={dohInput}
-            onChangeText={setDohInput}
-            autoCapitalize="none"
-            onFocus={() => {
-              setTimeout(() => {
-                scrollViewRef.current?.scrollTo({
-                  y: Math.max(0, dnsCardYRef.current - 20),
-                  animated: true,
-                });
-              }, 140);
-            }}
-          />
-
-          <Text style={styles.inputLabel}>
-            Android Private DNS (DoT Hostname)
-          </Text>
-          <TextInput
-            style={styles.input}
-            placeholder="dns.your-isp.net"
-            placeholderTextColor="#94A3B8"
-            value={dotInput}
-            onChangeText={setDotInput}
-            autoCapitalize="none"
-            onFocus={() => {
-              setTimeout(() => {
-                scrollViewRef.current?.scrollTo({
-                  y: Math.max(0, dnsCardYRef.current + 40),
-                  animated: true,
-                });
-              }, 140);
-            }}
-          />
-
-          <TouchableOpacity
-            style={styles.saveDnsBtn}
-            onPress={handleSaveDns}
-            disabled={saving}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.saveDnsBtnText}>
-              {saving ? 'Saving...' : 'Save PowerDNS Profile'}
-            </Text>
-          </TouchableOpacity>
-        </AnimatedSectionCard>
-        </View>
-
-        {/* Filtering Mode with Sliding Pill Animation */}
-        <AnimatedSectionCard index={1} style={styles.card}>
-          <View style={styles.sectionHeader}>
-            <View style={[styles.iconBadge, { backgroundColor: '#F1F5F9' }]}>
-              <Text style={styles.iconBadgeText}>⚙️</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sectionTitle}>Filtering Mode</Text>
-              <Text style={styles.sectionCaption}>
-                {config.filterMode === 'BLOCKLIST'
-                  ? 'Blocks prohibited categories & listed domains by default'
-                  : 'Blocks all sites except explicitly allowed domains'}
-              </Text>
-            </View>
-          </View>
-
-          <View
-            style={styles.modeTrack}
-            onLayout={e => setModeTrackWidth(e.nativeEvent.layout.width)}
-          >
-            {sliderThumbWidth > 0 && (
-              <Animated.View
-                style={[
-                  styles.modeSliderThumb,
-                  {
-                    width: sliderThumbWidth,
-                    transform: [
-                      {
-                        translateX: modeAnim.interpolate({
-                          inputRange: [0, 1],
-                          outputRange: [0, sliderThumbWidth],
-                        }),
-                      },
-                    ],
-                  },
-                ]}
-              />
-            )}
-            {(['BLOCKLIST', 'WHITELIST_ONLY'] as const).map(mode => {
-              const active = config.filterMode === mode;
-              return (
-                <TouchableOpacity
-                  key={mode}
-                  style={styles.modeBtn}
-                  onPress={() => updateConfigField({ filterMode: mode })}
-                  activeOpacity={0.85}
-                >
-                  <Text
-                    style={[
-                      styles.modeBtnText,
-                      active && styles.modeBtnTextActive,
-                    ]}
-                  >
-                    {mode === 'BLOCKLIST' ? 'Block Prohibited' : 'Allowlist Only'}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </AnimatedSectionCard>
-
-        {/* Category Filters */}
-        <AnimatedSectionCard index={2} style={styles.card}>
-          <View style={styles.sectionHeader}>
-            <View style={[styles.iconBadge, { backgroundColor: '#FEF2F2' }]}>
-              <Text style={styles.iconBadgeText}>🚫</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sectionTitle}>Prohibited Categories</Text>
-              <Text style={styles.sectionCaption}>
-                Instant category-level protection on child device
-              </Text>
-            </View>
-          </View>
-
-          {[
-            { key: 'blockAdult', label: 'Adult & Explicit Content', icon: '🔞' },
-            { key: 'blockGambling', label: 'Gambling & Betting', icon: '🎰' },
-            { key: 'blockMalware', label: 'Malware & Unsafe APKs', icon: '🦠' },
-            { key: 'blockPhishing', label: 'Phishing & Scam Sites', icon: '🎣' },
-            { key: 'blockSocialMedia', label: 'Social Media Networks', icon: '📱' },
-          ].map((cat, idx, arr) => {
-            const enabled = Boolean((config as any)[cat.key]);
-            return (
-              <View
-                key={cat.key}
-                style={[
-                  styles.switchRow,
-                  idx === arr.length - 1 && styles.switchRowLast,
-                ]}
-              >
-                <View style={styles.catLabelWrap}>
-                  <Text style={styles.catEmoji}>{cat.icon}</Text>
-                  <Text style={styles.rowTitle}>{cat.label}</Text>
-                </View>
-                <Switch
-                  value={enabled}
-                  onValueChange={val => updateConfigField({ [cat.key]: val })}
-                  trackColor={{ false: '#CBD5E1', true: '#EF4444' }}
-                  thumbColor="#FFFFFF"
-                />
-              </View>
-            );
-          })}
         </AnimatedSectionCard>
 
         {/* Custom Rules */}
-        <AnimatedSectionCard index={3} style={styles.card}>
+        <AnimatedSectionCard index={1} style={styles.card}>
           <View style={styles.sectionHeader}>
             <View style={[styles.iconBadge, { backgroundColor: '#ECFDF5' }]}>
               <Text style={styles.iconBadgeText}>🌐</Text>
@@ -951,7 +726,7 @@ export default function WebsiteRestrictionsScreen({
             <View style={{ flex: 1 }}>
               <Text style={styles.sectionTitle}>Custom Domain Rules</Text>
               <Text style={styles.sectionCaption}>
-                Override category filters for specific domains
+                Allow or block specific domains in real time
               </Text>
             </View>
           </View>
@@ -965,7 +740,7 @@ export default function WebsiteRestrictionsScreen({
             autoCapitalize="none"
             onFocus={() => {
               setTimeout(() => {
-                scrollViewRef.current?.scrollToEnd({ animated: true });
+                scrollViewRef.current?.scrollTo({ y: 120, animated: true });
               }, 150);
             }}
           />
@@ -1003,6 +778,105 @@ export default function WebsiteRestrictionsScreen({
             ))
           )}
         </AnimatedSectionCard>
+
+        {/* ISP PowerDNS Connect Section */}
+        <View
+          onLayout={e => {
+            dnsCardYRef.current = e.nativeEvent.layout.y;
+          }}
+        >
+        <AnimatedSectionCard index={2} style={styles.card}>
+          <View style={styles.sectionHeader}>
+            <View style={[styles.iconBadge, { backgroundColor: '#EFF6FF' }]}>
+              <Text style={styles.iconBadgeText}>⚡</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.sectionTitle}>
+                ISP PowerDNS Connect
+              </Text>
+              <Text style={styles.sectionCaption}>
+                Connect your ISP PowerDNS (DoH / DoT) resolver for network-level filtering
+              </Text>
+            </View>
+            <View
+              style={{
+                backgroundColor: config.dohEndpoint || config.dotHostname ? '#DCFCE7' : '#F1F5F9',
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: 999,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: '800',
+                  color: config.dohEndpoint || config.dotHostname ? '#15803D' : '#64748B',
+                }}
+              >
+                {config.dohEndpoint || config.dotHostname ? 'CONNECTED' : 'OPTIONAL'}
+              </Text>
+            </View>
+          </View>
+
+          <Text style={styles.inputLabel}>ISP PowerDNS DoH Endpoint</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="https://dns.your-isp.net/dns-query"
+            placeholderTextColor="#94A3B8"
+            value={dohInput}
+            onChangeText={setDohInput}
+            autoCapitalize="none"
+            onFocus={() => {
+              setTimeout(() => {
+                scrollViewRef.current?.scrollToEnd({ animated: true });
+              }, 140);
+            }}
+          />
+
+          <Text style={styles.inputLabel}>
+            Android Private DNS (DoT Hostname)
+          </Text>
+          <TextInput
+            style={styles.input}
+            placeholder="dns.your-isp.net"
+            placeholderTextColor="#94A3B8"
+            value={dotInput}
+            onChangeText={setDotInput}
+            autoCapitalize="none"
+            onFocus={() => {
+              setTimeout(() => {
+                scrollViewRef.current?.scrollToEnd({ animated: true });
+              }, 140);
+            }}
+          />
+
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <TouchableOpacity
+              style={[
+                styles.saveDnsBtn,
+                { flex: 1, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE' },
+              ]}
+              onPress={handleTestDns}
+              disabled={testingDns || saving}
+              activeOpacity={0.85}
+            >
+              <Text style={[styles.saveDnsBtnText, { color: '#1D4ED8' }]}>
+                {testingDns ? 'Testing...' : 'Test DoH'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.saveDnsBtn, { flex: 1.5 }]}
+              onPress={handleSaveDns}
+              disabled={saving || testingDns}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.saveDnsBtnText}>
+                {saving ? 'Connecting...' : 'Save & Connect'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </AnimatedSectionCard>
+        </View>
       </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

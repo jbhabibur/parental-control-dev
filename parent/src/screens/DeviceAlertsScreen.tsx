@@ -29,7 +29,8 @@ export type AlertCategory = 'all' | 'device' | 'permissions';
 export type AppPermissionRequestType =
   | 'APP_INSTALL'
   | 'APP_UNINSTALL'
-  | 'APP_ACCESS';
+  | 'APP_ACCESS'
+  | 'WEBSITE_ACCESS';
 
 export type PermissionRequestStatus =
   | 'PENDING'
@@ -106,6 +107,8 @@ const formatRequestTitle = (req: BackendPermissionRequest): string => {
       return `Install Request • ${targetName}`;
     case 'APP_UNINSTALL':
       return `Uninstall Request • ${targetName}`;
+    case 'WEBSITE_ACCESS':
+      return `Website Access • ${targetName}`;
     default:
       return `App Access • ${targetName}`;
   }
@@ -123,6 +126,8 @@ const formatRequestDescription = (req: BackendPermissionRequest): string => {
       return `Child requested permission to install ${targetName}.`;
     case 'APP_UNINSTALL':
       return `Child requested permission to uninstall ${targetName}.`;
+    case 'WEBSITE_ACCESS':
+      return `Child requested permission to open website ${targetName}.`;
     default:
       return `Child requested permission to open ${targetName}.`;
   }
@@ -242,7 +247,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
 
         const list: BackendPermissionRequest[] = response.data?.requests || [];
         const appOnly = list.filter(item =>
-          ['APP_INSTALL', 'APP_UNINSTALL', 'APP_ACCESS'].includes(item.type),
+          ['APP_INSTALL', 'APP_UNINSTALL', 'APP_ACCESS', 'WEBSITE_ACCESS'].includes(item.type),
         );
 
         setPermissionRequests(appOnly);
@@ -286,7 +291,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
       }
 
       if (
-        !['APP_INSTALL', 'APP_UNINSTALL', 'APP_ACCESS'].includes(incoming.type)
+        !['APP_INSTALL', 'APP_UNINSTALL', 'APP_ACCESS', 'WEBSITE_ACCESS'].includes(incoming.type)
       ) {
         return;
       }
@@ -656,6 +661,15 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
             onPress={() => {
               if (item.category === 'device') {
                 handleMarkDeviceEventRead(item.id);
+              }
+              if (
+                (item.requestType as string) === 'WEBSITE_ACCESS' &&
+                deviceObj
+              ) {
+                navigation.navigate('WebsiteRestrictions', {
+                  device: deviceObj as any,
+                });
+                return;
               }
               if (
                 item.packageName &&
