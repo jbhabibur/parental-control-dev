@@ -212,7 +212,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
     'TEMPORARY' | 'PERMANENT'
   >('TEMPORARY');
   const [selectedDurationMinutes, setSelectedDurationMinutes] = useState<
-    15 | 30 | 60 | 120
+    1 | 15 | 30 | 60 | 120
   >(15);
 
   // ------------------------------------------------
@@ -1295,6 +1295,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
                 >
                   {(
                     [
+                      { mins: 1, label: '1 minute' },
                       { mins: 15, label: '15 minutes' },
                       { mins: 30, label: '30 minutes' },
                       { mins: 60, label: '1 hour' },

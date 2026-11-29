@@ -301,7 +301,7 @@ class MonitorForegroundService : Service() {
         val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
         val deviceId = PolicyStore.childDeviceId
         if (hwId.isBlank() || deviceId.isBlank()) return
-        val sessions = UsageSessionCollector.collectTodayUsageSessions(this)
+        val sessions = UsageSessionCollector.collectTodayUsageSessionsJson(this)
         if (sessions.length() > 0) {
             val payload = JSONObject().apply {
                 put("hardwareId", hwId)

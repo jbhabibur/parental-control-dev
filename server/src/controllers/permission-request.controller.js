@@ -11,7 +11,7 @@ import {
   normalizeDomain,
 } from "./safe-browsing.controller.js";
 
-const VALID_TEMPORARY_DURATIONS = new Set([10, 15, 30, 60, 120]);
+const VALID_TEMPORARY_DURATIONS = new Set([1, 10, 15, 30, 60, 120]);
 
 /**
  * Sweep and expire:

@@ -526,21 +526,12 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             return null
         }
 
-        // Universal APK PackageInstaller & App Store handling across ALLOW_ALL / APPROVAL_REQUIRED / BLOCK_ALL
+        // Universal APK PackageInstaller handling across ALLOW_ALL / APPROVAL_REQUIRED / BLOCK_ALL
         if (isInstallerPackage(pkg)) {
             return if (PolicyStore.isInstallAllowedNow()) {
                 null
             } else {
                 "App installation is currently blocked by your Parent."
-            }
-        }
-
-        if (isStorePackage(pkg)) {
-            if (!PolicyStore.isInstallAllowedNow() && PolicyStore.uninstallMode != "ALLOW_ALL") {
-                return "App installation and uninstallation are blocked by your Parent."
-            }
-            if (!PolicyStore.blockedPackages.contains(pkg)) {
-                return null
             }
         }
 
@@ -1660,7 +1651,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 val isWebsiteDomain = PolicyStore.evaluateWebsiteUrl(pkg) != null
                 val requestType = when {
                     isWebsiteDomain -> "WEBSITE_ACCESS"
-                    isInstallerOrStorePackage(pkg) -> "APP_INSTALL"
+                    isInstallerPackage(pkg) -> "APP_INSTALL"
                     else -> "APP_ACCESS"
                 }
                 val defaultReason = when (requestType) {

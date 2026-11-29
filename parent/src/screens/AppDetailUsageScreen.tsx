@@ -214,7 +214,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     'TEMPORARY' | 'PERMANENT'
   >('TEMPORARY');
   const [selectedDurationMinutes, setSelectedDurationMinutes] = useState<
-    15 | 30 | 60 | 120
+    1 | 15 | 30 | 60 | 120
   >(15);
   const [respondingRequest, setRespondingRequest] = useState<boolean>(false);
 
@@ -2272,6 +2272,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                 >
                   {(
                     [
+                      { mins: 1, label: '1m' },
                       { mins: 15, label: '15m' },
                       { mins: 30, label: '30m' },
                       { mins: 60, label: '1h' },
