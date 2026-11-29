@@ -50,6 +50,7 @@ class PackageAndBootReceiver : BroadcastReceiver() {
                     ioExecutor.execute {
                         PolicyStore.markNewlyInstalledPackageBlocked(context, addedPkg)
                         PolicyStore.enforceUninstallProtectionForSinglePackage(context, addedPkg)
+                        MonitorForegroundService.triggerAppsSyncNow(context)
                     }
                 }
             }

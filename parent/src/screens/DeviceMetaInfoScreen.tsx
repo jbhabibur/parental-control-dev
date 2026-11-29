@@ -11,6 +11,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import apiClient from '../api/client';
+import { Smartphone, Battery, BatteryCharging, Wifi, Signal } from 'lucide-react-native';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'DeviceMetaInfo'>;
 
@@ -66,7 +67,7 @@ export default function DeviceMetaInfoScreen({ route, navigation }: Props) {
         {/* Hero Card */}
         <View style={styles.heroCard}>
           <View style={styles.avatar}>
-            <Text style={{ fontSize: 28 }}>📱</Text>
+            <Smartphone size={28} color="#2563EB" strokeWidth={2} />
           </View>
           <Text style={styles.heroName}>{device.deviceName}</Text>
           <Text style={styles.heroModel}>
@@ -88,15 +89,24 @@ export default function DeviceMetaInfoScreen({ route, navigation }: Props) {
                 {device.isActive ? '🟢 Online' : '⚫ Offline'}
               </Text>
             </View>
-            <View style={[styles.pill, { backgroundColor: '#EFF6FF' }]}>
+            <View style={[styles.pill, { backgroundColor: '#EFF6FF', flexDirection: 'row', alignItems: 'center', gap: 4 }]}>
+              {device.isCharging ? (
+                <BatteryCharging size={13} color="#2563EB" strokeWidth={2.2} />
+              ) : (
+                <Battery size={13} color="#2563EB" strokeWidth={2.2} />
+              )}
               <Text style={[styles.pillText, { color: '#2563EB' }]}>
-                🔋 {device.batteryLevel ?? '--'}%
-                {device.isCharging ? ' ⚡' : ''}
+                {device.batteryLevel ?? '--'}%
               </Text>
             </View>
-            <View style={[styles.pill, { backgroundColor: '#EFF6FF' }]}>
+            <View style={[styles.pill, { backgroundColor: '#EFF6FF', flexDirection: 'row', alignItems: 'center', gap: 4 }]}>
+              {device.networkType === 'WIFI' ? (
+                <Wifi size={13} color="#2563EB" strokeWidth={2.2} />
+              ) : (
+                <Signal size={13} color="#2563EB" strokeWidth={2.2} />
+              )}
               <Text style={[styles.pillText, { color: '#2563EB' }]}>
-                📶 {networkLabel}
+                {networkLabel}
               </Text>
             </View>
           </View>

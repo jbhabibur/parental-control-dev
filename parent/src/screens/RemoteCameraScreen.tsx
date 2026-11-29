@@ -14,6 +14,7 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import apiClient from '../api/client';
 import { socket } from '../services/socketService';
+import { Camera, RefreshCw } from 'lucide-react-native';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'RemoteCamera'>;
 
@@ -146,7 +147,7 @@ export default function RemoteCameraScreen({ route, navigation }: Props) {
     };
   }, [device.id]);
 
-  const handleStart = async () => {
+  const handleStart = useCallback(async () => {
     setLoadingAction(true);
     setErrorMsg(null);
     try {
@@ -166,7 +167,12 @@ export default function RemoteCameraScreen({ route, navigation }: Props) {
     } finally {
       setLoadingAction(false);
     }
-  };
+  }, [device.id, cameraFacing]);
+
+  // Auto-start live camera immediately when screen opens
+  useEffect(() => {
+    handleStart();
+  }, [device.id]);
 
   const handleStop = async () => {
     setLoadingAction(true);
@@ -244,7 +250,7 @@ export default function RemoteCameraScreen({ route, navigation }: Props) {
                 </>
               ) : (
                 <>
-                  <Text style={{ fontSize: 42, marginBottom: 10 }}>📷</Text>
+                  <Camera size={42} color="#60A5FA" strokeWidth={1.8} style={{ marginBottom: 10 }} />
                   <Text style={styles.placeholderTitle}>Remote Camera Ready</Text>
                   <Text style={styles.placeholderSub}>
                     Tap Start Live Camera to view real-time surroundings

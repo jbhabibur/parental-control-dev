@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -15,6 +15,7 @@ import {
   Switch,
   StyleSheet,
   StatusBar,
+  AppState,
   useWindowDimensions,
   PixelRatio,
 } from 'react-native';
@@ -31,6 +32,29 @@ import { RootStackParamList } from '../navigation/AppNavigator';
 import { socket, connectParentSocket } from '../services/socketService';
 import { useTheme as useGlobalTheme, AppThemeMode } from '../theme/theme';
 import { useLanguage } from '../i18n/LanguageContext';
+import {
+  Bell,
+  Plus,
+  Camera,
+  Smartphone,
+  Headphones,
+  Battery,
+  BatteryCharging,
+  Wifi,
+  Signal,
+  Lock,
+  Unlock,
+  Clock,
+  Package,
+  Shield,
+  MessageSquare,
+  Eye,
+  Image as ImageIcon,
+  Phone,
+  Globe,
+  History,
+  Zap,
+} from 'lucide-react-native';
 
 // ==========================================
 // 1. TYPES & THEMES
@@ -305,6 +329,15 @@ const loadSelectedThemeService = async (): Promise<ThemeKey | null> => {
   }
 };
 
+const DASHBOARD_STALE_TIME_MS = 12000;
+const FALLBACK_POLL_INTERVAL_MS = 45000;
+
+let dashboardMemoryCache: {
+  parentId: string;
+  devices: ChildDevice[];
+  fetchedAt: number;
+} | null = null;
+
 const fetchParentDashboardService = async (): Promise<ChildDevice[]> => {
   const response = await apiClient.get('/parent/dashboard');
   return response.data?.data?.devices || [];
@@ -332,12 +365,30 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const hPad = rScale(isSmallScreen ? 12 : 16, screenWidth);
   const topInsetPad = Math.max(insets.top, StatusBar.currentHeight || 0);
 
-  const [devices, setDevices] = useState<ChildDevice[]>(parent?.devices || []);
+  const initialDevices = useMemo<ChildDevice[]>(() => {
+    if (Array.isArray(parent?.devices) && parent.devices.length > 0) {
+      return parent.devices;
+    }
+    if (
+      dashboardMemoryCache &&
+      dashboardMemoryCache.parentId === parent?.id &&
+      Array.isArray(dashboardMemoryCache.devices)
+    ) {
+      return dashboardMemoryCache.devices;
+    }
+    return [];
+  }, [parent?.devices, parent?.id]);
+
+  const [devices, setDevices] = useState<ChildDevice[]>(initialDevices);
   const [selectedChildId, setSelectedChildId] = useState<string | null>(
-    parent?.devices?.[0]?.id ?? null,
+    initialDevices[0]?.id ?? null,
   );
   const [deviceMetaModalVisible, setDeviceMetaModalVisible] = useState(false);
   const [togglingInstantBlock, setTogglingInstantBlock] = useState(false);
+  const [togglingSafeBrowsing, setTogglingSafeBrowsing] = useState(false);
+  const [isSocketConnected, setIsSocketConnected] = useState<boolean>(
+    socket.connected,
+  );
   const [pinLockModalVisible, setPinLockModalVisible] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [liveScreenBanner, setLiveScreenBanner] = useState<{
@@ -556,9 +607,32 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const [activeTab, setActiveTab] = useState<BottomTabKey>('device');
   const [themeKey, setThemeKey] = useState<ThemeKey>('ocean');
   const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [fetching, setFetching] = useState<boolean>(false);
+  const [fetching, setFetching] = useState<boolean>(
+    initialDevices.length === 0,
+  );
   const [unbindingId, setUnbindingId] = useState<string | null>(null);
   const [nowEpochMs, setNowEpochMs] = useState<number>(Date.now());
+
+  const devicesRef = useRef<ChildDevice[]>(devices);
+  useEffect(() => {
+    devicesRef.current = devices;
+    if (parent?.id && devices.length > 0) {
+      dashboardMemoryCache = {
+        parentId: parent.id,
+        devices,
+        fetchedAt: dashboardMemoryCache?.fetchedAt || Date.now(),
+      };
+    }
+  }, [devices, parent?.id]);
+
+  const lastFetchedAtRef = useRef<number>(
+    dashboardMemoryCache?.parentId === parent?.id
+      ? dashboardMemoryCache?.fetchedAt ?? 0
+      : 0,
+  );
+  const isFetchingRef = useRef<boolean>(false);
+  const isFocusedRef = useRef<boolean>(false);
+  const hasConnectedOnceRef = useRef<boolean>(socket.connected);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -602,38 +676,126 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     }
   }, [devices, selectedChildId]);
 
-  const loadDashboard = useCallback(async (isPullToRefresh = false) => {
-    try {
-      if (isPullToRefresh) {
-        setRefreshing(true);
-      } else {
-        setFetching(true);
+  const loadDashboard = useCallback(
+    async (
+      arg:
+        | boolean
+        | { force?: boolean; isPullToRefresh?: boolean; silent?: boolean } = false,
+    ) => {
+      const opts =
+        typeof arg === 'boolean'
+          ? { isPullToRefresh: arg, force: arg, silent: false }
+          : arg;
+      const isPullToRefresh = Boolean(opts.isPullToRefresh);
+      const force = Boolean(opts.force || isPullToRefresh);
+      const silent = Boolean(opts.silent);
+
+      const now = Date.now();
+      const hasCachedDevices = devicesRef.current.length > 0;
+      const isFresh =
+        lastFetchedAtRef.current > 0 &&
+        now - lastFetchedAtRef.current < DASHBOARD_STALE_TIME_MS;
+
+      if (!force && hasCachedDevices && isFresh) {
+        return;
+      }
+      if (isFetchingRef.current && !isPullToRefresh) {
+        return;
       }
 
-      const updatedDevices = await fetchParentDashboardService();
-      setDevices(updatedDevices);
-    } catch (error: any) {
-      if (isPullToRefresh) {
-        const message =
-          error.response?.data?.message || 'Failed to refresh child devices.';
-        Alert.alert('Refresh Error', message);
+      isFetchingRef.current = true;
+      try {
+        if (isPullToRefresh) {
+          setRefreshing(true);
+        } else if (!silent) {
+          setFetching(true);
+        }
+
+        const updatedDevices = await fetchParentDashboardService();
+        const fetchedAt = Date.now();
+        lastFetchedAtRef.current = fetchedAt;
+        if (parent?.id) {
+          dashboardMemoryCache = {
+            parentId: parent.id,
+            devices: updatedDevices,
+            fetchedAt,
+          };
+        }
+        setDevices(updatedDevices);
+      } catch (error: any) {
+        if (isPullToRefresh) {
+          const message =
+            error.response?.data?.message || 'Failed to refresh child devices.';
+          Alert.alert('Refresh Error', message);
+        }
+      } finally {
+        isFetchingRef.current = false;
+        setRefreshing(false);
+        setFetching(false);
       }
-    } finally {
-      setRefreshing(false);
-      setFetching(false);
-    }
-  }, []);
+    },
+    [parent?.id],
+  );
 
   useFocusEffect(
     useCallback(() => {
+      isFocusedRef.current = true;
       setActiveTab('device');
-      loadDashboard(false);
+      connectParentSocket();
+      loadDashboard({ force: false });
+      return () => {
+        isFocusedRef.current = false;
+      };
     }, [loadDashboard]),
   );
+
+  // Sync immediately when app returns from background to foreground
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active' && isFocusedRef.current) {
+        connectParentSocket();
+        loadDashboard({ force: true, silent: devicesRef.current.length > 0 });
+      }
+    });
+    return () => sub.remove();
+  }, [loadDashboard]);
+
+  // Fallback polling ONLY when socket is disconnected & screen is active
+  useEffect(() => {
+    if (isSocketConnected) return;
+    const fallbackTimer = setInterval(() => {
+      if (
+        !socket.connected &&
+        isFocusedRef.current &&
+        AppState.currentState === 'active'
+      ) {
+        connectParentSocket();
+        loadDashboard({ force: true, silent: devicesRef.current.length > 0 });
+      }
+    }, FALLBACK_POLL_INTERVAL_MS);
+    return () => clearInterval(fallbackTimer);
+  }, [isSocketConnected, loadDashboard]);
 
   // Real-time Socket listeners per child device
   useEffect(() => {
     connectParentSocket();
+    setIsSocketConnected(socket.connected);
+
+    const handleSocketConnect = () => {
+      setIsSocketConnected(true);
+      if (hasConnectedOnceRef.current) {
+        // Reconnected after a drop -> fetch missed updates immediately
+        loadDashboard({ force: true, silent: devicesRef.current.length > 0 });
+      }
+      hasConnectedOnceRef.current = true;
+    };
+
+    const handleSocketDisconnect = () => {
+      setIsSocketConnected(false);
+    };
+
+    socket.on('connect', handleSocketConnect);
+    socket.on('disconnect', handleSocketDisconnect);
 
     const handleFamilySync = (payload: { devices: ChildDevice[] }) => {
       if (Array.isArray(payload?.devices)) {
@@ -1069,6 +1231,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     socket.on('safe_browsing:history_logged', handleSafeBrowsingHistoryLogged);
 
     return () => {
+      socket.off('connect', handleSocketConnect);
+      socket.off('disconnect', handleSocketDisconnect);
       socket.off('family:sync', handleFamilySync);
       socket.off('parent:apps_updated', handleAppsUpdated);
       socket.off('parent:usage_synced', handleUsageSynced);
@@ -1083,6 +1247,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       socket.off('device:alert', handleDeviceAlert);
       socket.off('parent:device_alert', handleDeviceAlert);
       socket.off('parent:device_unbound', handleDeviceUnbound);
+      socket.off('parent:telemetry_updated', handleTelemetryUpdated);
+      socket.off('parent:device_lock_updated', handleDeviceLockUpdated);
       socket.off('parent:screen_event', handleScreenEvent);
       socket.off('parent:gallery_updated', handleGalleryUpdated);
       socket.off('parent:gallery_highres_ready', handleGalleryHighResReady);
@@ -1126,6 +1292,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const handleLogout = async (): Promise<void> => {
+    dashboardMemoryCache = null;
+    lastFetchedAtRef.current = 0;
     socket.disconnect();
     await clearSessionService();
     navigation.replace('SignIn');
@@ -1393,7 +1561,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 },
               ]}
             >
-              <Text style={{ fontSize: rFont(19, screenWidth) }}>👾</Text>
+              <Smartphone size={rFont(19, screenWidth)} color={theme.primary} strokeWidth={2.2} />
             </View>
 
             <View style={styles.headerTextWrap}>
@@ -1428,8 +1596,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     selectedChild?.isActive
                       ? styles.statusChipOnline
                       : styles.statusChipOffline,
+                    { flexDirection: 'row', alignItems: 'center', gap: 4 },
                   ]}
                 >
+                  {selectedChild?.isCharging ? (
+                    <BatteryCharging size={12} color="#FFFFFF" strokeWidth={2.2} />
+                  ) : (
+                    <Battery size={12} color="#FFFFFF" strokeWidth={2.2} />
+                  )}
                   <Text
                     style={[
                       styles.statusChipText,
@@ -1437,12 +1611,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     ]}
                   >
                     {selectedChild
-                      ? `🔋 ${
-                          selectedChild.batteryLevel !== null &&
-                          selectedChild.batteryLevel !== undefined
-                            ? `${selectedChild.batteryLevel}%`
-                            : '--%'
-                        }${selectedChild.isCharging ? ' ⚡' : ''}`
+                      ? selectedChild.batteryLevel !== null &&
+                        selectedChild.batteryLevel !== undefined
+                        ? `${selectedChild.batteryLevel}%`
+                        : '--%'
                       : 'No Device'}
                   </Text>
                 </View>
@@ -1453,8 +1625,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     selectedChild?.isActive
                       ? styles.statusChipOnline
                       : styles.statusChipOffline,
+                    { flexDirection: 'row', alignItems: 'center', gap: 4 },
                   ]}
                 >
+                  {selectedChild?.networkType === 'WIFI' ? (
+                    <Wifi size={12} color="#FFFFFF" strokeWidth={2.2} />
+                  ) : (
+                    <Signal size={12} color="#FFFFFF" strokeWidth={2.2} />
+                  )}
                   <Text
                     style={[
                       styles.statusChipText,
@@ -1462,11 +1640,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     ]}
                   >
                     {selectedChild?.networkType === 'WIFI'
-                      ? '📶 Wi-Fi'
+                      ? 'Wi-Fi'
                       : selectedChild?.networkType === 'MOBILE_DATA'
-                      ? '📶 Mobile Data'
+                      ? 'Mobile Data'
                       : selectedChild?.isActive
-                      ? '📶 Online'
+                      ? 'Online'
                       : 'Offline'}
                   </Text>
                 </View>
@@ -1474,10 +1652,61 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             </View>
           </TouchableOpacity>
 
-          {/* Right Bell & "+" Add Child Icon */}
+          {/* Right Live/Sync Status, Bell & "+" Add Child Icon */}
           <View style={styles.headerRightIcons}>
-            {fetching && !refreshing && (
-              <ActivityIndicator size="small" color="#FFFFFF" />
+            {fetching && !refreshing ? (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  backgroundColor: 'rgba(255,255,255,0.18)',
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 12,
+                  gap: 5,
+                }}
+              >
+                <ActivityIndicator size="small" color="#FFFFFF" />
+                <Text
+                  style={{
+                    color: '#FFFFFF',
+                    fontSize: rFont(10.5, screenWidth),
+                    fontWeight: '700',
+                  }}
+                >
+                  Syncing
+                </Text>
+              </View>
+            ) : (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  backgroundColor: 'rgba(255,255,255,0.16)',
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 12,
+                  gap: 5,
+                }}
+              >
+                <View
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: 3.5,
+                    backgroundColor: isSocketConnected ? '#4ADE80' : '#FBBF24',
+                  }}
+                />
+                <Text
+                  style={{
+                    color: '#FFFFFF',
+                    fontSize: rFont(10.5, screenWidth),
+                    fontWeight: '700',
+                  }}
+                >
+                  {isSocketConnected ? 'Live' : 'Reconnecting'}
+                </Text>
+              </View>
             )}
 
             <TouchableOpacity
@@ -1538,7 +1767,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => loadDashboard(true)}
+            onRefresh={() =>
+              loadDashboard({ force: true, isPullToRefresh: true })
+            }
             colors={[theme.primary]}
             tintColor={theme.primary}
           />
@@ -1881,39 +2112,78 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             </View>
 
             {devices.length === 0 ? (
-              <View
-                style={[
-                  styles.emptyCard,
-                  {
-                    backgroundColor: theme.cardBg,
-                    borderColor: theme.border,
-                    padding: rScale(20, screenWidth),
-                  },
-                ]}
-              >
-                <Text
+              fetching ? (
+                <View
                   style={[
-                    styles.emptyTitle,
+                    styles.emptyCard,
                     {
-                      color: theme.textPrimary,
-                      fontSize: rFont(15.5, screenWidth),
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      padding: rScale(24, screenWidth),
+                      alignItems: 'center',
                     },
                   ]}
                 >
-                  No child devices linked
-                </Text>
-                <Text
+                  <ActivityIndicator size="large" color={theme.primary} />
+                  <Text
+                    style={[
+                      styles.emptyTitle,
+                      {
+                        color: theme.textPrimary,
+                        fontSize: rFont(15, screenWidth),
+                        marginTop: 12,
+                      },
+                    ]}
+                  >
+                    Loading child devices...
+                  </Text>
+                  <Text
+                    style={[
+                      styles.emptySub,
+                      {
+                        color: theme.textSecondary,
+                        fontSize: rFont(12.5, screenWidth),
+                      },
+                    ]}
+                  >
+                    Fetching real-time status &amp; policies
+                  </Text>
+                </View>
+              ) : (
+                <View
                   style={[
-                    styles.emptySub,
+                    styles.emptyCard,
                     {
-                      color: theme.textSecondary,
-                      fontSize: rFont(13, screenWidth),
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      padding: rScale(20, screenWidth),
                     },
                   ]}
                 >
-                  Tap "+ Add Child Device" to connect a child device.
-                </Text>
-              </View>
+                  <Text
+                    style={[
+                      styles.emptyTitle,
+                      {
+                        color: theme.textPrimary,
+                        fontSize: rFont(15.5, screenWidth),
+                      },
+                    ]}
+                  >
+                    No child devices linked
+                  </Text>
+                  <Text
+                    style={[
+                      styles.emptySub,
+                      {
+                        color: theme.textSecondary,
+                        fontSize: rFont(13, screenWidth),
+                      },
+                    ]}
+                  >
+                    Tap &quot;+ Add Child Device&quot; to connect a child device.
+                  </Text>
+                </View>
+              )
             ) : (
               devices.map(child => {
                 const isSelected = selectedChild?.id === child.id;
@@ -2063,56 +2333,109 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
           /* Device Tab: Driven by Selected Child */
           <>
             {!selectedChild ? (
-              <View
-                style={[
-                  styles.emptyCard,
-                  {
-                    backgroundColor: theme.cardBg,
-                    borderColor: theme.border,
-                    padding: rScale(20, screenWidth),
-                  },
-                ]}
-              >
-                <Text
+              fetching ? (
+                <View
                   style={[
-                    styles.emptyTitle,
+                    styles.emptyCard,
                     {
-                      color: theme.textPrimary,
-                      fontSize: rFont(15.5, screenWidth),
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      padding: rScale(24, screenWidth),
+                      alignItems: 'center',
                     },
                   ]}
                 >
-                  No child device linked yet
-                </Text>
-                <Text
+                  <ActivityIndicator size="large" color={theme.primary} />
+                  <Text
+                    style={[
+                      styles.emptyTitle,
+                      {
+                        color: theme.textPrimary,
+                        fontSize: rFont(15.5, screenWidth),
+                        marginTop: 14,
+                      },
+                    ]}
+                  >
+                    Syncing Parent Dashboard...
+                  </Text>
+                  <Text
+                    style={[
+                      styles.emptySub,
+                      {
+                        color: theme.textSecondary,
+                        fontSize: rFont(13, screenWidth),
+                        textAlign: 'center',
+                      },
+                    ]}
+                  >
+                    Loading real-time screen time, alerts &amp; device controls
+                  </Text>
+                  <View style={{ width: '100%', marginTop: 16, gap: 10 }}>
+                    {[1, 2, 3].map(idx => (
+                      <View
+                        key={idx}
+                        style={{
+                          height: rScale(44, screenWidth),
+                          borderRadius: 12,
+                          backgroundColor: theme.border,
+                          opacity: 0.45,
+                        }}
+                      />
+                    ))}
+                  </View>
+                </View>
+              ) : (
+                <View
                   style={[
-                    styles.emptySub,
+                    styles.emptyCard,
                     {
-                      color: theme.textSecondary,
-                      fontSize: rFont(13, screenWidth),
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      padding: rScale(20, screenWidth),
                     },
                   ]}
-                >
-                  Add a child device to view device alerts and manage apps.
-                </Text>
-                <TouchableOpacity
-                  style={[
-                    styles.primaryAddBtn,
-                    { backgroundColor: theme.primary },
-                  ]}
-                  activeOpacity={0.85}
-                  onPress={() => navigation.navigate('AddChildDevice')}
                 >
                   <Text
                     style={[
-                      styles.primaryAddBtnText,
-                      { fontSize: rFont(14, screenWidth) },
+                      styles.emptyTitle,
+                      {
+                        color: theme.textPrimary,
+                        fontSize: rFont(15.5, screenWidth),
+                      },
                     ]}
                   >
-                    + Add Child Device
+                    No child device linked yet
                   </Text>
-                </TouchableOpacity>
-              </View>
+                  <Text
+                    style={[
+                      styles.emptySub,
+                      {
+                        color: theme.textSecondary,
+                        fontSize: rFont(13, screenWidth),
+                      },
+                    ]}
+                  >
+                    Add a child device to view device alerts and manage apps.
+                  </Text>
+                  <TouchableOpacity
+                    style={[
+                      styles.primaryAddBtn,
+                      { backgroundColor: theme.primary },
+                    ]}
+                    activeOpacity={0.85}
+                    onPress={() => navigation.navigate('AddChildDevice')}
+                  >
+                    <Text
+                      style={[
+                        styles.primaryAddBtnText,
+                        { fontSize: rFont(14, screenWidth) },
+                      ]}
+                    >
+                      + Add Child Device
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )
             ) : (
               <>
                 {/* 1. Today's Event Card (Total Apps Screen Time Today) */}
@@ -2229,126 +2552,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   </View>
                 </TouchableOpacity>
 
-                {/* 2. Quick Actions Card (Remote Camera, Screen Mirroring, One-Way Audio) */}
-                <View
-                  style={[
-                    styles.childSummaryCard,
-                    {
-                      paddingVertical: rScale(14, screenWidth),
-                      paddingHorizontal: rScale(10, screenWidth),
-                      backgroundColor: theme.cardBg,
-                      borderColor: theme.border,
-                      flexDirection: 'row',
-                      justifyContent: 'space-around',
-                      alignItems: 'center',
-                    },
-                  ]}
-                >
-                  <TouchableOpacity
-                    activeOpacity={0.75}
-                    onPress={() =>
-                      navigation.navigate('RemoteCamera', {
-                        device: selectedChild,
-                      })
-                    }
-                    style={{ alignItems: 'center', flex: 1 }}
-                  >
-                    <View
-                      style={{
-                        width: 46,
-                        height: 46,
-                        borderRadius: 14,
-                        backgroundColor: '#EFF6FF',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        marginBottom: 6,
-                      }}
-                    >
-                      <Text style={{ fontSize: 22 }}>📷</Text>
-                    </View>
-                    <Text
-                      style={{
-                        color: theme.textPrimary,
-                        fontSize: rFont(12, screenWidth),
-                        fontWeight: '600',
-                        textAlign: 'center',
-                      }}
-                    >
-                      Remote{'\n'}Camera
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    activeOpacity={0.75}
-                    onPress={() =>
-                      navigation.navigate('ScreenMirroring', {
-                        device: selectedChild,
-                      })
-                    }
-                    style={{ alignItems: 'center', flex: 1 }}
-                  >
-                    <View
-                      style={{
-                        width: 46,
-                        height: 46,
-                        borderRadius: 14,
-                        backgroundColor: '#FEF3C7',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        marginBottom: 6,
-                      }}
-                    >
-                      <Text style={{ fontSize: 22 }}>📱</Text>
-                    </View>
-                    <Text
-                      style={{
-                        color: theme.textPrimary,
-                        fontSize: rFont(12, screenWidth),
-                        fontWeight: '600',
-                        textAlign: 'center',
-                      }}
-                    >
-                      Screen{'\n'}Mirroring
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    activeOpacity={0.75}
-                    onPress={() =>
-                      Alert.alert(
-                        'One-Way Audio',
-                        'This feature is currently disabled and will be available in the next version.',
-                      )
-                    }
-                    style={{ alignItems: 'center', flex: 1, opacity: 0.55 }}
-                  >
-                    <View
-                      style={{
-                        width: 46,
-                        height: 46,
-                        borderRadius: 14,
-                        backgroundColor: '#F1F5F9',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        marginBottom: 6,
-                      }}
-                    >
-                      <Text style={{ fontSize: 22 }}>🎧</Text>
-                    </View>
-                    <Text
-                      style={{
-                        color: theme.textSecondary,
-                        fontSize: rFont(12, screenWidth),
-                        fontWeight: '600',
-                        textAlign: 'center',
-                      }}
-                    >
-                      One-Way{'\n'}Audio (Soon)
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
-                {/* 3. Selected Child Info & Full Device Meta Trigger */}
+                {/* 2. Selected Child Info & Full Device Meta Trigger (Above Remote Camera) */}
                 <TouchableOpacity
                   style={[
                     styles.childSummaryCard,
@@ -2441,7 +2645,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           },
                         ]}
                       >
-                        🛡 Uninstall:{' '}
+                        Uninstall:{' '}
                         {selectedChild.uninstallMode === 'ALLOW_ALL'
                           ? 'Allow All'
                           : 'Block All'}
@@ -2449,6 +2653,125 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     </View>
                   )}
                 </TouchableOpacity>
+
+                {/* 3. Quick Actions Card (Remote Camera, Screen Mirroring, One-Way Audio) */}
+                <View
+                  style={[
+                    styles.childSummaryCard,
+                    {
+                      paddingVertical: rScale(14, screenWidth),
+                      paddingHorizontal: rScale(10, screenWidth),
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                      flexDirection: 'row',
+                      justifyContent: 'space-around',
+                      alignItems: 'center',
+                    },
+                  ]}
+                >
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      navigation.navigate('RemoteCamera', {
+                        device: selectedChild,
+                      })
+                    }
+                    style={{ alignItems: 'center', flex: 1 }}
+                  >
+                    <View
+                      style={{
+                        width: 46,
+                        height: 46,
+                        borderRadius: 14,
+                        backgroundColor: '#EFF6FF',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        marginBottom: 6,
+                      }}
+                    >
+                      <Camera size={22} color="#2563EB" strokeWidth={2.1} />
+                    </View>
+                    <Text
+                      style={{
+                        color: theme.textPrimary,
+                        fontSize: rFont(12, screenWidth),
+                        fontWeight: '600',
+                        textAlign: 'center',
+                      }}
+                    >
+                      Remote{'\n'}Camera
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      navigation.navigate('ScreenMirroring', {
+                        device: selectedChild,
+                      })
+                    }
+                    style={{ alignItems: 'center', flex: 1 }}
+                  >
+                    <View
+                      style={{
+                        width: 46,
+                        height: 46,
+                        borderRadius: 14,
+                        backgroundColor: '#FEF3C7',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        marginBottom: 6,
+                      }}
+                    >
+                      <Smartphone size={22} color="#D97706" strokeWidth={2.1} />
+                    </View>
+                    <Text
+                      style={{
+                        color: theme.textPrimary,
+                        fontSize: rFont(12, screenWidth),
+                        fontWeight: '600',
+                        textAlign: 'center',
+                      }}
+                    >
+                      Screen{'\n'}Mirroring
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() =>
+                      Alert.alert(
+                        'One-Way Audio',
+                        'This feature is currently disabled and will be available in the next version.',
+                      )
+                    }
+                    style={{ alignItems: 'center', flex: 1, opacity: 0.55 }}
+                  >
+                    <View
+                      style={{
+                        width: 46,
+                        height: 46,
+                        borderRadius: 14,
+                        backgroundColor: '#F1F5F9',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        marginBottom: 6,
+                      }}
+                    >
+                      <Headphones size={22} color="#64748B" strokeWidth={2.1} />
+                    </View>
+                    <Text
+                      style={{
+                        color: theme.textSecondary,
+                        fontSize: rFont(12, screenWidth),
+                        fontWeight: '600',
+                        textAlign: 'center',
+                      }}
+                    >
+                      One-Way{'\n'}Audio (Soon)
+                    </Text>
+                  </TouchableOpacity>
+                </View>
 
                 {/* Modern Industry-Standard Device Alerts Card (with App Access Requests + Live Overview & Countdown) */}
                 <View
@@ -2492,9 +2815,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           justifyContent: 'center',
                         }}
                       >
-                        <Text style={{ fontSize: rFont(17, screenWidth) }}>
-                          🔔
-                        </Text>
+                        <Bell size={rFont(17, screenWidth)} color="#2563EB" strokeWidth={2.2} />
                         {totalAlertCount > 0 && (
                           <View
                             style={{
@@ -2610,9 +2931,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           marginRight: 10,
                         }}
                       >
-                        <Text style={{ fontSize: rFont(15, screenWidth) }}>
-                          ⚡
-                        </Text>
+                        <Zap size={rFont(15, screenWidth)} color="#059669" strokeWidth={2.2} />
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text
@@ -2943,9 +3262,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   >
                     <View style={styles.menuLeft}>
                       <View style={styles.menuIconBox}>
-                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
-                          {selectedChild.isLocked ? '🔒' : '🔓'}
-                        </Text>
+                        {selectedChild.isLocked ? (
+                          <Lock size={19} color="#DC2626" strokeWidth={2.1} />
+                        ) : (
+                          <Unlock size={19} color={theme.primary} strokeWidth={2.1} />
+                        )}
                       </View>
                       <View>
                         <Text
@@ -3002,9 +3323,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   >
                     <View style={styles.menuLeft}>
                       <View style={styles.menuIconBox}>
-                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
-                          ⏳
-                        </Text>
+                        <Clock size={19} color="#D97706" strokeWidth={2.1} />
                       </View>
                       <Text
                         style={[
@@ -3042,9 +3361,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   >
                     <View style={styles.menuLeft}>
                       <View style={styles.menuIconBox}>
-                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
-                          📦
-                        </Text>
+                        <Package size={19} color={theme.primary} strokeWidth={2.1} />
                         <View style={styles.warningBadge}>
                           <Text style={styles.warningBadgeText}>!</Text>
                         </View>
@@ -3085,9 +3402,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   >
                     <View style={styles.menuLeft}>
                       <View style={styles.menuIconBox}>
-                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
-                          🛡️
-                        </Text>
+                        <Shield size={19} color="#059669" strokeWidth={2.1} />
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text
@@ -3164,7 +3479,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 >
                   {[
                     {
-                      icon: '💬',
+                      icon: <MessageSquare size={19} color="#2563EB" strokeWidth={2.1} />,
                       title: 'Notification Monitoring',
                       onPress: () =>
                         navigation.navigate('NotificationMonitoring', {
@@ -3172,7 +3487,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         }),
                     },
                     {
-                      icon: '👁️',
+                      icon: <Eye size={19} color="#7C3AED" strokeWidth={2.1} />,
                       title: 'Social Content Detection',
                       onPress: () =>
                         navigation.navigate('SocialContent', {
@@ -3180,7 +3495,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         }),
                     },
                     {
-                      icon: '🖼️',
+                      icon: <ImageIcon size={19} color="#059669" strokeWidth={2.1} />,
                       title: 'Inappropriate Image Detection',
                       onPress: () =>
                         navigation.navigate('ImageSafety', {
@@ -3188,7 +3503,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         }),
                     },
                     {
-                      icon: '📸',
+                      icon: <Camera size={19} color="#D97706" strokeWidth={2.1} />,
                       title: 'Screen & Camera Snapshots',
                       onPress: () =>
                         navigation.navigate('Snapshots', {
@@ -3196,7 +3511,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         }),
                     },
                     {
-                      icon: '📞',
+                      icon: <Phone size={19} color="#DC2626" strokeWidth={2.1} />,
                       title: 'Calls & SMS Monitoring',
                       onPress: () =>
                         navigation.navigate('CallsSmsMonitoring', {
@@ -3219,9 +3534,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     >
                       <View style={styles.menuLeft}>
                         <View style={styles.menuIconBox}>
-                          <Text style={{ fontSize: rFont(20, screenWidth) }}>
-                            {item.icon}
-                          </Text>
+                          {item.icon}
                         </View>
                         <Text
                           style={[
@@ -3447,63 +3760,73 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         </Text>
                       </View>
                     </View>
-                    <Switch
-                      value={Boolean(
-                        selectedChild.safeBrowsingSummary?.blockExternalBrowsers,
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      {togglingSafeBrowsing && (
+                        <ActivityIndicator size="small" color={theme.primary} />
                       )}
-                      onValueChange={async val => {
-                        const targetId = selectedChild.id;
-                        setDevices(prev =>
-                          prev.map(d =>
-                            d.id === targetId
-                              ? {
-                                  ...d,
-                                  safeBrowsingSummary: {
-                                    ...(d.safeBrowsingSummary || {
-                                      filterMode: 'BLOCKLIST',
-                                      safeSearchEnabled: true,
-                                      externalBrowserProtection: true,
-                                      blockExternalBrowsers: val,
-                                      blockIncognitoAndDoh: true,
-                                      blockVpnsAndProxies: true,
-                                      dohConfigured: false,
-                                      dotConfigured: false,
-                                      blockedDomainsCount: 0,
-                                      allowedDomainsCount: 0,
-                                      totalHistoryCount: 0,
-                                      blockedHistoryCount: 0,
-                                      pendingRequestsCount: 0,
-                                    }),
-                                    blockExternalBrowsers: val,
-                                  },
-                                }
-                              : d,
-                          ),
-                        );
-                        try {
-                          await apiClient.patch(
-                            `/safe-browsing/${targetId}/config`,
-                            { blockExternalBrowsers: val },
-                          );
-                        } catch {
+                      <Switch
+                        disabled={togglingSafeBrowsing}
+                        value={Boolean(
+                          selectedChild.safeBrowsingSummary?.blockExternalBrowsers,
+                        )}
+                        onValueChange={async val => {
+                          if (togglingSafeBrowsing) return;
+                          const targetId = selectedChild.id;
+                          setTogglingSafeBrowsing(true);
                           setDevices(prev =>
                             prev.map(d =>
-                              d.id === targetId && d.safeBrowsingSummary
+                              d.id === targetId
                                 ? {
                                     ...d,
                                     safeBrowsingSummary: {
-                                      ...d.safeBrowsingSummary,
-                                      blockExternalBrowsers: !val,
+                                      ...(d.safeBrowsingSummary || {
+                                        filterMode: 'BLOCKLIST',
+                                        safeSearchEnabled: true,
+                                        externalBrowserProtection: true,
+                                        blockExternalBrowsers: val,
+                                        blockIncognitoAndDoh: true,
+                                        blockVpnsAndProxies: true,
+                                        dohConfigured: false,
+                                        dotConfigured: false,
+                                        blockedDomainsCount: 0,
+                                        allowedDomainsCount: 0,
+                                        totalHistoryCount: 0,
+                                        blockedHistoryCount: 0,
+                                        pendingRequestsCount: 0,
+                                      }),
+                                      blockExternalBrowsers: val,
                                     },
                                   }
                                 : d,
                             ),
                           );
-                        }
-                      }}
-                      trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
-                      thumbColor="#FFFFFF"
-                    />
+                          try {
+                            await apiClient.patch(
+                              `/safe-browsing/${targetId}/config`,
+                              { blockExternalBrowsers: val },
+                            );
+                          } catch {
+                            setDevices(prev =>
+                              prev.map(d =>
+                                d.id === targetId && d.safeBrowsingSummary
+                                  ? {
+                                      ...d,
+                                      safeBrowsingSummary: {
+                                        ...d.safeBrowsingSummary,
+                                        blockExternalBrowsers: !val,
+                                      },
+                                    }
+                                  : d,
+                              ),
+                            );
+                          } finally {
+                            setTogglingSafeBrowsing(false);
+                          }
+                        }}
+                        trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
+                        thumbColor="#FFFFFF"
+                      />
+                    </View>
                   </View>
 
                   <TouchableOpacity
@@ -3524,9 +3847,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   >
                     <View style={[styles.menuLeft, { flex: 1 }]}>
                       <View style={styles.menuIconBox}>
-                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
-                          🛡️
-                        </Text>
+                        <Shield size={19} color="#059669" strokeWidth={2.1} />
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text
@@ -3589,9 +3910,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   >
                     <View style={[styles.menuLeft, { flex: 1 }]}>
                       <View style={styles.menuIconBox}>
-                        <Text style={{ fontSize: rFont(20, screenWidth) }}>
-                          🌐
-                        </Text>
+                        <Globe size={19} color="#2563EB" strokeWidth={2.1} />
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text
@@ -3634,187 +3953,130 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   </TouchableOpacity>
                 </View>
 
-                {/* SECTION: Screen ON/OFF Live Activity */}
+                {/* SECTION: Activity & Media (Unified Layout Matching Above Sections) */}
+                <View style={styles.sectionHeader}>
+                  <View
+                    style={[
+                      styles.themeBar,
+                      { backgroundColor: theme.primary },
+                    ]}
+                  />
+                  <Text
+                    style={[
+                      styles.sectionHeading,
+                      {
+                        color: theme.textPrimary,
+                        fontSize: rFont(15.5, screenWidth),
+                      },
+                    ]}
+                  >
+                    Activity &amp; Media
+                  </Text>
+                </View>
+
                 <View
                   style={[
+                    styles.menuCard,
                     {
                       backgroundColor: theme.cardBg,
                       borderColor: theme.border,
-                      borderWidth: 1,
-                      borderRadius: rScale(18, screenWidth),
-                      padding: rScale(14, screenWidth),
-                      marginBottom: rScale(12, screenWidth),
+                      paddingHorizontal: rScale(14, screenWidth),
+                      marginBottom: rScale(16, screenWidth),
                     },
                   ]}
                 >
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      marginBottom: 10,
-                    }}
+                  <TouchableOpacity
+                    style={[
+                      styles.menuRow,
+                      {
+                        paddingVertical: rScale(13, screenWidth),
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.border,
+                      },
+                    ]}
+                    activeOpacity={0.75}
+                    onPress={() => openScreenActivityModal(selectedChild)}
                   >
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 8,
-                      }}
-                    >
-                      <Text style={{ fontSize: rFont(18, screenWidth) }}>
-                        {selectedChild.screenState?.isScreenOn === false
-                          ? '🌙'
-                          : '📱'}
-                      </Text>
-                      <View>
+                    <View style={[styles.menuLeft, { flex: 1 }]}>
+                      <View style={styles.menuIconBox}>
+                        <Smartphone size={19} color={theme.primary} strokeWidth={2.1} />
+                      </View>
+                      <View style={{ flex: 1 }}>
                         <Text
-                          style={{
-                            fontSize: rFont(15, screenWidth),
-                            fontWeight: '700',
-                            color: theme.textPrimary,
-                          }}
+                          style={[
+                            styles.menuTitle,
+                            {
+                              color: theme.textPrimary,
+                              fontSize: rFont(14.5, screenWidth),
+                            },
+                          ]}
                         >
                           Screen Activity
                         </Text>
                         <Text
                           style={{
-                            fontSize: rFont(11.5, screenWidth),
                             color:
                               selectedChild.screenState?.isScreenOn === false
-                                ? '#6B7280'
+                                ? theme.textSecondary
                                 : '#059669',
-                            fontWeight: '600',
+                            fontSize: rFont(11.5, screenWidth),
+                            marginTop: 2,
                           }}
+                          numberOfLines={1}
                         >
                           {selectedChild.screenState?.isScreenOn === null ||
                           selectedChild.screenState?.isScreenOn === undefined
                             ? 'Waiting for screen event...'
                             : selectedChild.screenState?.isScreenOn
-                            ? '🟢 Screen is currently ON'
-                            : '⚫ Screen is currently OFF'}
+                            ? 'Screen is currently ON'
+                            : 'Screen is currently OFF'}
+                          {(selectedChild.screenState?.events || []).length > 0
+                            ? ` • ${selectedChild.screenState?.events?.length} events`
+                            : ''}
                         </Text>
                       </View>
                     </View>
-                    <TouchableOpacity
-                      onPress={() => openScreenActivityModal(selectedChild)}
-                      style={{
-                        paddingHorizontal: 10,
-                        paddingVertical: 5,
-                        borderRadius: 8,
-                        backgroundColor: theme.primarySoft,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: theme.primary,
-                          fontSize: rFont(12, screenWidth),
-                          fontWeight: '700',
-                        }}
-                      >
-                        View All ›
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  {(selectedChild.screenState?.events || []).length === 0 ? (
                     <Text
-                      style={{
-                        fontSize: rFont(12, screenWidth),
-                        color: theme.textSecondary,
-                      }}
+                      style={[
+                        styles.rightChevron,
+                        { fontSize: rFont(21, screenWidth) },
+                      ]}
                     >
-                      No screen ON/OFF notifications recorded yet.
+                      ›
                     </Text>
-                  ) : (
-                    (selectedChild.screenState?.events || [])
-                      .slice(0, 4)
-                      .map(ev => (
-                        <View
-                          key={ev.id}
-                          style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            paddingVertical: 6,
-                            borderTopWidth: 1,
-                            borderTopColor: theme.border,
-                          }}
-                        >
-                          <Text
-                            style={{
-                              fontSize: rFont(12.5, screenWidth),
-                              fontWeight: '600',
-                              color: ev.state === 'ON' ? '#059669' : '#4B5563',
-                            }}
-                          >
-                            {ev.state === 'ON'
-                              ? '☀️ Screen Turned ON'
-                              : '🌙 Screen Turned OFF'}
-                          </Text>
-                          <Text
-                            style={{
-                              fontSize: rFont(11.5, screenWidth),
-                              color: theme.textSecondary,
-                            }}
-                          >
-                            {new Date(ev.timestamp).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              second: '2-digit',
-                            })}
-                          </Text>
-                        </View>
-                      ))
-                  )}
-                </View>
+                  </TouchableOpacity>
 
-                {/* SECTION: Child Gallery Access */}
-                <View
-                  style={[
-                    {
-                      backgroundColor: theme.cardBg,
-                      borderColor: theme.border,
-                      borderWidth: 1,
-                      borderRadius: rScale(18, screenWidth),
-                      padding: rScale(14, screenWidth),
-                      marginBottom: rScale(16, screenWidth),
-                    },
-                  ]}
-                >
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      marginBottom: 10,
-                    }}
+                  <TouchableOpacity
+                    style={[
+                      styles.menuRow,
+                      { paddingVertical: rScale(13, screenWidth) },
+                    ]}
+                    activeOpacity={0.75}
+                    onPress={() => openGalleryModal(selectedChild)}
                   >
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 8,
-                      }}
-                    >
-                      <Text style={{ fontSize: rFont(18, screenWidth) }}>
-                        🖼️
-                      </Text>
-                      <View>
+                    <View style={[styles.menuLeft, { flex: 1 }]}>
+                      <View style={styles.menuIconBox}>
+                        <ImageIcon size={19} color="#059669" strokeWidth={2.1} />
+                      </View>
+                      <View style={{ flex: 1 }}>
                         <Text
-                          style={{
-                            fontSize: rFont(15, screenWidth),
-                            fontWeight: '700',
-                            color: theme.textPrimary,
-                          }}
+                          style={[
+                            styles.menuTitle,
+                            {
+                              color: theme.textPrimary,
+                              fontSize: rFont(14.5, screenWidth),
+                            },
+                          ]}
                         >
                           Child Gallery
                         </Text>
                         <Text
                           style={{
-                            fontSize: rFont(11.5, screenWidth),
                             color: theme.textSecondary,
+                            fontSize: rFont(11.5, screenWidth),
+                            marginTop: 2,
                           }}
+                          numberOfLines={1}
                         >
                           {selectedChild.gallerySummary?.total
                             ? `${selectedChild.gallerySummary.total} recent photos synced`
@@ -3822,69 +4084,15 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         </Text>
                       </View>
                     </View>
-                    <TouchableOpacity
-                      onPress={() => openGalleryModal(selectedChild)}
-                      style={{
-                        paddingHorizontal: 10,
-                        paddingVertical: 5,
-                        borderRadius: 8,
-                        backgroundColor: theme.primarySoft,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: theme.primary,
-                          fontSize: rFont(12, screenWidth),
-                          fontWeight: '700',
-                        }}
-                      >
-                        Open Gallery ›
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  {(selectedChild.gallerySummary?.preview || []).length > 0 ? (
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={{ gap: 8 }}
-                    >
-                      {(selectedChild.gallerySummary?.preview || []).map(
-                        photo => (
-                          <TouchableOpacity
-                            key={photo.id}
-                            activeOpacity={0.8}
-                            onPress={() => {
-                              openGalleryModal(selectedChild, photo);
-                            }}
-                          >
-                            <Image
-                              source={{
-                                uri: `data:image/jpeg;base64,${photo.thumbnailBase64}`,
-                              }}
-                              style={{
-                                width: 68,
-                                height: 68,
-                                borderRadius: 10,
-                                backgroundColor: '#E5E7EB',
-                              }}
-                              resizeMode="cover"
-                            />
-                          </TouchableOpacity>
-                        ),
-                      )}
-                    </ScrollView>
-                  ) : (
                     <Text
-                      style={{
-                        fontSize: rFont(12, screenWidth),
-                        color: theme.textSecondary,
-                      }}
+                      style={[
+                        styles.rightChevron,
+                        { fontSize: rFont(21, screenWidth) },
+                      ]}
                     >
-                      Photos will appear automatically once child device syncs
-                      gallery.
+                      ›
                     </Text>
-                  )}
+                  </TouchableOpacity>
                 </View>
               </>
             )}
@@ -4540,7 +4748,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               keyExtractor={item => item.id}
               ListEmptyComponent={
                 <Text style={{ color: theme.textSecondary, textAlign: 'center', paddingVertical: 20 }}>
-                  No screen events yet.
+                  {loadingScreenEvents
+                    ? 'Loading screen events...'
+                    : 'No screen events yet.'}
                 </Text>
               }
               renderItem={({ item }) => (

@@ -36,7 +36,7 @@ const generateBindingCodeService = async (): Promise<GenerateCodeResponse> => {
   let parentHardwareId: string | undefined;
   try {
     parentHardwareId = await DeviceInfo.getUniqueId();
-  } catch {}
+  } catch { }
   const response = await apiClient.post<GenerateCodeResponse>(
     '/binding/generate',
     { parentHardwareId },
@@ -105,7 +105,7 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
           });
           return;
         }
-      } catch {}
+      } catch { }
       setLoadingDashboard(false);
       navigation.goBack();
     },
@@ -149,7 +149,7 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
             res.data?.device?.deviceName || 'Child Device',
           );
         }
-      } catch {}
+      } catch { }
     }, 2000);
     return () => clearInterval(poller);
   }, [code, completeAndRedirectHome]);
@@ -331,7 +331,7 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
         visible={bindingInProgress || loadingDashboard}
         transparent
         animationType="fade"
-        onRequestClose={() => {}}
+        onRequestClose={() => { }}
       >
         <View style={styles.modalBackdrop}>
           <View

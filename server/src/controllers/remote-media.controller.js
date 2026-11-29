@@ -262,21 +262,8 @@ export const uploadRemoteMediaFrame = async (req, res, next) => {
     }
 
     let activeSessionId = sessionId || null;
-    if (activeSessionId) {
-      await prisma.remoteMediaSession
-        .updateMany({
-          where: { id: activeSessionId, childDeviceId: device.id },
-          data: {
-            status: "ACTIVE",
-            framesCount: { increment: 1 },
-            lastSnapshotBase64: frameBase64,
-          },
-        })
-        .catch(() => null);
-    }
 
-    console.log(`[REMOTE_MEDIA] Frame received: device=${device.id} type=${type} sid=${activeSessionId} bytes=${frameBase64.length}`);
-
+    // Emit live frame to Parent IMMEDIATELY (zero DB blocking / zero buffering)
     try {
       const io = req.app.get("io") || getIO();
       const framePayload = {
@@ -292,6 +279,20 @@ export const uploadRemoteMediaFrame = async (req, res, next) => {
       io.to(`parent:${device.parentId}`).emit("parent:remote_media_frame", framePayload);
       io.to(`parent_${device.parentId}`).emit("parent:remote_media_frame", framePayload);
     } catch {}
+
+    // Fire-and-forget DB snapshot update (does not block live frame delivery)
+    if (activeSessionId) {
+      prisma.remoteMediaSession
+        .updateMany({
+          where: { id: activeSessionId, childDeviceId: device.id },
+          data: {
+            status: "ACTIVE",
+            framesCount: { increment: 1 },
+            lastSnapshotBase64: frameBase64,
+          },
+        })
+        .catch(() => null);
+    }
 
     return res.status(200).json({ success: true });
   } catch (error) {

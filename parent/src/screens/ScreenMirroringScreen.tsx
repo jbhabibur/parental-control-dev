@@ -14,6 +14,7 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import apiClient from '../api/client';
 import { socket } from '../services/socketService';
+import { Smartphone } from 'lucide-react-native';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'ScreenMirroring'>;
 
@@ -142,7 +143,7 @@ export default function ScreenMirroringScreen({ route, navigation }: Props) {
     };
   }, [device.id]);
 
-  const handleStart = async () => {
+  const handleStart = useCallback(async () => {
     setLoadingAction(true);
     setErrorMsg(null);
     try {
@@ -161,7 +162,12 @@ export default function ScreenMirroringScreen({ route, navigation }: Props) {
     } finally {
       setLoadingAction(false);
     }
-  };
+  }, [device.id]);
+
+  // Auto-start screen mirroring immediately when screen opens
+  useEffect(() => {
+    handleStart();
+  }, [device.id]);
 
   const handleStop = async () => {
     setLoadingAction(true);
@@ -226,7 +232,7 @@ export default function ScreenMirroringScreen({ route, navigation }: Props) {
                 </>
               ) : (
                 <>
-                  <Text style={{ fontSize: 42, marginBottom: 10 }}>📱</Text>
+                  <Smartphone size={42} color="#60A5FA" strokeWidth={1.8} style={{ marginBottom: 10 }} />
                   <Text style={styles.placeholderTitle}>Screen Mirroring Ready</Text>
                   <Text style={styles.placeholderSub}>
                     Tap Start Screen Mirroring to view {device.deviceName}&apos;s screen live

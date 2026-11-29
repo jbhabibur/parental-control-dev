@@ -14,6 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import apiClient from '../api/client';
+import { Camera, Smartphone } from 'lucide-react-native';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Snapshots'>;
 
@@ -71,16 +72,18 @@ export default function SnapshotsScreen({ route, navigation }: Props) {
 
       <View style={styles.quickRow}>
         <TouchableOpacity
-          style={styles.quickBtn}
+          style={[styles.quickBtn, { flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
           onPress={() => navigation.navigate('RemoteCamera', { device })}
         >
-          <Text style={styles.quickBtnText}>📷 Open Remote Camera</Text>
+          <Camera size={16} color="#2563EB" strokeWidth={2.2} />
+          <Text style={styles.quickBtnText}>Open Remote Camera</Text>
         </TouchableOpacity>
         <TouchableOpacity
-          style={styles.quickBtn}
+          style={[styles.quickBtn, { flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
           onPress={() => navigation.navigate('ScreenMirroring', { device })}
         >
-          <Text style={styles.quickBtnText}>📱 Open Screen Mirror</Text>
+          <Smartphone size={16} color="#D97706" strokeWidth={2.2} />
+          <Text style={styles.quickBtnText}>Open Screen Mirror</Text>
         </TouchableOpacity>
       </View>
 

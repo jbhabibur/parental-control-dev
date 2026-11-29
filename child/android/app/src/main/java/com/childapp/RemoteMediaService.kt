@@ -198,6 +198,7 @@ class RemoteMediaService : Service() {
 
     private var currentDeviceId: String = ""
     private var lastFrameSentMs: Long = 0L
+    private val isSendingFrame = java.util.concurrent.atomic.AtomicBoolean(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -345,7 +346,7 @@ class RemoteMediaService : Service() {
                     val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
                     try {
                         val now = System.currentTimeMillis()
-                        if (now - lastFrameSentMs < 220L) {
+                        if (now - lastFrameSentMs < 65L || isSendingFrame.get()) {
                             return@setOnImageAvailableListener
                         }
                         lastFrameSentMs = now
@@ -444,7 +445,7 @@ class RemoteMediaService : Service() {
                     val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
                     try {
                         val now = System.currentTimeMillis()
-                        if (now - lastFrameSentMs < 250L) {
+                        if (now - lastFrameSentMs < 75L || isSendingFrame.get()) {
                             return@setOnImageAvailableListener
                         }
                         lastFrameSentMs = now
@@ -463,7 +464,7 @@ class RemoteMediaService : Service() {
                         bmp.recycle()
 
                         val baos = ByteArrayOutputStream()
-                        cropped.compress(Bitmap.CompressFormat.JPEG, 55, baos)
+                        cropped.compress(Bitmap.CompressFormat.JPEG, 48, baos)
                         cropped.recycle()
                         val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                         sendFrameAsync("SCREEN_MIRRORING", b64, width, height)
@@ -494,6 +495,7 @@ class RemoteMediaService : Service() {
         val sid = activeSessionId
         val did = currentDeviceId.ifBlank { PolicyStore.childDeviceId }.ifBlank { PolicyStore.hardwareId }
         if (did.isBlank()) return
+        if (!isSendingFrame.compareAndSet(false, true)) return
         networkExecutor.execute {
             try {
                 PolicyStore.ensureInitialized(this)
@@ -508,6 +510,8 @@ class RemoteMediaService : Service() {
                 }
                 postJson("$baseUrl/remote-media/$did/frame", payload)
             } catch (_: Exception) {
+            } finally {
+                isSendingFrame.set(false)
             }
         }
     }

@@ -60,6 +60,8 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private var statusConfirmationView: TextView? = null
     private var requestPermissionBtn: Button? = null
     private var deviceLockOverlayView: View? = null
+    private var bottomToastView: View? = null
+    private var bottomToastDismissRunnable: Runnable? = null
 
     private var currentBlockedPackage: String? = null
     private var currentBlockedAppName: String? = null
@@ -81,7 +83,9 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
     private val prefsListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            val snap = capturePolicySnapshot()
             PolicyStore.reloadFromDisk(this)
+            notifyPolicyChangesIfAny(snap)
             reevaluateActiveForegroundApp()
         }
 
@@ -197,60 +201,33 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     val rootObj = JSONObject(body)
                     val dataObj = rootObj.optJSONObject("data")
                     if (dataObj != null) {
+                        val snap = capturePolicySnapshot()
                         val prevOverlayPkg = currentBlockedPackage
                         val wasPending = prevOverlayPkg != null && PolicyStore.hasPendingRequest(prevOverlayPkg)
-                        val wasInstallAllowed = PolicyStore.isInstallAllowedNow()
-                        val prevActiveUninstallUnlocks = PolicyStore.uninstallUnlocks
-                            .filterValues { it > System.currentTimeMillis() }
-                            .keys
-                            .toSet()
 
                         PolicyStore.applyServerPolicyJson(this, dataObj)
 
-                        val nowInstallAllowed = PolicyStore.isInstallAllowedNow()
-                        val newlyUnlockedUninstallPkgs = PolicyStore.uninstallUnlocks
-                            .filterValues { it > System.currentTimeMillis() }
-                            .keys
-                            .filterNot { prevActiveUninstallUnlocks.contains(it) }
-
                         mainHandler.post {
-                            if (!wasInstallAllowed && nowInstallAllowed) {
-                                Toast.makeText(
-                                    this,
-                                    "✅ Parent enabled App Installation on this device.",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                            for (uPkg in newlyUnlockedUninstallPkgs) {
-                                val uLabel = resolveAppLabel(uPkg)
-                                Toast.makeText(
-                                    this,
-                                    "✅ Parent approved uninstalling $uLabel! You can uninstall it now.",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
                             if (prevOverlayPkg != null && overlayView != null) {
                                 val nowRejected = PolicyStore.hasRejectedRequest(prevOverlayPkg)
                                 val blockReason = evaluateBlockReasonForPackage(prevOverlayPkg)
                                 if (blockReason == null) {
                                     val appLabel = currentBlockedAppName ?: resolveAppLabel(prevOverlayPkg)
-                                    Toast.makeText(
-                                        this,
-                                        "✅ Parent approved access to $appLabel!",
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                    showModernBottomToast("Parent approved access to $appLabel")
                                     removeOverlayImmediate()
                                     return@post
                                 } else if (wasPending && nowRejected) {
                                     val appLabel = currentBlockedAppName ?: resolveAppLabel(prevOverlayPkg)
+                                    showModernBottomToast("Parent declined access to $appLabel")
                                     updateRequestButtonStateOnMain(
                                         prevOverlayPkg,
-                                        "❌ Parent rejected your access request for $appLabel.",
+                                        "Parent rejected your access request for $appLabel.",
                                         isError = true
                                     )
                                     return@post
                                 }
                             }
+                            notifyPolicyChangesIfAny(snap)
                             reevaluateActiveForegroundApp()
                         }
                     }
@@ -281,26 +258,207 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 if (currentBlockedPackage == pkg && overlayView != null) {
                     updateRequestButtonStateOnMain(
                         pkg,
-                        "❌ Parent rejected your access request for $appLabel.",
+                        "Parent rejected your access request for $appLabel.",
                         isError = true
                     )
                 }
-                Toast.makeText(
-                    this,
-                    "❌ Parent rejected access to $appLabel",
-                    Toast.LENGTH_SHORT
-                ).show()
+                showModernBottomToast("Parent declined access to $appLabel")
             } else if (status.equals("APPROVED", ignoreCase = true)) {
                 PolicyStore.clearRequestStatesForPackage(this, pkg)
                 val msg = if (approvalType.equals("PERMANENT", ignoreCase = true)) {
-                    "✅ Parent permanently approved $appLabel!"
+                    "Parent permanently approved $appLabel"
                 } else {
-                    "✅ Parent approved $appLabel for $durationMinutes mins!"
+                    "Parent approved $appLabel for $durationMinutes mins"
                 }
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                showModernBottomToast(msg)
                 reevaluateActiveForegroundApp()
             }
         }
+    }
+
+    private data class PolicySnapshot(
+        val hadPolicy: Boolean,
+        val isLocked: Boolean,
+        val isInternetBlocked: Boolean,
+        val blocked: Set<String>,
+        val alwaysAllowed: Set<String>,
+        val installAllowed: Boolean,
+        val installMode: String,
+        val uninstallMode: String,
+        val rulesJson: String,
+        val tempUnlocks: Set<String>,
+        val uninstallUnlocks: Set<String>,
+        val rejected: Set<String>
+    )
+
+    private fun capturePolicySnapshot(): PolicySnapshot {
+        val now = System.currentTimeMillis()
+        return PolicySnapshot(
+            hadPolicy = PolicyStore.hasServerPolicy,
+            isLocked = PolicyStore.isDeviceLocked,
+            isInternetBlocked = PolicyStore.isInternetBlocked,
+            blocked = PolicyStore.blockedPackages.toSet(),
+            alwaysAllowed = PolicyStore.alwaysAllowedPackages.toSet(),
+            installAllowed = PolicyStore.isInstallAllowedNow(),
+            installMode = PolicyStore.installMode,
+            uninstallMode = PolicyStore.uninstallMode,
+            rulesJson = PolicyStore.appLimitRulesJson,
+            tempUnlocks = PolicyStore.temporaryUnlocks.filterValues { it > now }.keys.toSet(),
+            uninstallUnlocks = PolicyStore.uninstallUnlocks.filterValues { it > now }.keys.toSet(),
+            rejected = PolicyStore.rejectedRequestPackages.toSet()
+        )
+    }
+
+    private fun notifyPolicyChangesIfAny(prev: PolicySnapshot) {
+        if (!prev.hadPolicy || !PolicyStore.hasServerPolicy) return
+        val now = System.currentTimeMillis()
+
+        val msg: String? = when {
+            !prev.isLocked && PolicyStore.isDeviceLocked ->
+                "Device locked by Parent"
+            prev.isLocked && !PolicyStore.isDeviceLocked ->
+                "Device unlocked by Parent"
+            !prev.isInternetBlocked && PolicyStore.isInternetBlocked ->
+                "Internet access paused by Parent"
+            prev.isInternetBlocked && !PolicyStore.isInternetBlocked ->
+                "Internet access restored by Parent"
+            else -> {
+                val newTempUnlocks = PolicyStore.temporaryUnlocks
+                    .filterValues { it > now }.keys
+                    .filterNot { prev.tempUnlocks.contains(it) }
+                val newUninstUnlocks = PolicyStore.uninstallUnlocks
+                    .filterValues { it > now }.keys
+                    .filterNot { prev.uninstallUnlocks.contains(it) }
+                val newRejected = PolicyStore.rejectedRequestPackages
+                    .filterNot { prev.rejected.contains(it) }
+                val newlyBlocked = PolicyStore.blockedPackages
+                    .filterNot { prev.blocked.contains(it) }
+                val newlyUnblocked = prev.blocked
+                    .filterNot { PolicyStore.blockedPackages.contains(it) }
+                val newlyAlways = PolicyStore.alwaysAllowedPackages
+                    .filterNot { prev.alwaysAllowed.contains(it) }
+                val nowInstallAllowed = PolicyStore.isInstallAllowedNow()
+
+                when {
+                    newTempUnlocks.isNotEmpty() ->
+                        "Parent approved access to ${resolveAppLabel(newTempUnlocks.first())}"
+                    newUninstUnlocks.isNotEmpty() ->
+                        "Parent approved uninstalling ${resolveAppLabel(newUninstUnlocks.first())}"
+                    newRejected.isNotEmpty() ->
+                        "Parent declined request for ${resolveAppLabel(newRejected.first())}"
+                    newlyBlocked.size == 1 ->
+                        "${resolveAppLabel(newlyBlocked.first())} blocked by Parent"
+                    newlyBlocked.size > 1 ->
+                        "${newlyBlocked.size} apps blocked by Parent"
+                    newlyUnblocked.size == 1 ->
+                        "${resolveAppLabel(newlyUnblocked.first())} unblocked by Parent"
+                    newlyUnblocked.size > 1 ->
+                        "${newlyUnblocked.size} apps unblocked by Parent"
+                    newlyAlways.size == 1 ->
+                        "${resolveAppLabel(newlyAlways.first())} set to Always Allowed"
+                    newlyAlways.size > 1 ->
+                        "${newlyAlways.size} apps set to Always Allowed"
+                    !prev.installAllowed && nowInstallAllowed ->
+                        "App installation allowed by Parent"
+                    prev.installAllowed && !nowInstallAllowed ->
+                        "App installation blocked by Parent"
+                    prev.uninstallMode != PolicyStore.uninstallMode ->
+                        if (PolicyStore.uninstallMode == "ALLOW_ALL") {
+                            "App uninstallation allowed by Parent"
+                        } else {
+                            "App uninstallation protected by Parent"
+                        }
+                    prev.rulesJson != PolicyStore.appLimitRulesJson ->
+                        "App time limits updated by Parent"
+                    else -> null
+                }
+            }
+        }
+
+        if (!msg.isNullOrBlank()) {
+            showModernBottomToast(msg)
+        }
+    }
+
+    private fun showModernBottomToast(message: String) {
+        mainHandler.post {
+            val wm = windowManager ?: return@post
+            bottomToastDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+            removeBottomToastOnMain()
+
+            val d = resources.displayMetrics.density
+            val textView = TextView(this).apply {
+                text = message
+                setTextColor(Color.WHITE)
+                textSize = 13.5f
+                gravity = Gravity.CENTER
+                maxLines = 2
+                setPadding(
+                    (18 * d).toInt(),
+                    (11 * d).toInt(),
+                    (18 * d).toInt(),
+                    (11 * d).toInt()
+                )
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(128, 0, 0, 0)) // Black 50% transparent
+                    cornerRadius = 22 * d
+                }
+                alpha = 0f
+            }
+
+            val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            } else if (Settings.canDrawOverlays(this) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                y = (58 * d).toInt()
+            }
+
+            try {
+                wm.addView(textView, params)
+                bottomToastView = textView
+                textView.animate().alpha(1f).setDuration(180).start()
+
+                val dismissTask = Runnable {
+                    val v = bottomToastView ?: return@Runnable
+                    v.animate()
+                        .alpha(0f)
+                        .setDuration(180)
+                        .withEndAction { removeBottomToastOnMain() }
+                        .start()
+                }
+                bottomToastDismissRunnable = dismissTask
+                mainHandler.postDelayed(dismissTask, 3200L)
+            } catch (_: Exception) {
+                bottomToastView = null
+            }
+        }
+    }
+
+    private fun removeBottomToastOnMain() {
+        val view = bottomToastView ?: return
+        try {
+            windowManager?.removeViewImmediate(view)
+        } catch (_: Exception) {
+            try {
+                windowManager?.removeView(view)
+            } catch (_: Exception) {}
+        }
+        bottomToastView = null
     }
 
     /**

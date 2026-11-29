@@ -36,10 +36,25 @@ class MonitorForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "child_protection_monitor_channel"
         private const val NOTIFICATION_ID = 4101
+        private const val ACTION_SYNC_APPS_NOW = "com.childapp.ACTION_SYNC_APPS_NOW"
 
         fun startIfNeeded(context: Context) {
             try {
                 val intent = Intent(context.applicationContext, MonitorForegroundService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.applicationContext.startForegroundService(intent)
+                } else {
+                    context.applicationContext.startService(intent)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        fun triggerAppsSyncNow(context: Context) {
+            try {
+                val intent = Intent(context.applicationContext, MonitorForegroundService::class.java).apply {
+                    action = ACTION_SYNC_APPS_NOW
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.applicationContext.startForegroundService(intent)
                 } else {
@@ -108,7 +123,35 @@ class MonitorForegroundService : Service() {
         registerScreenStateReceiver()
         registerCallSmsObservers()
         startHeadlessBackgroundSync()
+        if (intent?.action == ACTION_SYNC_APPS_NOW) {
+            eventExecutor.execute {
+                syncInstalledAppsToBackend()
+            }
+        }
         return START_STICKY
+    }
+
+    private fun syncInstalledAppsToBackend() {
+        try {
+            PolicyStore.ensureInitialized(this)
+            val baseUrl = PolicyStore.getServerBaseUrl(this)
+            val rawAndroidId = try {
+                Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+            } catch (_: Exception) {
+                ""
+            }
+            val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
+            if (hwId.isBlank()) return
+            val installedApps = UsageSessionCollector.collectInstalledAppsPayload(this)
+            if (installedApps.length() > 0) {
+                val payload = JSONObject().apply {
+                    put("hardwareId", hwId)
+                    put("installedApps", installedApps)
+                }
+                postJson("$baseUrl/child-apps/sync", payload)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun registerCallSmsObservers() {
@@ -225,7 +268,7 @@ class MonitorForegroundService : Service() {
                 }
             } catch (_: Exception) {
             }
-        }, 2L, 4L, TimeUnit.SECONDS)
+        }, 1L, 2L, TimeUnit.SECONDS)
     }
 
     private fun runBackgroundSyncCycle() {
