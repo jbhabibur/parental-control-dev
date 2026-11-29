@@ -12,11 +12,15 @@ import {
   RefreshControl,
   Animated,
   Easing,
+  KeyboardAvoidingView,
+  Platform,
+  AppState,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useFocusEffect } from '@react-navigation/native';
 import apiClient from '../api/client';
-import { socket } from '../services/socketService';
+import { socket, connectParentSocket } from '../services/socketService';
 import { RootStackParamList } from '../navigation/AppNavigator';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'WebsiteRestrictions'>;
@@ -177,45 +181,74 @@ function AnimatedRuleRow({
   );
 }
 
+const GLOBAL_SAFE_BROWSING_CACHE = new Map<
+  string,
+  {
+    config: SafeBrowsingConfig;
+    rules: WebsiteRuleItem[];
+    pendingRequests: WebsiteRequestItem[];
+    cachedAtMs: number;
+  }
+>();
+
 export default function WebsiteRestrictionsScreen({
   navigation,
   route,
 }: Props): React.JSX.Element {
   const { device } = route.params;
+  const cachedPolicy = device?.id
+    ? GLOBAL_SAFE_BROWSING_CACHE.get(device.id)
+    : undefined;
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cachedPolicy);
   const [refreshing, setRefreshing] = useState(false);
+  const [syncingBg, setSyncingBg] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [isSocketConnected, setIsSocketConnected] = useState(socket.connected);
 
-  const [config, setConfig] = useState<SafeBrowsingConfig>({
-    filterMode: 'BLOCKLIST',
-    safeSearchEnabled: true,
-    blockAdult: true,
-    blockGambling: true,
-    blockMalware: true,
-    blockPhishing: true,
-    blockSocialMedia: false,
-    externalBrowserProtection: true,
-    blockExternalBrowsers: false,
-    blockIncognitoAndDoh: true,
-    blockVpnsAndProxies: true,
-    dnsProvider: 'POWERDNS_DOH',
-    dohEndpoint: '',
-    dotHostname: '',
-  });
-  const [rules, setRules] = useState<WebsiteRuleItem[]>([]);
+  const [config, setConfig] = useState<SafeBrowsingConfig>(
+    () =>
+      cachedPolicy?.config ?? {
+        filterMode: 'BLOCKLIST',
+        safeSearchEnabled: true,
+        blockAdult: true,
+        blockGambling: true,
+        blockMalware: true,
+        blockPhishing: true,
+        blockSocialMedia: false,
+        externalBrowserProtection: true,
+        blockExternalBrowsers: false,
+        blockIncognitoAndDoh: true,
+        blockVpnsAndProxies: true,
+        dnsProvider: 'POWERDNS_DOH',
+        dohEndpoint: '',
+        dotHostname: '',
+      },
+  );
+  const [rules, setRules] = useState<WebsiteRuleItem[]>(
+    () => cachedPolicy?.rules ?? [],
+  );
   const [pendingRequests, setPendingRequests] = useState<WebsiteRequestItem[]>(
-    [],
+    () => cachedPolicy?.pendingRequests ?? [],
   );
 
   const [domainInput, setDomainInput] = useState('');
-  const [dohInput, setDohInput] = useState('');
-  const [dotInput, setDotInput] = useState('');
+  const [dohInput, setDohInput] = useState(
+    () => cachedPolicy?.config?.dohEndpoint || '',
+  );
+  const [dotInput, setDotInput] = useState(
+    () => cachedPolicy?.config?.dotHostname || '',
+  );
   const [respondingId, setRespondingId] = useState<string | null>(null);
   const [modeTrackWidth, setModeTrackWidth] = useState(0);
 
   const modeAnim = useRef(new Animated.Value(0)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
+  const scrollViewRef = useRef<any>(null);
+  const dnsCardYRef = useRef<number>(0);
+  const isFetchingRef = useRef<boolean>(false);
+  const isFocusedRef = useRef<boolean>(false);
+  const hasConnectedOnceRef = useRef<boolean>(socket.connected);
 
   useEffect(() => {
     Animated.spring(modeAnim, {
@@ -248,47 +281,153 @@ export default function WebsiteRestrictionsScreen({
     return () => loop.stop();
   }, [pendingRequests.length, pulseAnim]);
 
-  const fetchPolicy = useCallback(async () => {
-    try {
-      const res = await apiClient.get(`/safe-browsing/${device.id}/policy`);
-      if (res.data?.success && res.data?.data) {
-        const d = res.data.data;
-        if (d.config) {
-          setConfig(d.config);
-          setDohInput(d.config.dohEndpoint || '');
-          setDotInput(d.config.dotHostname || '');
-        }
-        setRules(Array.isArray(d.rules) ? d.rules : []);
-        setPendingRequests(
-          Array.isArray(d.pendingRequests) ? d.pendingRequests : [],
-        );
+  const fetchPolicy = useCallback(
+    async (opts?: { isPullRefresh?: boolean; silent?: boolean }) => {
+      if (!device?.id) return;
+      const isPullRefresh = Boolean(opts?.isPullRefresh);
+      const silent = Boolean(opts?.silent);
+      if (isFetchingRef.current && !isPullRefresh) return;
+
+      isFetchingRef.current = true;
+      if (isPullRefresh) {
+        setRefreshing(true);
+      } else if (silent) {
+        setSyncingBg(true);
       }
-    } catch (err: any) {
-      Alert.alert(
-        'Load Failed',
-        err?.response?.data?.message || 'Could not load Safe Browsing policy.',
+      try {
+        const res = await apiClient.get(`/safe-browsing/${device.id}/policy`);
+        if (res.data?.success && res.data?.data) {
+          const d = res.data.data;
+          const nextConfig = d.config || config;
+          const nextRules = Array.isArray(d.rules) ? d.rules : [];
+          const nextReqs = Array.isArray(d.pendingRequests)
+            ? d.pendingRequests
+            : [];
+          if (d.config) {
+            setConfig(d.config);
+            setDohInput(d.config.dohEndpoint || '');
+            setDotInput(d.config.dotHostname || '');
+          }
+          setRules(nextRules);
+          setPendingRequests(nextReqs);
+          GLOBAL_SAFE_BROWSING_CACHE.set(device.id, {
+            config: nextConfig,
+            rules: nextRules,
+            pendingRequests: nextReqs,
+            cachedAtMs: Date.now(),
+          });
+        }
+      } catch (err: any) {
+        if (!silent) {
+          Alert.alert(
+            'Load Failed',
+            err?.response?.data?.message ||
+              'Could not load Safe Browsing policy.',
+          );
+        }
+      } finally {
+        isFetchingRef.current = false;
+        setLoading(false);
+        setRefreshing(false);
+        setSyncingBg(false);
+      }
+    },
+    [device.id],
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      isFocusedRef.current = true;
+      connectParentSocket();
+      const hasCached = Boolean(
+        device?.id && GLOBAL_SAFE_BROWSING_CACHE.has(device.id),
       );
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [device.id]);
+      fetchPolicy({ silent: hasCached });
+      return () => {
+        isFocusedRef.current = false;
+      };
+    }, [device?.id, fetchPolicy]),
+  );
 
   useEffect(() => {
-    fetchPolicy();
+    const sub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active' && isFocusedRef.current) {
+        connectParentSocket();
+        fetchPolicy({ silent: true });
+      }
+    });
+    return () => sub.remove();
+  }, [fetchPolicy]);
+
+  // Fallback polling ONLY when socket is disconnected
+  useEffect(() => {
+    if (isSocketConnected) return;
+    const timer = setInterval(() => {
+      if (
+        !socket.connected &&
+        isFocusedRef.current &&
+        AppState.currentState === 'active'
+      ) {
+        connectParentSocket();
+        fetchPolicy({ silent: true });
+      }
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [isSocketConnected, fetchPolicy]);
+
+  useEffect(() => {
+    connectParentSocket();
+    setIsSocketConnected(socket.connected);
+
+    const handleSocketConnect = () => {
+      setIsSocketConnected(true);
+      if (hasConnectedOnceRef.current) {
+        fetchPolicy({ silent: true });
+      }
+      hasConnectedOnceRef.current = true;
+    };
+
+    const handleSocketDisconnect = () => {
+      setIsSocketConnected(false);
+    };
+
     const handleNewReq = (payload: any) => {
       if (
         payload?.request?.type === 'WEBSITE_ACCESS' &&
-        payload?.device?.id === device.id
+        (payload?.device?.id === device.id ||
+          payload?.request?.childDeviceId === device.id)
       ) {
-        fetchPolicy();
+        fetchPolicy({ silent: true });
       }
     };
+
+    const handleReqUpdated = (payload: any) => {
+      if (
+        !payload?.deviceId ||
+        payload.deviceId === device.id ||
+        payload?.request?.childDeviceId === device.id
+      ) {
+        fetchPolicy({ silent: true });
+      }
+    };
+
+    const handleSafeBrowsingUpdated = (payload: any) => {
+      if (payload?.deviceId === device.id) {
+        fetchPolicy({ silent: true });
+      }
+    };
+
+    socket.on('connect', handleSocketConnect);
+    socket.on('disconnect', handleSocketDisconnect);
     socket.on('parent:permission_request', handleNewReq);
-    socket.on('parent:permission_request_updated', fetchPolicy);
+    socket.on('parent:permission_request_updated', handleReqUpdated);
+    socket.on('parent:safe_browsing_updated', handleSafeBrowsingUpdated);
     return () => {
+      socket.off('connect', handleSocketConnect);
+      socket.off('disconnect', handleSocketDisconnect);
       socket.off('parent:permission_request', handleNewReq);
-      socket.off('parent:permission_request_updated', fetchPolicy);
+      socket.off('parent:permission_request_updated', handleReqUpdated);
+      socket.off('parent:safe_browsing_updated', handleSafeBrowsingUpdated);
     };
   }, [device.id, fetchPolicy]);
 
@@ -433,26 +572,53 @@ export default function WebsiteRestrictionsScreen({
           <Text style={styles.headerTitle}>Website Restrictions</Text>
           <Text style={styles.headerSub}>{device.deviceName}</Text>
         </View>
-        <View style={styles.livePill}>
-          <View style={styles.liveDot} />
-          <Text style={styles.liveText}>LIVE</Text>
+        <View
+          style={[
+            styles.livePill,
+            !isSocketConnected && !syncingBg && { backgroundColor: '#FEF3C7' },
+          ]}
+        >
+          {syncingBg ? (
+            <ActivityIndicator size="small" color="#16A34A" />
+          ) : (
+            <View
+              style={[
+                styles.liveDot,
+                !isSocketConnected && { backgroundColor: '#F59E0B' },
+              ]}
+            />
+          )}
+          <Text
+            style={[
+              styles.liveText,
+              !isSocketConnected && !syncingBg && { color: '#B45309' },
+            ]}
+          >
+            {syncingBg ? 'SYNCING' : isSocketConnected ? 'LIVE' : 'RETRYING'}
+          </Text>
         </View>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              setRefreshing(true);
-              fetchPolicy();
-            }}
-            tintColor="#2563EB"
-          />
-        }
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
       >
+        <ScrollView
+          ref={scrollViewRef}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: 90 }]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => fetchPolicy({ isPullRefresh: true })}
+              tintColor="#2563EB"
+              colors={['#2563EB']}
+            />
+          }
+        >
         {/* Pending Website Access Requests */}
         {pendingRequests.length > 0 && (
           <Animated.View
@@ -504,6 +670,11 @@ export default function WebsiteRestrictionsScreen({
         )}
 
         {/* ISP PowerDNS & External Browser Protection */}
+        <View
+          onLayout={e => {
+            dnsCardYRef.current = e.nativeEvent.layout.y;
+          }}
+        >
         <AnimatedSectionCard index={0} style={styles.card}>
           <View style={styles.sectionHeader}>
             <View style={[styles.iconBadge, { backgroundColor: '#EFF6FF' }]}>
@@ -622,6 +793,14 @@ export default function WebsiteRestrictionsScreen({
             value={dohInput}
             onChangeText={setDohInput}
             autoCapitalize="none"
+            onFocus={() => {
+              setTimeout(() => {
+                scrollViewRef.current?.scrollTo({
+                  y: Math.max(0, dnsCardYRef.current - 20),
+                  animated: true,
+                });
+              }, 140);
+            }}
           />
 
           <Text style={styles.inputLabel}>
@@ -634,6 +813,14 @@ export default function WebsiteRestrictionsScreen({
             value={dotInput}
             onChangeText={setDotInput}
             autoCapitalize="none"
+            onFocus={() => {
+              setTimeout(() => {
+                scrollViewRef.current?.scrollTo({
+                  y: Math.max(0, dnsCardYRef.current + 40),
+                  animated: true,
+                });
+              }, 140);
+            }}
           />
 
           <TouchableOpacity
@@ -647,6 +834,7 @@ export default function WebsiteRestrictionsScreen({
             </Text>
           </TouchableOpacity>
         </AnimatedSectionCard>
+        </View>
 
         {/* Filtering Mode with Sliding Pill Animation */}
         <AnimatedSectionCard index={1} style={styles.card}>
@@ -775,6 +963,11 @@ export default function WebsiteRestrictionsScreen({
             value={domainInput}
             onChangeText={setDomainInput}
             autoCapitalize="none"
+            onFocus={() => {
+              setTimeout(() => {
+                scrollViewRef.current?.scrollToEnd({ animated: true });
+              }, 150);
+            }}
           />
           <View style={styles.ruleBtnRow}>
             <TouchableOpacity
@@ -811,6 +1004,7 @@ export default function WebsiteRestrictionsScreen({
           )}
         </AnimatedSectionCard>
       </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }

@@ -16,16 +16,18 @@ import {
   RefreshControl,
   StyleSheet,
   Alert,
+  AppState,
   useWindowDimensions,
   PixelRatio,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useFocusEffect } from '@react-navigation/native';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { ChildAppItem, ChildDeviceItem } from './AppManagementScreen';
 import { AppLimitRulePayload } from './AppLimitsScreen';
 import apiClient from '../api/client';
-import { socket } from '../services/socketService';
+import { socket, connectParentSocket } from '../services/socketService';
 
 type DateRangeTab = 'TODAY' | 'YESTERDAY' | '7D' | '30D' | 'CUSTOM';
 
@@ -229,10 +231,19 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
 
   const [loading, setLoading] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [syncingBg, setSyncingBg] = useState<boolean>(false);
   const [isFromCache, setIsFromCache] = useState<boolean>(false);
+  const [isSocketConnected, setIsSocketConnected] = useState<boolean>(
+    socket.connected,
+  );
   const [lastSyncedTimeText, setLastSyncedTimeText] = useState<string>('Live');
   const [updatingPolicy, setUpdatingPolicy] = useState<boolean>(false);
   const [nowEpochMs, setNowEpochMs] = useState<number>(Date.now());
+
+  const isFetchingRef = useRef<boolean>(false);
+  const isFocusedRef = useRef<boolean>(false);
+  const hasConnectedOnceRef = useRef<boolean>(socket.connected);
+  const lastSyncedAtRef = useRef<number>(0);
 
   const localUsageCacheRef = useRef<
     Map<string, { data: AppUsageStatsResponse; cachedAtMs: number }>
@@ -296,6 +307,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
   const fetchAppUsageDetails = useCallback(
     async (isPullRefresh = false, silentBackground = false) => {
       if (!device?.id || !app?.packageName) return;
+      if (isFetchingRef.current && !isPullRefresh) return;
 
       const dateParam = formatDateIso(resolvedDate);
       const currentCacheKey = `${device.id}:${app.packageName}:${selectedTab}:${dateParam}`;
@@ -307,11 +319,14 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
         setIsFromCache(true);
       }
 
+      isFetchingRef.current = true;
       try {
         if (isPullRefresh) {
           setRefreshing(true);
         } else if (!existingCached && !silentBackground) {
           setLoading(true);
+        } else if (silentBackground) {
+          setSyncingBg(true);
         }
 
         const [usageRes, mgmtRes, reqRes] = await Promise.all([
@@ -353,9 +368,11 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               : [],
           };
 
+          const syncedAt = Date.now();
+          lastSyncedAtRef.current = syncedAt;
           localUsageCacheRef.current.set(currentCacheKey, {
             data: freshUsage,
-            cachedAtMs: Date.now(),
+            cachedAtMs: syncedAt,
           });
           setUsageData(freshUsage);
           setIsFromCache(false);
@@ -440,8 +457,10 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           });
         }
       } finally {
+        isFetchingRef.current = false;
         setLoading(false);
         setRefreshing(false);
+        setSyncingBg(false);
       }
     },
     [device?.id, app?.packageName, resolvedDate, selectedTab, isSystemOrDialer],
@@ -452,9 +471,65 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     fetchAppUsageDetails(false, false);
   }, [fetchAppUsageDetails, cacheKey]);
 
+  useFocusEffect(
+    useCallback(() => {
+      isFocusedRef.current = true;
+      connectParentSocket();
+      return () => {
+        isFocusedRef.current = false;
+      };
+    }, []),
+  );
+
+  // Sync immediately when app returns from background to foreground
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active' && isFocusedRef.current) {
+        connectParentSocket();
+        fetchAppUsageDetails(false, true);
+      }
+    });
+    return () => sub.remove();
+  }, [fetchAppUsageDetails]);
+
+  // 10-second live sync / fallback pull for TODAY tab while screen is active
+  useEffect(() => {
+    if (selectedTab !== 'TODAY') return;
+    const liveTimer = setInterval(() => {
+      if (
+        !isFocusedRef.current ||
+        AppState.currentState !== 'active'
+      ) {
+        return;
+      }
+      if (!socket.connected) {
+        connectParentSocket();
+      }
+      // Pull from DB every 10s unless a socket push already updated within the last 9s
+      if (Date.now() - lastSyncedAtRef.current >= 9000) {
+        fetchAppUsageDetails(false, true);
+      }
+    }, 10000);
+    return () => clearInterval(liveTimer);
+  }, [selectedTab, fetchAppUsageDetails]);
+
   // Real-time Socket.IO listeners for dynamic chart & policy updates
   useEffect(() => {
     if (!socket || !device?.id) return;
+    connectParentSocket();
+    setIsSocketConnected(socket.connected);
+
+    const handleSocketConnect = () => {
+      setIsSocketConnected(true);
+      if (hasConnectedOnceRef.current) {
+        fetchAppUsageDetails(false, true);
+      }
+      hasConnectedOnceRef.current = true;
+    };
+
+    const handleSocketDisconnect = () => {
+      setIsSocketConnected(false);
+    };
 
     const handleUsageSynced = (payload: {
       deviceId?: string;
@@ -462,6 +537,7 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     }) => {
       if (payload?.deviceId === device.id) {
         if (selectedTab === 'TODAY') {
+          lastSyncedAtRef.current = Date.now();
           fetchAppUsageDetails(false, true);
         }
       }
@@ -545,6 +621,8 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
       }
     };
 
+    socket.on('connect', handleSocketConnect);
+    socket.on('disconnect', handleSocketDisconnect);
     socket.on('parent:usage_synced', handleUsageSynced);
     socket.on('parent:apps_updated', handleAppsUpdated);
     socket.on('parent:permission_request', handleIncomingPermissionRequest);
@@ -554,6 +632,8 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     );
 
     return () => {
+      socket.off('connect', handleSocketConnect);
+      socket.off('disconnect', handleSocketDisconnect);
       socket.off('parent:usage_synced', handleUsageSynced);
       socket.off('parent:apps_updated', handleAppsUpdated);
       socket.off('parent:permission_request', handleIncomingPermissionRequest);
@@ -902,16 +982,33 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               { backgroundColor: isFromCache ? '#D97706' : '#16A34A' },
             ]}
           />
+          {syncingBg && !refreshing && (
+            <ActivityIndicator
+              size="small"
+              color="#2563EB"
+              style={{ marginRight: 4 }}
+            />
+          )}
           <Text
             style={[
               styles.syncBadgeText,
               {
                 fontSize: rFont(10.5, screenWidth),
-                color: isFromCache ? '#B45309' : '#15803D',
+                color: isFromCache
+                  ? '#B45309'
+                  : isSocketConnected
+                  ? '#15803D'
+                  : '#D97706',
               },
             ]}
           >
-            {isFromCache ? 'Cached' : 'Live'}
+            {syncingBg
+              ? 'Syncing...'
+              : isFromCache
+              ? 'Cached'
+              : isSocketConnected
+              ? 'Live • 10s'
+              : 'Pull • 10s'}
           </Text>
         </View>
       </View>

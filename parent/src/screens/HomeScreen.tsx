@@ -89,7 +89,7 @@ export type AppManagementMode =
 export interface PermissionRequestItem {
   id: string;
   childDeviceId: string;
-  type: 'APP_ACCESS' | 'APP_INSTALL' | 'APP_UNINSTALL';
+  type: 'APP_ACCESS' | 'APP_INSTALL' | 'APP_UNINSTALL' | 'WEBSITE_ACCESS';
   packageName: string | null;
   appName: string | null;
   appIconUrl?: string | null;
@@ -894,6 +894,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
           const nextPendingCount = nextRequests.filter(
             r => r.status === 'PENDING',
           ).length;
+          const nextWebsitePendingCount = nextRequests.filter(
+            r => r.type === 'WEBSITE_ACCESS' && r.status === 'PENDING',
+          ).length;
           const prevDeviceOn =
             device.alertSummary?.deviceOnCount ?? (device.isActive ? 1 : 0);
           return {
@@ -904,6 +907,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               unreadCount: nextPendingCount + prevDeviceOn,
               pendingRequestsCount: nextPendingCount,
             },
+            ...(incomingReq?.type === 'WEBSITE_ACCESS' && device.safeBrowsingSummary
+              ? {
+                  safeBrowsingSummary: {
+                    ...device.safeBrowsingSummary,
+                    pendingRequestsCount: nextWebsitePendingCount,
+                  },
+                }
+              : {}),
           };
         }),
       );
@@ -928,6 +939,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
           const nextPendingCount = nextRequests.filter(
             r => r.status === 'PENDING',
           ).length;
+          const nextWebsitePendingCount = nextRequests.filter(
+            r => r.type === 'WEBSITE_ACCESS' && r.status === 'PENDING',
+          ).length;
           const prevDeviceOn =
             device.alertSummary?.deviceOnCount ?? (device.isActive ? 1 : 0);
           return {
@@ -938,6 +952,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               unreadCount: nextPendingCount + prevDeviceOn,
               pendingRequestsCount: nextPendingCount,
             },
+            ...(updatedReq.type === 'WEBSITE_ACCESS' && device.safeBrowsingSummary
+              ? {
+                  safeBrowsingSummary: {
+                    ...device.safeBrowsingSummary,
+                    pendingRequestsCount: nextWebsitePendingCount,
+                  },
+                }
+              : {}),
           };
         }),
       );

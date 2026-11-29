@@ -253,6 +253,23 @@ class MonitorForegroundService : Service() {
             }
         }, 5L, 45L, TimeUnit.SECONDS)
 
+        // Fast 10-second live usage sync while screen is ON (saves to DB + emits parent:usage_synced)
+        scheduler.scheduleAtFixedRate({
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val isScreenOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+                    pm?.isInteractive == true
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm?.isScreenOn == true
+                }
+                if (isScreenOn) {
+                    syncTodayUsageOnly()
+                }
+            } catch (_: Exception) {
+            }
+        }, 3L, 10L, TimeUnit.SECONDS)
+
         // Fast 4-second poller for Parent Remote Camera / Screen Mirroring commands
         scheduler.scheduleAtFixedRate({
             try {
@@ -271,6 +288,27 @@ class MonitorForegroundService : Service() {
             } catch (_: Exception) {
             }
         }, 1L, 2L, TimeUnit.SECONDS)
+    }
+
+    private fun syncTodayUsageOnly() {
+        PolicyStore.ensureInitialized(this)
+        val baseUrl = PolicyStore.getServerBaseUrl(this)
+        val rawAndroidId = try {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
+        val deviceId = PolicyStore.childDeviceId
+        if (hwId.isBlank() || deviceId.isBlank()) return
+        val sessions = UsageSessionCollector.collectTodayUsageSessions(this)
+        if (sessions.length() > 0) {
+            val payload = JSONObject().apply {
+                put("hardwareId", hwId)
+                put("sessions", sessions)
+            }
+            postJson("$baseUrl/app-management/$deviceId/usage/sync", payload)
+        }
     }
 
     private fun runBackgroundSyncCycle() {

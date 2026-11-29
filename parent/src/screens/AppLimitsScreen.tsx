@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Image,
@@ -9,18 +9,21 @@ import {
   Switch,
   Modal,
   FlatList,
+  RefreshControl,
   StyleSheet,
   Alert,
   ActivityIndicator,
   Linking,
+  AppState,
   useWindowDimensions,
   PixelRatio,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useFocusEffect } from '@react-navigation/native';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { ChildAppItem, ChildDeviceItem } from './AppManagementScreen';
-import { socket } from '../services/socketService';
+import { socket, connectParentSocket } from '../services/socketService';
 import apiClient from '../api/client';
 
 export type LimitType = 'TOTAL_TIME' | 'INDIVIDUAL_TIME' | 'DOWNTIME';
@@ -105,6 +108,18 @@ const formatMinutes = (mins: number) => {
   return `${m}m`;
 };
 
+const GLOBAL_LIMITS_CACHE = new Map<
+  string,
+  {
+    installedApps: ChildAppItem[];
+    rules: AppLimitRulePayload[];
+    blockedPackages: string[];
+    alwaysAllowedPackages: string[];
+    todayUsageByPackage: Record<string, number>;
+    cachedAtMs: number;
+  }
+>();
+
 const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
@@ -117,38 +132,59 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
   const existingRule = route.params?.existingRule as
     | AppLimitRulePayload
     | undefined;
+  const cachedEntry = device?.id ? GLOBAL_LIMITS_CACHE.get(device.id) : undefined;
 
-  // Dynamic live state synced from backend Prisma
+  // Dynamic live state synced from backend Prisma + Redis + Socket
   const [liveApps, setLiveApps] = useState<ChildAppItem[]>(
-    () => (device?.installedApps || []).filter(app => !app.isSystemApp),
+    () =>
+      cachedEntry?.installedApps ??
+      (device?.installedApps || []).filter(app => !app.isSystemApp),
   );
   const [liveRules, setLiveRules] = useState<AppLimitRulePayload[]>(
-    () => (Array.isArray((device as any)?.appLimitRules) ? (device as any).appLimitRules : []),
+    () =>
+      cachedEntry?.rules ??
+      (Array.isArray((device as any)?.appLimitRules)
+        ? (device as any).appLimitRules
+        : []),
   );
   const [liveBlockedPkgs, setLiveBlockedPkgs] = useState<string[]>(
     () =>
-      Array.isArray(route.params?.blockedPackages)
+      cachedEntry?.blockedPackages ??
+      (Array.isArray(route.params?.blockedPackages)
         ? route.params.blockedPackages
         : (device?.installedApps || [])
             .filter(a => a.isBlocked && !a.isAlwaysAllowed)
-            .map(a => a.packageName),
+            .map(a => a.packageName)),
   );
   const [liveAlwaysAllowedPkgs, setLiveAlwaysAllowedPkgs] = useState<string[]>(
     () =>
-      Array.isArray(route.params?.alwaysAllowedPackages)
+      cachedEntry?.alwaysAllowedPackages ??
+      (Array.isArray(route.params?.alwaysAllowedPackages)
         ? route.params.alwaysAllowedPackages
         : (device?.installedApps || [])
             .filter(a => a.isAlwaysAllowed)
-            .map(a => a.packageName),
+            .map(a => a.packageName)),
   );
   const [todayUsageByPkg, setTodayUsageByPkg] = useState<Record<string, number>>(
-    () => ((device as any)?.todayUsageByPackage || {}),
+    () =>
+      cachedEntry?.todayUsageByPackage ??
+      ((device as any)?.todayUsageByPackage || {}),
   );
   const [loadingSync, setLoadingSync] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [savingRule, setSavingRule] = useState(false);
+  const [togglingRuleId, setTogglingRuleId] = useState<string | null>(null);
+  const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
+  const [isSocketConnected, setIsSocketConnected] = useState<boolean>(
+    socket.connected,
+  );
   const [editingRuleId, setEditingRuleId] = useState<string | null>(
     existingRule?.id || null,
   );
+
+  const isFetchingRef = useRef<boolean>(false);
+  const isFocusedRef = useRef<boolean>(false);
+  const hasConnectedOnceRef = useRef<boolean>(socket.connected);
 
   const userApps = useMemo(
     () => liveApps.filter(app => !app.isSystemApp),
@@ -250,46 +286,154 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
     'START' | 'END' | null
   >(null);
 
-  const fetchLimitsFromBackend = useCallback(async () => {
-    if (!device?.id) return;
-    setLoadingSync(true);
-    try {
-      const res = await apiClient.get(`/app-management/${device.id}/limits`);
-      const data = res.data?.data;
-      if (data) {
-        if (Array.isArray(data.installedApps)) {
-          setLiveApps(data.installedApps);
-        }
-        if (Array.isArray(data.rules)) {
-          setLiveRules(data.rules);
-        }
-        if (Array.isArray(data.blockedPackages)) {
-          setLiveBlockedPkgs(data.blockedPackages);
-        }
-        if (Array.isArray(data.alwaysAllowedPackages)) {
-          setLiveAlwaysAllowedPkgs(data.alwaysAllowedPackages);
-        }
-        if (data.todayUsageByPackage && typeof data.todayUsageByPackage === 'object') {
-          setTodayUsageByPkg(data.todayUsageByPackage);
-        }
+  const fetchLimitsFromBackend = useCallback(
+    async (opts?: { isPullRefresh?: boolean; silent?: boolean }) => {
+      if (!device?.id) return;
+      const isPullRefresh = Boolean(opts?.isPullRefresh);
+      const silent = Boolean(opts?.silent);
+      if (isFetchingRef.current && !isPullRefresh) return;
+
+      isFetchingRef.current = true;
+      if (isPullRefresh) {
+        setRefreshing(true);
+      } else if (!silent) {
+        setLoadingSync(true);
       }
-    } catch {
-      // keep existing fallback state
-    } finally {
-      setLoadingSync(false);
-    }
-  }, [device?.id]);
+      try {
+        const res = await apiClient.get(`/app-management/${device.id}/limits`);
+        const data = res.data?.data;
+        if (data) {
+          const nextApps = Array.isArray(data.installedApps)
+            ? data.installedApps
+            : liveApps;
+          const nextRules = Array.isArray(data.rules) ? data.rules : liveRules;
+          const nextBlocked = Array.isArray(data.blockedPackages)
+            ? data.blockedPackages
+            : liveBlockedPkgs;
+          const nextAlways = Array.isArray(data.alwaysAllowedPackages)
+            ? data.alwaysAllowedPackages
+            : liveAlwaysAllowedPkgs;
+          const nextUsage =
+            data.todayUsageByPackage &&
+            typeof data.todayUsageByPackage === 'object'
+              ? data.todayUsageByPackage
+              : todayUsageByPkg;
+
+          if (Array.isArray(data.installedApps)) setLiveApps(nextApps);
+          if (Array.isArray(data.rules)) setLiveRules(nextRules);
+          if (Array.isArray(data.blockedPackages)) setLiveBlockedPkgs(nextBlocked);
+          if (Array.isArray(data.alwaysAllowedPackages))
+            setLiveAlwaysAllowedPkgs(nextAlways);
+          if (
+            data.todayUsageByPackage &&
+            typeof data.todayUsageByPackage === 'object'
+          ) {
+            setTodayUsageByPkg(nextUsage);
+          }
+
+          GLOBAL_LIMITS_CACHE.set(device.id, {
+            installedApps: nextApps,
+            rules: nextRules,
+            blockedPackages: nextBlocked,
+            alwaysAllowedPackages: nextAlways,
+            todayUsageByPackage: nextUsage,
+            cachedAtMs: Date.now(),
+          });
+        }
+      } catch {
+        // keep existing fallback state
+      } finally {
+        isFetchingRef.current = false;
+        setLoadingSync(false);
+        setRefreshing(false);
+      }
+    },
+    [device?.id],
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      isFocusedRef.current = true;
+      connectParentSocket();
+      const hasCached = Boolean(
+        device?.id && GLOBAL_LIMITS_CACHE.has(device.id),
+      );
+      fetchLimitsFromBackend({ silent: hasCached });
+      return () => {
+        isFocusedRef.current = false;
+      };
+    }, [device?.id, fetchLimitsFromBackend]),
+  );
 
   useEffect(() => {
-    fetchLimitsFromBackend();
+    const sub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active' && isFocusedRef.current) {
+        connectParentSocket();
+        fetchLimitsFromBackend({ silent: true });
+      }
+    });
+    return () => sub.remove();
   }, [fetchLimitsFromBackend]);
 
+  // Fallback polling ONLY when socket is disconnected
+  useEffect(() => {
+    if (isSocketConnected) return;
+    const timer = setInterval(() => {
+      if (
+        !socket.connected &&
+        isFocusedRef.current &&
+        AppState.currentState === 'active'
+      ) {
+        connectParentSocket();
+        fetchLimitsFromBackend({ silent: true });
+      }
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [isSocketConnected, fetchLimitsFromBackend]);
+
   useEffect(() => {
     if (!device?.id) return;
+    connectParentSocket();
+    setIsSocketConnected(socket.connected);
+
+    const handleSocketConnect = () => {
+      setIsSocketConnected(true);
+      if (hasConnectedOnceRef.current) {
+        fetchLimitsFromBackend({ silent: true });
+      }
+      hasConnectedOnceRef.current = true;
+    };
+
+    const handleSocketDisconnect = () => {
+      setIsSocketConnected(false);
+    };
+
     const handlePolicyUpdate = (payload: any) => {
       if (payload?.deviceId && payload.deviceId !== device.id) return;
-      fetchLimitsFromBackend();
+      fetchLimitsFromBackend({ silent: true });
     };
+
+    const handleAppsUpdated = (payload: any) => {
+      if (!payload || payload.deviceId !== device.id) return;
+      if (Array.isArray(payload.installedApps)) {
+        setLiveApps(
+          payload.installedApps.filter((a: ChildAppItem) => !a.isSystemApp),
+        );
+      }
+      if (Array.isArray(payload.appLimitRules)) {
+        setLiveRules(payload.appLimitRules);
+      }
+      if (Array.isArray(payload.blockedPackages)) {
+        setLiveBlockedPkgs(payload.blockedPackages);
+      }
+      if (Array.isArray(payload.alwaysAllowedPackages)) {
+        setLiveAlwaysAllowedPkgs(payload.alwaysAllowedPackages);
+      }
+      if (!Array.isArray(payload.appLimitRules)) {
+        fetchLimitsFromBackend({ silent: true });
+      }
+    };
+
     const handleUsageSync = (payload: any) => {
       if (payload?.deviceId !== device.id || !payload?.todayUsageByPackage) return;
       setTodayUsageByPkg(prev => ({
@@ -297,6 +441,10 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         ...payload.todayUsageByPackage,
       }));
     };
+
+    socket.on('connect', handleSocketConnect);
+    socket.on('disconnect', handleSocketDisconnect);
+    socket.on('parent:apps_updated', handleAppsUpdated);
     socket.on('APP_LIMIT_UPSERTED', handlePolicyUpdate);
     socket.on('APP_LIMIT_DELETED', handlePolicyUpdate);
     socket.on('APP_MANAGEMENT_POLICY_UPDATED', handlePolicyUpdate);
@@ -304,6 +452,9 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
     socket.on('GEOFENCE_PLACE_DELETED', handlePolicyUpdate);
     socket.on('parent:usage_synced', handleUsageSync);
     return () => {
+      socket.off('connect', handleSocketConnect);
+      socket.off('disconnect', handleSocketDisconnect);
+      socket.off('parent:apps_updated', handleAppsUpdated);
       socket.off('APP_LIMIT_UPSERTED', handlePolicyUpdate);
       socket.off('APP_LIMIT_DELETED', handlePolicyUpdate);
       socket.off('APP_MANAGEMENT_POLICY_UPDATED', handlePolicyUpdate);
@@ -463,8 +614,9 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const handleToggleRuleActive = async (rule: AppLimitRulePayload) => {
-    if (!device?.id) return;
+    if (!device?.id || togglingRuleId === rule.id) return;
     const nextState = rule.isActive === false;
+    setTogglingRuleId(rule.id);
     setLiveRules(prev =>
       prev.map(r => (r.id === rule.id ? { ...r, isActive: nextState } : r)),
     );
@@ -483,13 +635,15 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
           { isActive: nextState },
         );
       } catch {
-        fetchLimitsFromBackend();
+        fetchLimitsFromBackend({ silent: true });
       }
+    } finally {
+      setTogglingRuleId(null);
     }
   };
 
   const handleDeleteRule = (rule: AppLimitRulePayload) => {
-    if (!device?.id) return;
+    if (!device?.id || deletingRuleId === rule.id) return;
     Alert.alert(
       'Delete App Limit Rule',
       `Are you sure you want to delete "${rule.remark || rule.limitType}"?`,
@@ -499,6 +653,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
           text: 'Delete',
           style: 'destructive',
           onPress: async () => {
+            setDeletingRuleId(rule.id);
             try {
               await apiClient.delete(
                 `/app-management/${device.id}/limits/${rule.id}`,
@@ -512,6 +667,8 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                 'Delete Failed',
                 err?.response?.data?.message || 'Could not delete rule.',
               );
+            } finally {
+              setDeletingRuleId(null);
             }
           },
         },
@@ -721,7 +878,39 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         </TouchableOpacity>
 
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          {loadingSync && <ActivityIndicator size="small" color="#3B66F5" />}
+          {loadingSync ? (
+            <ActivityIndicator size="small" color="#3B66F5" />
+          ) : (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                backgroundColor: isSocketConnected ? '#ECFDF5' : '#FEF3C7',
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: 999,
+                gap: 5,
+              }}
+            >
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: isSocketConnected ? '#10B981' : '#F59E0B',
+                }}
+              />
+              <Text
+                style={{
+                  fontSize: rFont(10.5, screenWidth),
+                  fontWeight: '700',
+                  color: isSocketConnected ? '#059669' : '#B45309',
+                }}
+              >
+                {isSocketConnected ? 'Live' : 'Reconnecting'}
+              </Text>
+            </View>
+          )}
           <TouchableOpacity
             onPress={handleDone}
             disabled={savingRule}
@@ -739,6 +928,16 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
       <ScrollView
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() =>
+              fetchLimitsFromBackend({ isPullRefresh: true })
+            }
+            colors={['#3B66F5']}
+            tintColor="#3B66F5"
+          />
+        }
         contentContainerStyle={[
           styles.scrollContent,
           {
@@ -827,14 +1026,20 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                         {rule.geofenceEnabled ? ` • 📍 ${rule.geofenceName}` : ''}
                       </Text>
                     </View>
-                    <Switch
-                      value={rule.isActive !== false}
-                      onValueChange={() => handleToggleRuleActive(rule)}
-                      trackColor={{ false: '#D1D5DB', true: '#93C5FD' }}
-                      thumbColor={
-                        rule.isActive !== false ? '#3B66F5' : '#F9FAFB'
-                      }
-                    />
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      {togglingRuleId === rule.id && (
+                        <ActivityIndicator size="small" color="#3B66F5" />
+                      )}
+                      <Switch
+                        disabled={togglingRuleId === rule.id}
+                        value={rule.isActive !== false}
+                        onValueChange={() => handleToggleRuleActive(rule)}
+                        trackColor={{ false: '#D1D5DB', true: '#93C5FD' }}
+                        thumbColor={
+                          rule.isActive !== false ? '#3B66F5' : '#F9FAFB'
+                        }
+                      />
+                    </View>
                   </View>
 
                   <View style={styles.savedRuleActionRow}>
@@ -847,13 +1052,24 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                       </Text>
                     </TouchableOpacity>
                     <TouchableOpacity
+                      disabled={deletingRuleId === rule.id}
                       style={[
                         styles.ruleActionPill,
-                        { backgroundColor: '#FEE2E2' },
+                        {
+                          backgroundColor: '#FEE2E2',
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 5,
+                        },
                       ]}
                       onPress={() => handleDeleteRule(rule)}
                     >
-                      <Text style={styles.ruleActionDeleteText}>Delete</Text>
+                      {deletingRuleId === rule.id && (
+                        <ActivityIndicator size="small" color="#DC2626" />
+                      )}
+                      <Text style={styles.ruleActionDeleteText}>
+                        {deletingRuleId === rule.id ? 'Deleting...' : 'Delete'}
+                      </Text>
                     </TouchableOpacity>
                   </View>
                 </View>

@@ -25,6 +25,7 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
 
     const [
       expiredAccessApps,
+      expiredAccessRequests,
       expiredUninstallApps,
       expiredUninstallRequests,
       expiredInstallDevices,
@@ -42,6 +43,22 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
             childDeviceId: true,
             packageName: true,
             appName: true,
+            childDevice: {
+              select: { id: true, hardwareId: true, parentId: true },
+            },
+          },
+        }),
+        prisma.permissionRequest.findMany({
+          where: {
+            type: "APP_ACCESS",
+            status: "APPROVED",
+            approvalType: "TEMPORARY",
+            expiresAt: {
+              not: null,
+              lte: now,
+            },
+          },
+          include: {
             childDevice: {
               select: { id: true, hardwareId: true, parentId: true },
             },
@@ -107,6 +124,7 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
 
     if (
       expiredAccessApps.length === 0 &&
+      expiredAccessRequests.length === 0 &&
       expiredUninstallApps.length === 0 &&
       expiredUninstallRequests.length === 0 &&
       expiredInstallDevices.length === 0 &&
@@ -143,6 +161,15 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
       });
     }
 
+    if (expiredAccessRequests.length > 0) {
+      await prisma.permissionRequest.updateMany({
+        where: { id: { in: expiredAccessRequests.map((r) => r.id) } },
+        data: {
+          status: "EXPIRED",
+        },
+      });
+    }
+
     if (expiredUninstallApps.length > 0) {
       await prisma.childApp.updateMany({
         where: { id: { in: expiredUninstallApps.map((a) => a.id) } },
@@ -173,6 +200,9 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
     expiredAccessApps.forEach((a) =>
       registerDevice(a.childDevice, a.packageName),
     );
+    expiredAccessRequests.forEach((r) =>
+      registerDevice(r.childDevice, r.packageName),
+    );
     expiredUninstallApps.forEach((a) =>
       registerDevice(a.childDevice, a.packageName),
     );
@@ -191,6 +221,46 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
       })();
 
     if (io) {
+      for (const req of expiredAccessRequests) {
+        const expiredReq = { ...req, status: "EXPIRED" };
+        if (req.childDevice) {
+          io.to(`device:${req.childDevice.id}`).emit(
+            "APP_ACCESS_APPROVAL_EXPIRED",
+            {
+              requestId: req.id,
+              deviceId: req.childDevice.id,
+              packageName: req.packageName,
+              appName: req.appName,
+              status: "EXPIRED",
+            },
+          );
+          io.to(`child_${req.childDevice.hardwareId}`).emit(
+            "APP_ACCESS_APPROVAL_EXPIRED",
+            {
+              requestId: req.id,
+              deviceId: req.childDevice.id,
+              packageName: req.packageName,
+              appName: req.appName,
+              status: "EXPIRED",
+            },
+          );
+          io.to(`parent:${req.childDevice.parentId}`).emit(
+            "parent:permission_request_updated",
+            {
+              request: expiredReq,
+              deviceId: req.childDevice.id,
+            },
+          );
+          io.to(`parent_${req.childDevice.parentId}`).emit(
+            "parent:permission_request_updated",
+            {
+              request: expiredReq,
+              deviceId: req.childDevice.id,
+            },
+          );
+        }
+      }
+
       for (const req of expiredUninstallRequests) {
         const expiredReq = { ...req, status: "EXPIRED" };
         if (req.childDevice) {
@@ -518,6 +588,10 @@ export const createPermissionRequest = async (req, res, next) => {
           "APP_UNINSTALL_REQUESTED",
           alertPayload,
         );
+      }
+
+      if (type === "WEBSITE_ACCESS") {
+        await broadcastSafeBrowsingPolicy(req, childDevice);
       }
     } catch (socketError) {
       console.error(
