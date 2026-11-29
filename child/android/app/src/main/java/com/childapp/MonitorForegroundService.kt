@@ -37,6 +37,7 @@ class MonitorForegroundService : Service() {
         private const val CHANNEL_ID = "child_protection_monitor_channel"
         private const val NOTIFICATION_ID = 4101
         private const val ACTION_SYNC_APPS_NOW = "com.childapp.ACTION_SYNC_APPS_NOW"
+        private const val ACTION_RESTORE_NOTIFICATION = "com.childapp.ACTION_RESTORE_NOTIFICATION"
 
         fun startIfNeeded(context: Context) {
             try {
@@ -123,6 +124,7 @@ class MonitorForegroundService : Service() {
         registerScreenStateReceiver()
         registerCallSmsObservers()
         startHeadlessBackgroundSync()
+        schedulePeriodicWatchdogIfBound()
         if (intent?.action == ACTION_SYNC_APPS_NOW) {
             eventExecutor.execute {
                 syncInstalledAppsToBackend()
@@ -272,6 +274,28 @@ class MonitorForegroundService : Service() {
     }
 
     private fun runBackgroundSyncCycle() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = try {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ChildApp:BgSyncWakeLock")?.apply {
+                setReferenceCounted(false)
+                acquire(25_000L)
+            }
+        } catch (_: Exception) {
+            null
+        }
+        try {
+            runBackgroundSyncCycleInternal()
+        } finally {
+            try {
+                if (wakeLock?.isHeld == true) {
+                    wakeLock.release()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun runBackgroundSyncCycleInternal() {
         PolicyStore.ensureInitialized(this)
         val baseUrl = PolicyStore.getServerBaseUrl(this)
         val rawAndroidId = try {
@@ -557,6 +581,7 @@ class MonitorForegroundService : Service() {
                     ).apply {
                         description = "Keeps real-time parental control app protection active"
                         setShowBadge(false)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     }
                     nm.createNotificationChannel(channel)
                 }
@@ -572,6 +597,15 @@ class MonitorForegroundService : Service() {
             }
             val pendingIntent = PendingIntent.getActivity(this, 0, launchIntent, pendingFlags)
 
+            val restoreIntent = Intent(this, MonitorForegroundService::class.java).apply {
+                action = ACTION_RESTORE_NOTIFICATION
+            }
+            val restorePendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(this, 4102, restoreIntent, pendingFlags)
+            } else {
+                PendingIntent.getService(this, 4102, restoreIntent, pendingFlags)
+            }
+
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(this, CHANNEL_ID)
             } else {
@@ -584,8 +618,11 @@ class MonitorForegroundService : Service() {
                 .setContentText("This device is monitored by parent")
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setContentIntent(pendingIntent)
+                .setDeleteIntent(restorePendingIntent)
                 .setOngoing(true)
-                .build()
+                .build().apply {
+                    flags = flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
+                }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
@@ -639,13 +676,50 @@ class MonitorForegroundService : Service() {
             } else {
                 PendingIntent.getService(applicationContext, 4199, restartIntent, flags)
             }
-            val am = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager
+            val am = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
             val triggerAt = System.currentTimeMillis() + 1500L
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                am?.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.canScheduleExactAlarms()
             } else {
-                am?.set(android.app.AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                true
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                if (canExact) {
+                    am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                } else {
+                    am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                }
+            } else {
+                am.set(android.app.AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun schedulePeriodicWatchdogIfBound() {
+        try {
+            PolicyStore.ensureInitialized(applicationContext)
+            if (PolicyStore.childDeviceId.isBlank() && !PolicyStore.hasServerPolicy) return
+
+            val watchdogIntent = Intent(applicationContext, MonitorForegroundService::class.java)
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(applicationContext, 4200, watchdogIntent, flags)
+            } else {
+                PendingIntent.getService(applicationContext, 4200, watchdogIntent, flags)
+            }
+            val am = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
+            val intervalMs = 5L * 60L * 1000L // Every 5 minutes watchdog
+            am.setInexactRepeating(
+                android.app.AlarmManager.RTC_WAKEUP,
+                System.currentTimeMillis() + intervalMs,
+                intervalMs,
+                pi,
+            )
         } catch (_: Exception) {
         }
     }

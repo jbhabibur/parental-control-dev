@@ -976,17 +976,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Hard source-level install blocking: if both install AND uninstall are blocked on a store, or an APK installer opens while install is blocked, dismiss to Home
-        if (
-            (isInstallerPackage(pkg) && !PolicyStore.isInstallAllowedNow()) ||
-            (isStorePackage(pkg) && !PolicyStore.isInstallAllowedNow() && PolicyStore.uninstallMode != "ALLOW_ALL")
-        ) {
-            try {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-            } catch (_: Exception) {
-            }
-        }
-
         if (overlayView != null && currentBlockedPackage == pkg) {
             updateRequestButtonStateOnMain(pkg)
             return
@@ -1969,7 +1958,9 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     }
 
     private fun closeOverlayAndGoHome() {
-        suppressUntilMs = System.currentTimeMillis() + 650L
+        suppressUntilMs = System.currentTimeMillis() + 1400L
+        activeForegroundPackage = null
+        currentBlockedPackage = null
         removeOverlayImmediate()
 
         val wentHome = performGlobalAction(GLOBAL_ACTION_HOME)

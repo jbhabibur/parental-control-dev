@@ -977,6 +977,49 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun openOemAutoStartSettings(promise: Promise) {
+        val oemIntents = listOf(
+            // Xiaomi / Redmi / POCO (MIUI / HyperOS)
+            Intent().setComponent(android.content.ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
+            // Oppo / Realme (ColorOS / RealmeUI)
+            Intent().setComponent(android.content.ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")),
+            Intent().setComponent(android.content.ComponentName("com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity")),
+            Intent().setComponent(android.content.ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity")),
+            // Vivo / iQOO (FuntouchOS)
+            Intent().setComponent(android.content.ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")),
+            Intent().setComponent(android.content.ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity")),
+            // Tecno / Infinix / itel (Transsion HiOS / XOS)
+            Intent().setComponent(android.content.ComponentName("com.transsion.phonemaster", "com.cyin.himgr.autostart.AutoStartActivity")),
+            // Samsung (OneUI Device Care)
+            Intent().setComponent(android.content.ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity")),
+            Intent().setComponent(android.content.ComponentName("com.samsung.android.sm", "com.samsung.android.sm.ui.battery.BatteryActivity")),
+        )
+
+        for (candidate in oemIntents) {
+            try {
+                candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (reactContext.packageManager.resolveActivity(candidate, 0) != null) {
+                    reactContext.startActivity(candidate)
+                    promise.resolve(true)
+                    return
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        try {
+            val detailsIntent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${reactContext.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(detailsIntent)
+            promise.resolve(false)
+        } catch (e: Exception) {
+            promise.reject("OEM_AUTOSTART_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
     fun openDeviceAdminSettings() {
         try {
             val adminComponent = ChildDeviceAdminReceiver.getComponentName(reactContext)
