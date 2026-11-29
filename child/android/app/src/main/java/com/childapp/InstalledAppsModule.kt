@@ -762,6 +762,52 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    @ReactMethod
+    fun syncCallsAndSmsNow(promise: Promise) {
+        ioExecutor.execute {
+            try {
+                PolicyStore.ensureInitialized(reactContext)
+                val baseUrl = PolicyStore.getServerBaseUrl(reactContext)
+                val hwId = PolicyStore.hardwareId
+                val devId = PolicyStore.childDeviceId
+                if (hwId.isBlank() && devId.isBlank()) {
+                    promise.resolve(false)
+                    return@execute
+                }
+                val calls = UsageSessionCollector.collectRecentCallLogs(reactContext, 50)
+                val sms = UsageSessionCollector.collectRecentSmsLogs(reactContext, 50)
+                if (calls.length() > 0 || sms.length() > 0) {
+                    val payload = org.json.JSONObject().apply {
+                        if (hwId.isNotBlank()) put("hardwareId", hwId)
+                        if (devId.isNotBlank()) put("childDeviceId", devId)
+                        put("calls", calls)
+                        put("sms", sms)
+                    }
+                    var conn: java.net.HttpURLConnection? = null
+                    try {
+                        conn = (java.net.URL("$baseUrl/content-safety/calls-sms/sync").openConnection() as java.net.HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 8000
+                            readTimeout = 8000
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                        }
+                        java.io.OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                            it.write(payload.toString())
+                            it.flush()
+                        }
+                        conn.responseCode
+                    } finally {
+                        conn?.disconnect()
+                    }
+                }
+                promise.resolve(true)
+            } catch (_: Exception) {
+                promise.resolve(false)
+            }
+        }
+    }
+
     private fun isBatteryOptimizationIgnored(): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -823,6 +869,16 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                     ContextCompat.checkSelfPermission(reactContext, Manifest.permission.ACCESS_FINE_LOCATION) ==
                         PackageManager.PERMISSION_GRANTED ||
                         ContextCompat.checkSelfPermission(reactContext, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED
+                )
+                putBoolean(
+                    "canCallLog",
+                    ContextCompat.checkSelfPermission(reactContext, Manifest.permission.READ_CALL_LOG) ==
+                        PackageManager.PERMISSION_GRANTED
+                )
+                putBoolean(
+                    "canSms",
+                    ContextCompat.checkSelfPermission(reactContext, Manifest.permission.READ_SMS) ==
                         PackageManager.PERMISSION_GRANTED
                 )
                 putBoolean("canVpn", VpnService.prepare(reactContext) == null)
@@ -983,6 +1039,7 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
         isLocked: Boolean,
         isInternetBlocked: Boolean,
         screenAction: String?,
+        lockPin: String?,
         promise: Promise
     ) {
         ioExecutor.execute {
@@ -991,7 +1048,8 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                     reactContext,
                     isLocked,
                     isInternetBlocked,
-                    screenAction
+                    screenAction,
+                    lockPin
                 )
                 promise.resolve(true)
             } catch (e: Exception) {

@@ -275,6 +275,8 @@ export const uploadRemoteMediaFrame = async (req, res, next) => {
         .catch(() => null);
     }
 
+    console.log(`[REMOTE_MEDIA] Frame received: device=${device.id} type=${type} sid=${activeSessionId} bytes=${frameBase64.length}`);
+
     try {
       const io = req.app.get("io") || getIO();
       const framePayload = {

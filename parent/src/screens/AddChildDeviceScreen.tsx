@@ -52,11 +52,10 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
   const [expiresAt, setExpiresAt] = useState<Date | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
-  const [boundDeviceInfo, setBoundDeviceInfo] = useState<{
-    deviceName: string;
-    deviceModel: string;
-    hardwareId: string;
-  } | null>(null);
+  const [bindingInProgress, setBindingInProgress] = useState<boolean>(false);
+  const [loadingDashboard, setLoadingDashboard] = useState<boolean>(false);
+  const [boundDeviceName, setBoundDeviceName] = useState<string | null>(null);
+  const hasCompletedRef = React.useRef<boolean>(false);
 
   const fetchNewCode = useCallback(async () => {
     try {
@@ -88,28 +87,72 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
     fetchNewCode();
   }, [fetchNewCode]);
 
+  const completeAndRedirectHome = useCallback(
+    async (devName: string) => {
+      if (hasCompletedRef.current) return;
+      hasCompletedRef.current = true;
+      setBoundDeviceName(devName || 'Child Device');
+      setBindingInProgress(false);
+      setLoadingDashboard(true);
+      try {
+        const res = await apiClient.get('/parent/dashboard');
+        const freshParent = res.data?.data;
+        if (res.data?.success && freshParent) {
+          setLoadingDashboard(false);
+          navigation.reset({
+            index: 0,
+            routes: [{ name: 'Home', params: { parent: freshParent } }],
+          });
+          return;
+        }
+      } catch {}
+      setLoadingDashboard(false);
+      navigation.goBack();
+    },
+    [navigation],
+  );
+
   useEffect(() => {
-    const handleDeviceBound = (payload: {
-      hardwareId?: string;
-      device?: {
-        deviceName?: string;
-        deviceModel?: string | null;
-        hardwareId?: string;
-      };
-    }) => {
-      setBoundDeviceInfo({
-        deviceName: payload?.device?.deviceName || 'Child Device',
-        deviceModel: payload?.device?.deviceModel || 'Android Device',
-        hardwareId:
-          payload?.device?.hardwareId || payload?.hardwareId || 'Verified',
-      });
+    const handleBindingInProgress = () => {
+      if (!hasCompletedRef.current) {
+        setBindingInProgress(true);
+      }
     };
 
+    const handleDeviceBound = (payload: {
+      device?: { deviceName?: string };
+    }) => {
+      completeAndRedirectHome(payload?.device?.deviceName || 'Child Device');
+    };
+
+    socket.on('parent:binding_in_progress', handleBindingInProgress);
     socket.on('parent:device_bound', handleDeviceBound);
     return () => {
+      socket.off('parent:binding_in_progress', handleBindingInProgress);
       socket.off('parent:device_bound', handleDeviceBound);
     };
-  }, []);
+  }, [completeAndRedirectHome]);
+
+  // Reliable 2-second status poller fallback alongside Socket.IO
+  useEffect(() => {
+    if (!code) return;
+    const poller = setInterval(async () => {
+      if (hasCompletedRef.current) return;
+      try {
+        const res = await apiClient.get(`/binding/status/${code}`);
+        const st = res.data?.status;
+        if (st === 'IN_PROGRESS' && !hasCompletedRef.current) {
+          setBindingInProgress(true);
+        } else if (st === 'COMPLETED') {
+          clearInterval(poller);
+          completeAndRedirectHome(
+            res.data?.device?.deviceName || 'Child Device',
+          );
+        }
+      } catch {}
+    }, 2000);
+    return () => clearInterval(poller);
+  }, [code, completeAndRedirectHome]);
 
   useEffect(() => {
     if (!expiresAt) return;
@@ -283,58 +326,31 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
         </TouchableOpacity>
       </ScrollView>
 
-      {/* Child Device Added Confirmation Modal */}
+      {/* Non-dismissible Loading Popup while Child is completing binding & loading Home data */}
       <Modal
-        visible={Boolean(boundDeviceInfo)}
+        visible={bindingInProgress || loadingDashboard}
         transparent
         animationType="fade"
-        onRequestClose={() => {
-          setBoundDeviceInfo(null);
-          navigation.goBack();
-        }}
+        onRequestClose={() => {}}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalIconCircle}>
-              <Text style={styles.modalIconText}>✅</Text>
-            </View>
-            <Text style={styles.modalTitle}>Added Device</Text>
-            <Text style={styles.modalSubtitle}>
-              {boundDeviceInfo?.deviceName} ({boundDeviceInfo?.deviceModel}) has
-              granted all permissions and is now bound to your Parent Dashboard.
+          <View
+            style={[
+              styles.modalCard,
+              { maxWidth: 310, paddingVertical: 26, borderRadius: 20 },
+            ]}
+          >
+            <ActivityIndicator size="large" color="#2563EB" />
+            <Text style={[styles.modalTitle, { marginTop: 14 }]}>
+              {loadingDashboard
+                ? `${boundDeviceName || 'Child Device'} Added!`
+                : 'Linking Child Device...'}
             </Text>
-
-            <View style={styles.modalInfoCard}>
-              <View style={styles.modalInfoRow}>
-                <Text style={styles.modalInfoLabel}>Device Name</Text>
-                <Text style={styles.modalInfoValue}>
-                  {boundDeviceInfo?.deviceName}
-                </Text>
-              </View>
-              <View style={styles.modalInfoRow}>
-                <Text style={styles.modalInfoLabel}>Model</Text>
-                <Text style={styles.modalInfoValue}>
-                  {boundDeviceInfo?.deviceModel}
-                </Text>
-              </View>
-              <View style={styles.modalInfoRow}>
-                <Text style={styles.modalInfoLabel}>Default Protection</Text>
-                <Text style={[styles.modalInfoValue, { color: '#DC2626' }]}>
-                  Install & Uninstall: BLOCK_ALL
-                </Text>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              style={styles.modalDoneBtn}
-              activeOpacity={0.85}
-              onPress={() => {
-                setBoundDeviceInfo(null);
-                navigation.goBack();
-              }}
-            >
-              <Text style={styles.modalDoneText}>OK</Text>
-            </TouchableOpacity>
+            <Text style={styles.modalSubtitle}>
+              {loadingDashboard
+                ? 'Loading Parent Dashboard data before opening Home...'
+                : 'Please wait while the child device completes setup.'}
+            </Text>
           </View>
         </View>
       </Modal>

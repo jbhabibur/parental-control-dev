@@ -115,8 +115,9 @@ export const verifyBindingCode = async (req, res) => {
     purgeExpiredBindingCodes();
 
     const bindingEntry = ephemeralBindingStore.get(cleanCode);
-    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now()) {
-      ephemeralBindingStore.delete(cleanCode);
+    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now() || bindingEntry.status === "COMPLETED") {
+      bindingEntry.status = "COMPLETED";
+    bindingEntry.expiresAtMs = Date.now() + 2 * 60 * 1000;
       return res.status(400).json({
         success: false,
         message: "Invalid or expired binding code. Please generate a new code.",
@@ -152,6 +153,23 @@ export const verifyBindingCode = async (req, res) => {
       Date.now() + 10 * 60 * 1000,
     );
     bindingEntry.verifiedHardwareId = cleanChildHwId;
+    bindingEntry.status = "IN_PROGRESS";
+
+    try {
+      const io = req.app.get("io") || getIO();
+      const progressPayload = {
+        code: cleanCode,
+        hardwareId: cleanChildHwId,
+      };
+      io.to(`parent:${bindingEntry.parentId}`).emit(
+        "parent:binding_in_progress",
+        progressPayload,
+      );
+      io.to(`parent_${bindingEntry.parentId}`).emit(
+        "parent:binding_in_progress",
+        progressPayload,
+      );
+    } catch {}
 
     return res.status(200).json({
       success: true,
@@ -197,8 +215,9 @@ export const completeBinding = async (req, res) => {
     purgeExpiredBindingCodes();
 
     const bindingEntry = ephemeralBindingStore.get(cleanCode);
-    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now()) {
-      ephemeralBindingStore.delete(cleanCode);
+    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now() || bindingEntry.status === "COMPLETED") {
+      bindingEntry.status = "COMPLETED";
+    bindingEntry.expiresAtMs = Date.now() + 2 * 60 * 1000;
       return res.status(400).json({
         success: false,
         message: "Invalid or expired binding code. Please generate a new code.",
@@ -228,7 +247,8 @@ export const completeBinding = async (req, res) => {
       });
     }
 
-    ephemeralBindingStore.delete(cleanCode);
+    bindingEntry.status = "COMPLETED";
+    bindingEntry.expiresAtMs = Date.now() + 2 * 60 * 1000;
 
     const sessionToken = crypto.randomBytes(32).toString("hex");
     const resolvedDeviceName =
@@ -286,6 +306,11 @@ export const completeBinding = async (req, res) => {
     console.log(
       `[FINAL BINDING SUCCESS] parent=${bindingEntry.parentEmail} <-> childDeviceId=${child.id} (hw=${cleanChildHwId})`,
     );
+    bindingEntry.boundDevice = {
+      id: child.id,
+      deviceName: child.deviceName,
+      deviceModel: child.deviceModel,
+    };
 
     try {
       const io = req.app.get("io") || getIO();
@@ -330,6 +355,24 @@ export const completeBinding = async (req, res) => {
   }
 };
 
+// 1b. Parent polls binding code status as reliable fallback alongside Socket.IO
+export const getBindingStatus = async (req, res) => {
+  try {
+    const cleanCode = String(req.params.code || "").replace(/\s+/g, "");
+    const entry = ephemeralBindingStore.get(cleanCode);
+    if (!entry) {
+      return res.status(200).json({ success: true, status: "PENDING", device: null });
+    }
+    return res.status(200).json({
+      success: true,
+      status: entry.status || "PENDING",
+      device: entry.boundDevice || null,
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Failed to check binding status." });
+  }
+};
+
 // 2. Legacy single-step bind (kept for backward compatibility)
 export const bindChildDevice = async (req, res) => {
   try {
@@ -348,8 +391,9 @@ export const bindChildDevice = async (req, res) => {
 
     // 1. Validate ephemeral binding code from memory
     const bindingEntry = ephemeralBindingStore.get(cleanCode);
-    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now()) {
-      ephemeralBindingStore.delete(cleanCode);
+    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now() || bindingEntry.status === "COMPLETED") {
+      bindingEntry.status = "COMPLETED";
+    bindingEntry.expiresAtMs = Date.now() + 2 * 60 * 1000;
       return res.status(400).json({
         success: false,
         message: "Invalid or expired binding code. Please generate a new code.",
@@ -382,7 +426,8 @@ export const bindChildDevice = async (req, res) => {
     }
 
     // 4. Consume and immediately delete the ephemeral code (single-use)
-    ephemeralBindingStore.delete(cleanCode);
+    bindingEntry.status = "COMPLETED";
+    bindingEntry.expiresAtMs = Date.now() + 2 * 60 * 1000;
 
     const sessionToken = crypto.randomBytes(32).toString("hex");
     const resolvedDeviceName =

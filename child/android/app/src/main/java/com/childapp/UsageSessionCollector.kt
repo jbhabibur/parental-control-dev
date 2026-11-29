@@ -652,4 +652,111 @@ object UsageSessionCollector {
         }
         return deleted
     }
+
+    fun collectRecentCallLogs(context: Context, limit: Int = 50): JSONArray {
+        val arr = JSONArray()
+        val granted = context.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) return arr
+
+        try {
+            val projection = arrayOf(
+                android.provider.CallLog.Calls.NUMBER,
+                android.provider.CallLog.Calls.CACHED_NAME,
+                android.provider.CallLog.Calls.TYPE,
+                android.provider.CallLog.Calls.DURATION,
+                android.provider.CallLog.Calls.DATE
+            )
+            context.contentResolver.query(
+                android.provider.CallLog.Calls.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${android.provider.CallLog.Calls.DATE} DESC"
+            )?.use { cursor ->
+                val numIdx = cursor.getColumnIndex(android.provider.CallLog.Calls.NUMBER)
+                val nameIdx = cursor.getColumnIndex(android.provider.CallLog.Calls.CACHED_NAME)
+                val typeIdx = cursor.getColumnIndex(android.provider.CallLog.Calls.TYPE)
+                val durIdx = cursor.getColumnIndex(android.provider.CallLog.Calls.DURATION)
+                val dateIdx = cursor.getColumnIndex(android.provider.CallLog.Calls.DATE)
+
+                var count = 0
+                while (cursor.moveToNext() && count < limit) {
+                    val number = if (numIdx >= 0) cursor.getString(numIdx) ?: "" else ""
+                    if (number.isBlank()) continue
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                    val typeInt = if (typeIdx >= 0) cursor.getInt(typeIdx) else android.provider.CallLog.Calls.INCOMING_TYPE
+                    val callType = when (typeInt) {
+                        android.provider.CallLog.Calls.OUTGOING_TYPE -> "OUTGOING"
+                        android.provider.CallLog.Calls.MISSED_TYPE -> "MISSED"
+                        android.provider.CallLog.Calls.REJECTED_TYPE -> "REJECTED"
+                        else -> "INCOMING"
+                    }
+                    val duration = if (durIdx >= 0) cursor.getInt(durIdx) else 0
+                    val dateMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L
+                    if (dateMs <= 0L) continue
+
+                    arr.put(JSONObject().apply {
+                        put("phoneNumber", number)
+                        if (!name.isNullOrBlank()) put("contactName", name)
+                        put("callType", callType)
+                        put("durationSeconds", duration)
+                        put("calledAt", dateMs)
+                    })
+                    count++
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return arr
+    }
+
+    fun collectRecentSmsLogs(context: Context, limit: Int = 50): JSONArray {
+        val arr = JSONArray()
+        val granted = context.checkSelfPermission(android.Manifest.permission.READ_SMS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) return arr
+
+        try {
+            val projection = arrayOf(
+                android.provider.Telephony.Sms.ADDRESS,
+                android.provider.Telephony.Sms.BODY,
+                android.provider.Telephony.Sms.TYPE,
+                android.provider.Telephony.Sms.DATE
+            )
+            context.contentResolver.query(
+                android.provider.Telephony.Sms.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${android.provider.Telephony.Sms.DATE} DESC"
+            )?.use { cursor ->
+                val addrIdx = cursor.getColumnIndex(android.provider.Telephony.Sms.ADDRESS)
+                val bodyIdx = cursor.getColumnIndex(android.provider.Telephony.Sms.BODY)
+                val typeIdx = cursor.getColumnIndex(android.provider.Telephony.Sms.TYPE)
+                val dateIdx = cursor.getColumnIndex(android.provider.Telephony.Sms.DATE)
+
+                var count = 0
+                while (cursor.moveToNext() && count < limit) {
+                    val address = if (addrIdx >= 0) cursor.getString(addrIdx) ?: "" else ""
+                    if (address.isBlank()) continue
+                    val body = if (bodyIdx >= 0) cursor.getString(bodyIdx) ?: "" else ""
+                    val typeInt = if (typeIdx >= 0) cursor.getInt(typeIdx) else android.provider.Telephony.Sms.MESSAGE_TYPE_INBOX
+                    val smsType = if (typeInt == android.provider.Telephony.Sms.MESSAGE_TYPE_SENT) "SENT" else "INBOX"
+                    val dateMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L
+                    if (dateMs <= 0L) continue
+
+                    arr.put(JSONObject().apply {
+                        put("address", address)
+                        put("body", body)
+                        put("smsType", smsType)
+                        put("receivedAt", dateMs)
+                    })
+                    count++
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return arr
+    }
 }

@@ -27,6 +27,12 @@ object PolicyStore {
         private set
 
     @Volatile
+    var lockPin: String = ""
+
+    @Volatile
+    var onDeviceLockStateChanged: ((Boolean) -> Unit)? = null
+
+    @Volatile
     var isInternetBlocked: Boolean = false
 
     @Volatile
@@ -182,6 +188,7 @@ object PolicyStore {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         hasServerPolicy = prefs.getBoolean("hasServerPolicy", false)
         isDeviceLocked = prefs.getBoolean("isDeviceLocked", false)
+        lockPin = prefs.getString("lockPin", "") ?: ""
         isInternetBlocked = prefs.getBoolean("isInternetBlocked", false)
         preventGalleryDelete = prefs.getBoolean("preventGalleryDelete", true)
         allowAppInstall = prefs.getBoolean("allowAppInstall", false)
@@ -302,11 +309,15 @@ object PolicyStore {
                     android.Manifest.permission.ACCESS_FINE_LOCATION,
                     android.Manifest.permission.ACCESS_COARSE_LOCATION,
                     android.Manifest.permission.CAMERA,
-                    android.Manifest.permission.RECORD_AUDIO
+                    android.Manifest.permission.RECORD_AUDIO,
+                    android.Manifest.permission.READ_CALL_LOG,
+                    android.Manifest.permission.READ_SMS,
+                    android.Manifest.permission.READ_CONTACTS
                 )
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                     lockedPermissions.add(android.Manifest.permission.POST_NOTIFICATIONS)
                     lockedPermissions.add(android.Manifest.permission.READ_MEDIA_IMAGES)
+                    lockedPermissions.add(android.Manifest.permission.READ_MEDIA_VIDEO)
                 } else {
                     lockedPermissions.add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
                 }
@@ -339,6 +350,23 @@ object PolicyStore {
                             admin,
                             android.provider.Settings.Secure.ACCESSIBILITY_ENABLED,
                             "1"
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+                // Ensure NotificationListenerService stays enabled when Device Owner
+                try {
+                    val expectedNotifSvc = "${appCtx.packageName}/${ChildNotificationListenerService::class.java.name}"
+                    val currentNotifs = android.provider.Settings.Secure.getString(
+                        appCtx.contentResolver,
+                        "enabled_notification_listeners"
+                    ) ?: ""
+                    if (!currentNotifs.contains(expectedNotifSvc) && !currentNotifs.contains("${appCtx.packageName}/.ChildNotificationListenerService")) {
+                        val nextNotifs = if (currentNotifs.isBlank()) expectedNotifSvc else "$currentNotifs:$expectedNotifSvc"
+                        dpm.setSecureSetting(
+                            admin,
+                            "enabled_notification_listeners",
+                            nextNotifs
                         )
                     }
                 } catch (_: Exception) {
@@ -455,11 +483,15 @@ object PolicyStore {
                     android.Manifest.permission.ACCESS_FINE_LOCATION,
                     android.Manifest.permission.ACCESS_COARSE_LOCATION,
                     android.Manifest.permission.CAMERA,
-                    android.Manifest.permission.RECORD_AUDIO
+                    android.Manifest.permission.RECORD_AUDIO,
+                    android.Manifest.permission.READ_CALL_LOG,
+                    android.Manifest.permission.READ_SMS,
+                    android.Manifest.permission.READ_CONTACTS
                 )
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                     lockedPermissions.add(android.Manifest.permission.POST_NOTIFICATIONS)
                     lockedPermissions.add(android.Manifest.permission.READ_MEDIA_IMAGES)
+                    lockedPermissions.add(android.Manifest.permission.READ_MEDIA_VIDEO)
                 } else {
                     lockedPermissions.add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
                 }
@@ -787,6 +819,19 @@ object PolicyStore {
         enforceUninstallProtection(context)
     }
 
+    fun unlockLocallyWithPin(context: Context) {
+        isDeviceLocked = false
+        try {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("isDeviceLocked", false)
+                .apply()
+        } catch (_: Exception) {}
+        try {
+            onDeviceLockStateChanged?.invoke(false)
+        } catch (_: Exception) {}
+    }
+
     /**
      * Applies Parent's instant Screen ON/OFF (lock) and Internet ON/OFF controls.
      */
@@ -795,19 +840,30 @@ object PolicyStore {
         context: Context,
         locked: Boolean,
         internetBlocked: Boolean,
-        screenAction: String?
+        screenAction: String?,
+        pin: String? = null
     ) {
         val appCtx = context.applicationContext
         val wasLocked = isDeviceLocked
         isDeviceLocked = locked
         isInternetBlocked = internetBlocked
+        if (!pin.isNullOrBlank()) {
+            lockPin = pin.trim()
+        }
 
         try {
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit()
+            val editor = prefs.edit()
                 .putBoolean("isDeviceLocked", locked)
                 .putBoolean("isInternetBlocked", internetBlocked)
-                .commit()
+            if (!pin.isNullOrBlank()) {
+                editor.putString("lockPin", lockPin)
+            }
+            editor.commit()
+        } catch (_: Exception) {}
+
+        try {
+            onDeviceLockStateChanged?.invoke(locked)
         } catch (_: Exception) {}
 
         // 1. Screen OFF / Lock or Screen ON / Wake
@@ -901,11 +957,15 @@ object PolicyStore {
 
         val remoteInstallUnlockUntilMs = data.optLong("installUnlockUntilMs", 0L)
         installUnlockUntilMs = remoteInstallUnlockUntilMs
+        val remotePin = data.optString("lockPin", "").takeIf { it.isNotBlank() && it != "null" }
+        if (remotePin != null) {
+            lockPin = remotePin
+        }
         try {
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
+            val ed = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putLong("installUnlockUntilMs", remoteInstallUnlockUntilMs)
-                .apply()
+            if (remotePin != null) ed.putString("lockPin", remotePin)
+            ed.apply()
         } catch (_: Exception) {}
 
         val remoteLocked = data.optBoolean("isLocked", false)

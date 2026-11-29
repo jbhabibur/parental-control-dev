@@ -16,6 +16,7 @@ import {
   confirmGalleryDelete,
   toggleGalleryDeleteProtection,
   updateDeviceRemoteControls,
+  verifyChildLockPin,
 } from "../controllers/device.controller.js";
 import {
   createPermissionRequest,
@@ -60,6 +61,7 @@ deviceRouter.post(
   protectParent,
   updateDeviceRemoteControls,
 );
+deviceRouter.post("/verify-lock-pin", verifyChildLockPin);
 
 // ==========================================
 // PERMISSION & UNINSTALL REQUESTS (Child <-> Parent)

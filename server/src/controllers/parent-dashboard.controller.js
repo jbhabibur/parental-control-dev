@@ -45,6 +45,7 @@ export const getParentDashboard = async (req, res) => {
             osVersion: true,
             isActive: true,
             isLocked: true,
+            lockPin: true,
             isInternetBlocked: true,
             allowAppInstall: true,
             allowUninstall: true,

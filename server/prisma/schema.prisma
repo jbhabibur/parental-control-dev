@@ -104,8 +104,9 @@ model ChildDevice {
   deviceModel        String?
   osVersion          String?             // Helpful for handling Android/iOS permission differences
   fcmToken           String?             @unique
-  isActive           Boolean             @default(true)
+  isActive             Boolean             @default(true)
   isLocked             Boolean             @default(false) // Instant remote lock/unlock feature
+  lockPin              String?             // Parent-configured 4-6 digit PIN to unlock child device
   isInternetBlocked    Boolean             @default(false) // Remote internet kill-switch
   preventGalleryDelete Boolean             @default(true)  // Prevent child from deleting gallery photos
   permissionsGranted   Boolean             @default(false) // True once all child permissions granted
@@ -131,11 +132,14 @@ model ChildDevice {
   safeBrowsingConfig SafeBrowsingConfig?
   websiteRules       WebsiteRule[]
   browsingHistory    BrowsingHistory[]
-  galleryPhotos      ChildGalleryPhoto[]
-  geofencePlaces     GeofencePlace[]
+  galleryPhotos       ChildGalleryPhoto[]
+  geofencePlaces      GeofencePlace[]
   remoteMediaSessions RemoteMediaSession[]
+  notificationLogs    ChildNotificationLog[]
+  callLogs            ChildCallLog[]
+  smsLogs             ChildSmsLog[]
 
-  createdAt          DateTime            @default(now())
+  createdAt           DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
 
   @@index([parentId])
@@ -353,4 +357,49 @@ model RemoteMediaSession {
 
   @@index([childDeviceId, type, createdAt])
   @@index([parentId, createdAt])
+}
+
+model ChildNotificationLog {
+  id            String      @id @default(uuid())
+  childDeviceId String
+  childDevice   ChildDevice @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  packageName   String
+  appName       String
+  title         String?
+  text          String?
+  postedAt      DateTime
+  createdAt     DateTime    @default(now())
+
+  @@unique([childDeviceId, packageName, postedAt])
+  @@index([childDeviceId, postedAt])
+}
+
+model ChildCallLog {
+  id              String      @id @default(uuid())
+  childDeviceId   String
+  childDevice     ChildDevice @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  phoneNumber     String
+  contactName     String?
+  callType        String      @default("INCOMING") // INCOMING | OUTGOING | MISSED | REJECTED
+  durationSeconds Int         @default(0)
+  calledAt        DateTime
+  createdAt       DateTime    @default(now())
+
+  @@unique([childDeviceId, phoneNumber, calledAt])
+  @@index([childDeviceId, calledAt])
+}
+
+model ChildSmsLog {
+  id            String      @id @default(uuid())
+  childDeviceId String
+  childDevice   ChildDevice @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  address       String
+  contactName   String?
+  body          String
+  smsType       String      @default("INBOX") // INBOX | SENT
+  receivedAt    DateTime
+  createdAt     DateTime    @default(now())
+
+  @@unique([childDeviceId, address, receivedAt])
+  @@index([childDeviceId, receivedAt])
 }

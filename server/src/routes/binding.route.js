@@ -4,6 +4,7 @@ import {
   verifyBindingCode,
   completeBinding,
   bindChildDevice,
+  getBindingStatus,
 } from "../controllers/binding.controller.js";
 import { protectParent } from "../middlewares/auth.middleware.js";
 
@@ -11,6 +12,7 @@ const router = express.Router();
 
 // Parent generates a 9-digit binding code (Requires Parent JWT)
 router.post("/generate", protectParent, generateBindingCode);
+router.get("/status/:code", protectParent, getBindingStatus);
 
 // Step 1: Child verifies the 9-digit code before granting permissions
 router.post("/verify-code", verifyBindingCode);

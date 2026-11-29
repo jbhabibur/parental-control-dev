@@ -143,6 +143,7 @@ export const broadcastUpdatedDevicePolicies = async (
       where: { id: deviceId },
       select: {
         isLocked: true,
+        lockPin: true,
         isInternetBlocked: true,
         allowAppInstall: true,
         allowUninstall: true,
@@ -225,6 +226,7 @@ export const broadcastUpdatedDevicePolicies = async (
     deviceId,
     hardwareId,
     isLocked: Boolean(deviceState?.isLocked),
+    lockPin: deviceState?.lockPin || null,
     isInternetBlocked: Boolean(deviceState?.isInternetBlocked),
     allowAppInstall: normInstallMode === "ALLOW_ALL",
     allowUninstall: normUninstallMode === "ALLOW_ALL",

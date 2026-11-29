@@ -54,6 +54,31 @@ class MonitorForegroundService : Service() {
     private var eventExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var syncTickCount: Int = 0
     private var screenReceiverRegistered: Boolean = false
+    private var callSmsObserverRegistered: Boolean = false
+    private var lastCallSmsObserverSyncMs: Long = 0L
+
+    private val callSmsContentObserver = object : android.database.ContentObserver(
+        android.os.Handler(android.os.Looper.getMainLooper())
+    ) {
+        override fun onChange(selfChange: Boolean) {
+            super.onChange(selfChange)
+            val now = System.currentTimeMillis()
+            if (now - lastCallSmsObserverSyncMs < 2000L) return
+            lastCallSmsObserverSyncMs = now
+            eventExecutor.execute {
+                try {
+                    PolicyStore.ensureInitialized(this@MonitorForegroundService)
+                    val baseUrl = PolicyStore.getServerBaseUrl(this@MonitorForegroundService)
+                    val hwId = PolicyStore.hardwareId
+                    val devId = PolicyStore.childDeviceId
+                    if (hwId.isNotBlank() || devId.isNotBlank()) {
+                        syncCallsAndSmsToBackend(baseUrl, hwId, devId)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -74,14 +99,59 @@ class MonitorForegroundService : Service() {
         PolicyStore.ensureInitialized(this)
         promoteToForeground()
         registerScreenStateReceiver()
+        registerCallSmsObservers()
         startHeadlessBackgroundSync()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         promoteToForeground()
         registerScreenStateReceiver()
+        registerCallSmsObservers()
         startHeadlessBackgroundSync()
         return START_STICKY
+    }
+
+    private fun registerCallSmsObservers() {
+        if (callSmsObserverRegistered) return
+        try {
+            if (checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                contentResolver.registerContentObserver(
+                    android.provider.CallLog.Calls.CONTENT_URI,
+                    true,
+                    callSmsContentObserver
+                )
+            }
+            if (checkSelfPermission(android.Manifest.permission.READ_SMS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                contentResolver.registerContentObserver(
+                    android.provider.Telephony.Sms.CONTENT_URI,
+                    true,
+                    callSmsContentObserver
+                )
+            }
+            callSmsObserverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun syncCallsAndSmsToBackend(baseUrl: String, hwId: String, deviceId: String) {
+        try {
+            val calls = UsageSessionCollector.collectRecentCallLogs(this, 50)
+            val sms = UsageSessionCollector.collectRecentSmsLogs(this, 50)
+            if (calls.length() > 0 || sms.length() > 0) {
+                val payload = JSONObject().apply {
+                    if (hwId.isNotBlank()) put("hardwareId", hwId)
+                    if (deviceId.isNotBlank()) put("childDeviceId", deviceId)
+                    put("calls", calls)
+                    put("sms", sms)
+                }
+                postJson("$baseUrl/content-safety/calls-sms/sync", payload)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun registerScreenStateReceiver() {
@@ -137,6 +207,25 @@ class MonitorForegroundService : Service() {
             } catch (_: Exception) {
             }
         }, 5L, 45L, TimeUnit.SECONDS)
+
+        // Fast 4-second poller for Parent Remote Camera / Screen Mirroring commands
+        scheduler.scheduleAtFixedRate({
+            try {
+                PolicyStore.ensureInitialized(this)
+                val baseUrl = PolicyStore.getServerBaseUrl(this)
+                val rawAndroidId = try {
+                    Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
+                val deviceId = PolicyStore.childDeviceId
+                if (hwId.isNotBlank() && deviceId.isNotBlank()) {
+                    pollRemoteMediaCommand(baseUrl, hwId, deviceId)
+                }
+            } catch (_: Exception) {
+            }
+        }, 2L, 4L, TimeUnit.SECONDS)
     }
 
     private fun runBackgroundSyncCycle() {
@@ -267,6 +356,8 @@ class MonitorForegroundService : Service() {
                 }
             } catch (_: Exception) {
             }
+
+            syncCallsAndSmsToBackend(baseUrl, hwId, deviceId)
         }
         // 4. Periodically sync recent gallery thumbnails (every 5th cycle and on first cycle)
         if (syncTickCount % 5 == 0) {
@@ -374,7 +465,10 @@ class MonitorForegroundService : Service() {
                 val sessionId = data.optString("id", "")
                 val type = data.optString("type", "")
                 val facing = data.optString("cameraFacing", "BACK")
-                if (sessionId.isNotBlank() && sessionId != RemoteMediaService.activeSessionId) {
+                if (sessionId.isNotBlank() &&
+                    sessionId != RemoteMediaService.activeSessionId &&
+                    sessionId != RemoteMediaService.lastRequestedSessionId
+                ) {
                     when (type) {
                         "REMOTE_CAMERA" -> RemoteMediaService.startCamera(this, sessionId, deviceId, facing)
                         "SCREEN_MIRRORING" -> RemoteMediaService.requestScreenMirroring(this, sessionId, deviceId)
@@ -465,6 +559,7 @@ class MonitorForegroundService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
+        scheduleRestartIfBound()
         startIfNeeded(applicationContext)
     }
 
@@ -481,7 +576,35 @@ class MonitorForegroundService : Service() {
         } catch (_: Exception) {
         }
         syncScheduler = null
+        scheduleRestartIfBound()
         super.onDestroy()
+    }
+
+    private fun scheduleRestartIfBound() {
+        try {
+            PolicyStore.ensureInitialized(applicationContext)
+            if (PolicyStore.childDeviceId.isBlank() && !PolicyStore.hasServerPolicy) return
+
+            val restartIntent = Intent(applicationContext, MonitorForegroundService::class.java)
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_ONE_SHOT
+            }
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(applicationContext, 4199, restartIntent, flags)
+            } else {
+                PendingIntent.getService(applicationContext, 4199, restartIntent, flags)
+            }
+            val am = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager
+            val triggerAt = System.currentTimeMillis() + 1500L
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                am?.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            } else {
+                am?.set(android.app.AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

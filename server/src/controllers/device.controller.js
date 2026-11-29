@@ -1112,7 +1112,7 @@ export const updateDeviceRemoteControls = async (req, res, next) => {
   try {
     const { childDeviceId } = req.params;
     const parentId = req.user?.id || req.parent?.id;
-    const { isLocked, isInternetBlocked, screenAction } = req.body;
+    const { isLocked, isInternetBlocked, screenAction, lockPin } = req.body;
 
     const childDevice = await prisma.childDevice.findFirst({
       where: {
@@ -1125,6 +1125,7 @@ export const updateDeviceRemoteControls = async (req, res, next) => {
         parentId: true,
         deviceName: true,
         isLocked: true,
+        lockPin: true,
         isInternetBlocked: true,
       },
     });
@@ -1137,6 +1138,9 @@ export const updateDeviceRemoteControls = async (req, res, next) => {
     }
 
     const updateData = {};
+    if (typeof lockPin === "string" && /^\d{4,6}$/.test(lockPin.trim())) {
+      updateData.lockPin = lockPin.trim();
+    }
     if (typeof isLocked === "boolean") {
       updateData.isLocked = isLocked;
     } else if (screenAction === "OFF") {
@@ -1157,6 +1161,7 @@ export const updateDeviceRemoteControls = async (req, res, next) => {
         hardwareId: true,
         parentId: true,
         isLocked: true,
+        lockPin: true,
         isInternetBlocked: true,
       },
     });
@@ -1169,6 +1174,7 @@ export const updateDeviceRemoteControls = async (req, res, next) => {
         deviceId: updated.id,
         hardwareId: updated.hardwareId,
         isLocked: Boolean(updated.isLocked),
+        lockPin: updated.lockPin || null,
         isInternetBlocked: Boolean(updated.isInternetBlocked),
         screenAction:
           screenAction ||
@@ -1180,6 +1186,16 @@ export const updateDeviceRemoteControls = async (req, res, next) => {
         "child:remote_control",
         controlPayload,
       );
+      io.to(`parent:${updated.parentId}`).emit("parent:device_lock_updated", {
+        deviceId: updated.id,
+        isLocked: Boolean(updated.isLocked),
+        lockPin: updated.lockPin || null,
+      });
+      io.to(`parent_${updated.parentId}`).emit("parent:device_lock_updated", {
+        deviceId: updated.id,
+        isLocked: Boolean(updated.isLocked),
+        lockPin: updated.lockPin || null,
+      });
 
       await broadcastUpdatedDevicePolicies(
         io,
@@ -1200,8 +1216,79 @@ export const updateDeviceRemoteControls = async (req, res, next) => {
       data: {
         deviceId: updated.id,
         isLocked: Boolean(updated.isLocked),
+        lockPin: updated.lockPin || null,
         isInternetBlocked: Boolean(updated.isInternetBlocked),
       },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Child verifies Parent lock PIN on lock overlay to unlock device
+// @route   POST /api/device/verify-lock-pin
+export const verifyChildLockPin = async (req, res, next) => {
+  try {
+    const { hardwareId, childDeviceId, pin } = req.body;
+    const cleanPin = String(pin || "").trim();
+    if (!cleanPin) {
+      return res.status(400).json({ success: false, message: "PIN is required." });
+    }
+    if (!hardwareId && !childDeviceId) {
+      return res.status(400).json({ success: false, message: "Device identifier is required." });
+    }
+
+    const childDevice = await prisma.childDevice.findFirst({
+      where: childDeviceId ? { id: childDeviceId } : { hardwareId },
+      select: {
+        id: true,
+        hardwareId: true,
+        parentId: true,
+        lockPin: true,
+        isLocked: true,
+      },
+    });
+
+    if (!childDevice) {
+      return res.status(404).json({ success: false, message: "Child device not found." });
+    }
+
+    if (!childDevice.lockPin || childDevice.lockPin !== cleanPin) {
+      return res.status(401).json({ success: false, message: "Incorrect PIN." });
+    }
+
+    const updated = await prisma.childDevice.update({
+      where: { id: childDevice.id },
+      data: { isLocked: false },
+      select: { id: true, hardwareId: true, parentId: true, isLocked: true, lockPin: true },
+    });
+
+    await invalidateDevicePolicyCache(updated.id, updated.hardwareId);
+
+    try {
+      const io = req.app.get("io") || getIO();
+      io.to(`parent:${updated.parentId}`).emit("parent:device_lock_updated", {
+        deviceId: updated.id,
+        isLocked: false,
+        unlockedByPin: true,
+      });
+      io.to(`parent_${updated.parentId}`).emit("parent:device_lock_updated", {
+        deviceId: updated.id,
+        isLocked: false,
+        unlockedByPin: true,
+      });
+      await broadcastUpdatedDevicePolicies(
+        io,
+        updated.id,
+        updated.parentId,
+        updated.hardwareId,
+        { type: "REMOTE_CONTROLS_UPDATED" },
+      );
+    } catch {}
+
+    return res.status(200).json({
+      success: true,
+      unlocked: true,
     });
   } catch (error) {
     next(error);

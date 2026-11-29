@@ -59,6 +59,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private var subtitleView: TextView? = null
     private var statusConfirmationView: TextView? = null
     private var requestPermissionBtn: Button? = null
+    private var deviceLockOverlayView: View? = null
 
     private var currentBlockedPackage: String? = null
     private var currentBlockedAppName: String? = null
@@ -142,6 +143,18 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         suppressUntilMs = 0L
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         PolicyStore.reloadFromDisk(this)
+        PolicyStore.onDeviceLockStateChanged = { locked ->
+            mainHandler.post {
+                if (locked) {
+                    showDevicePinLockOverlayOnMain()
+                } else {
+                    dismissDevicePinLockOverlayOnMain()
+                }
+            }
+        }
+        if (PolicyStore.isDeviceLocked) {
+            mainHandler.post { showDevicePinLockOverlayOnMain() }
+        }
         MonitorForegroundService.startIfNeeded(this)
         rulesPrefs = getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
         rulesPrefs.registerOnSharedPreferenceChangeListener(prefsListener)
@@ -297,6 +310,12 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     fun reevaluateActiveForegroundApp() {
         mainHandler.post {
             if (System.currentTimeMillis() < suppressUntilMs) return@post
+
+            if (PolicyStore.isDeviceLocked) {
+                showDevicePinLockOverlayOnMain()
+            } else if (deviceLockOverlayView != null) {
+                dismissDevicePinLockOverlayOnMain()
+            }
 
             val rootPkg = try {
                 rootInActiveWindow?.packageName?.toString()
@@ -1127,6 +1146,194 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             packageManager.getApplicationIcon(pkg)
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun showDevicePinLockOverlayOnMain() {
+        if (deviceLockOverlayView != null) return
+        val wm = windowManager ?: return
+        val d = resources.displayMetrics.density
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            val pad = (28 * d).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val icon = TextView(this).apply {
+            text = "🔒"
+            textSize = 46f
+            gravity = Gravity.CENTER
+        }
+        val title = TextView(this).apply {
+            text = "Device Locked by Parent"
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, (14 * d).toInt(), 0, (6 * d).toInt())
+        }
+        val sub = TextView(this).apply {
+            text = "Enter Parent's 4–6 digit PIN to unlock this phone."
+            textSize = 14f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, (22 * d).toInt())
+        }
+
+        val pinInput = android.widget.EditText(this).apply {
+            hint = "Enter Parent PIN"
+            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            gravity = Gravity.CENTER
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or
+                android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            val p = (14 * d).toInt()
+            setPadding(p, p, p, p)
+        }
+
+        val errorView = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            setTextColor(Color.parseColor("#F87171"))
+            gravity = Gravity.CENTER
+            setPadding(0, (10 * d).toInt(), 0, (10 * d).toInt())
+            visibility = View.GONE
+        }
+
+        val unlockBtn = Button(this).apply {
+            text = "Unlock Device"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#2563EB"))
+            textSize = 15f
+            isAllCaps = false
+            val vp = (12 * d).toInt()
+            setPadding(0, vp, 0, vp)
+            setOnClickListener {
+                val entered = pinInput.text?.toString()?.trim() ?: ""
+                if (entered.length < 4) {
+                    errorView.text = "Please enter a valid 4–6 digit PIN."
+                    errorView.visibility = View.VISIBLE
+                    return@setOnClickListener
+                }
+                val localPin = PolicyStore.lockPin
+                if (localPin.isNotBlank() && entered == localPin) {
+                    PolicyStore.unlockLocallyWithPin(this@AppBlockerAccessibilityService)
+                    dismissDevicePinLockOverlayOnMain()
+                    notifyBackendPinUnlocked(entered)
+                    return@setOnClickListener
+                }
+                errorView.text = "Checking PIN..."
+                errorView.setTextColor(Color.parseColor("#93C5FD"))
+                errorView.visibility = View.VISIBLE
+                networkExecutor.execute {
+                    val ok = verifyPinWithBackend(entered)
+                    mainHandler.post {
+                        if (ok) {
+                            PolicyStore.unlockLocallyWithPin(this@AppBlockerAccessibilityService)
+                            dismissDevicePinLockOverlayOnMain()
+                        } else {
+                            errorView.setTextColor(Color.parseColor("#F87171"))
+                            errorView.text = "❌ Incorrect PIN. Ask your Parent."
+                            errorView.visibility = View.VISIBLE
+                        }
+                    }
+                }
+            }
+        }
+
+        val inputLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        val btnLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = (8 * d).toInt() }
+
+        container.addView(icon)
+        container.addView(title)
+        container.addView(sub)
+        container.addView(pinInput, inputLp)
+        container.addView(errorView)
+        container.addView(unlockBtn, btnLp)
+
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        } else if (Settings.canDrawOverlays(this) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        try {
+            wm.addView(container, params)
+            deviceLockOverlayView = container
+        } catch (_: Exception) {
+            deviceLockOverlayView = null
+        }
+    }
+
+    private fun dismissDevicePinLockOverlayOnMain() {
+        val view = deviceLockOverlayView ?: return
+        try {
+            windowManager?.removeViewImmediate(view)
+        } catch (_: Exception) {
+            try {
+                windowManager?.removeView(view)
+            } catch (_: Exception) {}
+        }
+        deviceLockOverlayView = null
+    }
+
+    private fun verifyPinWithBackend(pin: String): Boolean {
+        return try {
+            PolicyStore.ensureInitialized(this)
+            val baseUrl = PolicyStore.getServerBaseUrl(this)
+            val payload = JSONObject().apply {
+                if (PolicyStore.childDeviceId.isNotBlank()) put("childDeviceId", PolicyStore.childDeviceId)
+                if (PolicyStore.hardwareId.isNotBlank()) put("hardwareId", PolicyStore.hardwareId)
+                put("pin", pin)
+            }
+            val conn = (URL("$baseUrl/device/verify-lock-pin").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 6000
+                readTimeout = 6000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                it.write(payload.toString())
+                it.flush()
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            code in 200..299
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun notifyBackendPinUnlocked(pin: String) {
+        networkExecutor.execute {
+            verifyPinWithBackend(pin)
         }
     }
 
@@ -2478,6 +2685,8 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private fun isSettingsPackage(pkg: String): Boolean {
         val lower = pkg.lowercase()
         return lower == "com.android.settings" ||
+            lower == "com.google.android.permissioncontroller" ||
+            lower == "com.android.permissioncontroller" ||
             lower == "com.miui.securitycenter" ||
             lower == "com.samsung.android.lool" ||
             lower == "com.coloros.safecenter" ||
@@ -2537,6 +2746,12 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             screenText.contains("display over other apps") ||
             screenText.contains("appear on top") ||
             screenText.contains("device admin") ||
+            screenText.contains("notification access") ||
+            screenText.contains("notification listener") ||
+            screenText.contains("device & app notifications") ||
+            screenText.contains("special app access") ||
+            screenText.contains("battery optimization") ||
+            screenText.contains("unrestricted") ||
             screenText.contains("clear data") ||
             screenText.contains("clear storage") ||
             screenText.contains("clear cache") ||
@@ -2547,7 +2762,10 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             screenText.contains("uninstall") ||
             screenText.contains("app info") ||
             screenText.contains("app permissions") ||
-            screenText.contains("permissions")
+            screenText.contains("permissions") ||
+            screenText.contains("don't allow") ||
+            screenText.contains("call logs") ||
+            screenText.contains("sms")
 
         if (mentionsOurApp && isCriticalPermissionOrStoragePage) {
             handleChildAppSelfProtectionTriggered()

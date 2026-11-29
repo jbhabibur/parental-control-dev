@@ -44,6 +44,13 @@ import BrowsingHistoryScreen from '../screens/BrowsingHistoryScreen';
 import AppInstallProtectionScreen from '../screens/AppInstallProtectionScreen';
 import RemoteCameraScreen from '../screens/RemoteCameraScreen';
 import ScreenMirroringScreen from '../screens/ScreenMirroringScreen';
+import CallsSmsMonitoringScreen from '../screens/CallsSmsMonitoringScreen';
+import NotificationMonitoringScreen from '../screens/NotificationMonitoringScreen';
+import SocialContentScreen from '../screens/SocialContentScreen';
+import ImageSafetyScreen from '../screens/ImageSafetyScreen';
+import SnapshotsScreen from '../screens/SnapshotsScreen';
+import TodaysEventReportScreen from '../screens/TodaysEventReportScreen';
+import DeviceMetaInfoScreen from '../screens/DeviceMetaInfoScreen';
 
 // ==========================================
 // 1. NAVIGATION TYPES
@@ -93,6 +100,13 @@ export type RootStackParamList = {
   AppInstallProtection: { device: ChildDevice | ChildDeviceItem };
   RemoteCamera: { device: ChildDevice | ChildDeviceItem };
   ScreenMirroring: { device: ChildDevice | ChildDeviceItem };
+  CallsSmsMonitoring: { device: ChildDevice | ChildDeviceItem };
+  NotificationMonitoring: { device: ChildDevice | ChildDeviceItem };
+  SocialContent: { device: ChildDevice | ChildDeviceItem };
+  ImageSafety: { device: ChildDevice | ChildDeviceItem };
+  Snapshots: { device: ChildDevice | ChildDeviceItem };
+  TodaysEventReport: { device: ChildDevice | ChildDeviceItem };
+  DeviceMetaInfo: { device: ChildDevice | ChildDeviceItem };
 };
 
 interface DeviceRoleResponse {
@@ -342,6 +356,34 @@ const AppNavigator: React.FC = () => {
           <Stack.Screen
             name="ScreenMirroring"
             component={ScreenMirroringScreen}
+          />
+          <Stack.Screen
+            name="CallsSmsMonitoring"
+            component={CallsSmsMonitoringScreen}
+          />
+          <Stack.Screen
+            name="NotificationMonitoring"
+            component={NotificationMonitoringScreen}
+          />
+          <Stack.Screen
+            name="SocialContent"
+            component={SocialContentScreen}
+          />
+          <Stack.Screen
+            name="ImageSafety"
+            component={ImageSafetyScreen}
+          />
+          <Stack.Screen
+            name="Snapshots"
+            component={SnapshotsScreen}
+          />
+          <Stack.Screen
+            name="TodaysEventReport"
+            component={TodaysEventReportScreen}
+          />
+          <Stack.Screen
+            name="DeviceMetaInfo"
+            component={DeviceMetaInfoScreen}
           />
         </Stack.Navigator>
       </NavigationContainer>

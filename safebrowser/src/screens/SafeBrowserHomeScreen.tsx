@@ -33,6 +33,8 @@ import {
 const SafeWebView = WebView as unknown as React.ComponentType<any>;
 import apiClient from '../api/client';
 import { socket, connectSafeBrowserSocket } from '../services/socketService';
+import { useTheme, AppThemeMode } from '../theme/theme';
+import { useLanguage } from '../i18n/LanguageContext';
 import {
   SafeBrowsingPolicyData,
   buildSafeUrlFromInput,
@@ -329,25 +331,71 @@ export default function SafeBrowserHomeScreen({
     ? requestStatusByDomain[blockedState.domain]
     : undefined;
 
+  const { themeMode, theme, setThemeMode } = useTheme();
+  const { language, setLanguage, t } = useLanguage();
   const isSafeSearchOn = policy?.config?.safeSearchEnabled !== false;
   const isHttps = urlInput.startsWith('https://');
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-      <StatusBar barStyle="dark-content" />
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: theme.bg }]}
+      edges={['top', 'bottom']}
+    >
+      <StatusBar barStyle={theme.statusBarStyle} />
 
       {/* Top Header & Omnibox */}
-      <View style={styles.headerContainer}>
+      <View
+        style={[
+          styles.headerContainer,
+          { backgroundColor: theme.surface, borderBottomColor: theme.border },
+        ]}
+      >
         {/* Minimal Shield Pill */}
         <View style={styles.statusRow}>
-          <View style={styles.shieldBadge}>
-            <ShieldCheck size={14} color="#10B981" strokeWidth={2.4} />
-            <Text style={styles.shieldText}>SafeBrowser Protected</Text>
+          <View style={[styles.shieldBadge, { backgroundColor: theme.successSoft }]}>
+            <ShieldCheck size={14} color={theme.success} strokeWidth={2.4} />
+            <Text style={[styles.shieldText, { color: theme.success }]}>
+              {t('safeBrowserTitle')}
+            </Text>
           </View>
-          <Text style={styles.policyMetaText}>
-            {policy?.config?.dnsProvider || 'DNS Guard'} •{' '}
-            {isSafeSearchOn ? 'SafeSearch' : 'Standard'}
-          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            {(['default', 'light', 'dark'] as AppThemeMode[]).map(mode => (
+              <TouchableOpacity
+                key={mode}
+                onPress={() => setThemeMode(mode)}
+                style={{
+                  paddingHorizontal: 7,
+                  paddingVertical: 2,
+                  borderRadius: 999,
+                  backgroundColor:
+                    themeMode === mode ? theme.primary : theme.surfaceMuted,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontWeight: '700',
+                    color: themeMode === mode ? '#FFFFFF' : theme.textPrimary,
+                  }}
+                >
+                  {mode === 'default' ? 'Def' : mode === 'light' ? 'Light' : 'Dark'}
+                </Text>
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity
+              onPress={() => setLanguage(language === 'en' ? 'bn' : 'en')}
+              style={{
+                paddingHorizontal: 8,
+                paddingVertical: 2,
+                borderRadius: 999,
+                backgroundColor: theme.accent,
+              }}
+            >
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#FFFFFF' }}>
+                {language === 'en' ? 'বাংলা' : 'EN'}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Capsule Search / URL Bar */}

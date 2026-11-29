@@ -59,6 +59,35 @@ export default function RemoteCameraScreen({ route, navigation }: Props) {
     fetchSessions();
   }, [fetchSessions]);
 
+  // Fallback poller while REQUESTED or ACTIVE so frames & errors always appear even if socket misses
+  useEffect(() => {
+    if (status !== 'REQUESTED' && status !== 'ACTIVE') return;
+    const poller = setInterval(async () => {
+      try {
+        const res = await apiClient.get(`/remote-media/${device.id}/sessions`, {
+          params: { type: 'REMOTE_CAMERA' },
+        });
+        if (res.data?.success && Array.isArray(res.data.data)) {
+          setSessions(res.data.data);
+          const matched = sessionIdRef.current
+            ? res.data.data.find((s: RemoteSessionItem) => s.id === sessionIdRef.current)
+            : res.data.data[0];
+          if (matched) {
+            if (matched.status === 'FAILED') {
+              setStatus('FAILED');
+              setErrorMsg(matched.errorMessage || 'Camera stream failed on child device.');
+            } else if (matched.status === 'ACTIVE' && matched.lastSnapshotBase64) {
+              setFrameUri(`data:image/jpeg;base64,${matched.lastSnapshotBase64}`);
+              setStatus('ACTIVE');
+              setErrorMsg(null);
+            }
+          }
+        }
+      } catch {}
+    }, 2000);
+    return () => clearInterval(poller);
+  }, [status, device.id]);
+
   useEffect(() => {
     const timer = setInterval(() => {
       setFps(frameCounterRef.current);

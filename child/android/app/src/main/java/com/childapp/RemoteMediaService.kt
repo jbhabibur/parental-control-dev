@@ -51,19 +51,27 @@ class RemoteMediaService : Service() {
         var activeSessionId: String = ""
 
         @Volatile
+        var lastRequestedSessionId: String = ""
+
+        @Volatile
         var activeType: String = ""
 
         fun startCamera(context: Context, sessionId: String, deviceId: String, facing: String = "BACK") {
+            lastRequestedSessionId = sessionId
             val intent = Intent(context, RemoteMediaService::class.java).apply {
                 action = ACTION_START_CAMERA
                 putExtra("sessionId", sessionId)
                 putExtra("deviceId", deviceId)
                 putExtra("cameraFacing", facing)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                reportStatusAsync(context, deviceId, sessionId, "FAILED", "Cannot start camera service: ${e.message}")
             }
         }
 
@@ -74,20 +82,28 @@ class RemoteMediaService : Service() {
                 putExtra("deviceId", deviceId)
                 putExtra("cameraFacing", facing)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
             }
         }
 
         fun requestScreenMirroring(context: Context, sessionId: String, deviceId: String) {
-            val intent = Intent(context, ScreenCaptureConsentActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra("sessionId", sessionId)
-                putExtra("deviceId", deviceId)
+            lastRequestedSessionId = sessionId
+            try {
+                val intent = Intent(context, ScreenCaptureConsentActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    putExtra("sessionId", sessionId)
+                    putExtra("deviceId", deviceId)
+                }
+                context.startActivity(intent)
+            } catch (e: Exception) {
+                reportStatusAsync(context, deviceId, sessionId, "FAILED", "Cannot open screen capture consent: ${e.message}")
             }
-            context.startActivity(intent)
         }
 
         fun startScreenMirroring(
@@ -130,7 +146,7 @@ class RemoteMediaService : Service() {
                     PolicyStore.ensureInitialized(context)
                     val baseUrl = PolicyStore.getServerBaseUrl(context)
                     val hwId = PolicyStore.hardwareId
-                    val targetId = deviceId.ifBlank { PolicyStore.childDeviceId }
+                    val targetId = deviceId.ifBlank { PolicyStore.childDeviceId }.ifBlank { PolicyStore.hardwareId }
                     if (targetId.isBlank()) return@execute
 
                     val payload = JSONObject().apply {
@@ -253,15 +269,31 @@ class RemoteMediaService : Service() {
         val notif = buildNotification(
             if (isCamera) "Remote Camera Active" else "Screen Mirroring Active"
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val fgsType = if (isCamera) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val fgsType = if (isCamera) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                }
+                startForeground(NOTIF_ID, notif, fgsType)
             } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                startForeground(NOTIF_ID, notif)
             }
-            startForeground(NOTIF_ID, notif, fgsType)
-        } else {
-            startForeground(NOTIF_ID, notif)
+        } catch (e: Exception) {
+            try {
+                startForeground(NOTIF_ID, notif)
+            } catch (_: Exception) {
+            }
+            if (!isCamera) {
+                reportStatusAsync(
+                    this,
+                    currentDeviceId,
+                    activeSessionId,
+                    "FAILED",
+                    "Background service restricted by Android: ${e.message}"
+                )
+            }
         }
     }
 
@@ -294,7 +326,21 @@ class RemoteMediaService : Service() {
                 return
             }
 
-            cameraImageReader = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 2).apply {
+            val chars = manager.getCameraCharacteristics(finalCameraId)
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val jpegSizes = map?.getOutputSizes(ImageFormat.JPEG) ?: emptyArray()
+            val chosenSize = jpegSizes
+                .filter { it.width >= 480 && it.height >= 360 }
+                .minByOrNull { it.width * it.height }
+                ?: jpegSizes.lastOrNull()
+                ?: android.util.Size(640, 480)
+
+            cameraImageReader = ImageReader.newInstance(
+                chosenSize.width,
+                chosenSize.height,
+                ImageFormat.JPEG,
+                2
+            ).apply {
                 setOnImageAvailableListener({ reader ->
                     val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
                     try {
@@ -376,6 +422,15 @@ class RemoteMediaService : Service() {
                 return
             }
 
+            // Android 14+ (API 34+) requires registering a MediaProjection.Callback before createVirtualDisplay
+            mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    cleanupScreenProjection()
+                    reportStatusAsync(this@RemoteMediaService, currentDeviceId, activeSessionId, "ENDED")
+                    stopSelf()
+                }
+            }, bgHandler)
+
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION")
@@ -437,7 +492,7 @@ class RemoteMediaService : Service() {
 
     private fun sendFrameAsync(type: String, frameBase64: String, width: Int, height: Int) {
         val sid = activeSessionId
-        val did = currentDeviceId.ifBlank { PolicyStore.childDeviceId }
+        val did = currentDeviceId.ifBlank { PolicyStore.childDeviceId }.ifBlank { PolicyStore.hardwareId }
         if (did.isBlank()) return
         networkExecutor.execute {
             try {

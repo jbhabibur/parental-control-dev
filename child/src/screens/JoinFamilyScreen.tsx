@@ -273,11 +273,31 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
         </ScrollView>
       </KeyboardAvoidingView>
 
-      {/* Device Added / Connected Confirmation Modal */}
+      {/* Non-dismissible Loading Popup while verifying binding code */}
+      <Modal
+        visible={loading}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {}}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { maxWidth: 300, paddingVertical: 26 }]}>
+            <ActivityIndicator size="large" color="#3B66F5" />
+            <Text style={[styles.modalTitle, { marginTop: 14 }]}>
+              Joining Family Group...
+            </Text>
+            <Text style={styles.modalSubtitle}>
+              Please wait while we verify your 9-digit binding code.
+            </Text>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Device Added / Connected Half-Bottom Modal */}
       <Modal
         visible={Boolean(pairedInfo)}
         transparent
-        animationType="fade"
+        animationType="slide"
         onRequestClose={() => {
           if (pairedInfo) {
             const target = pairedInfo.child;
@@ -286,8 +306,33 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
           }
         }}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            justifyContent: 'flex-end',
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderTopLeftRadius: 26,
+              borderTopRightRadius: 26,
+              paddingHorizontal: 22,
+              paddingTop: 12,
+              paddingBottom: 28,
+              alignItems: 'center',
+            }}
+          >
+            <View
+              style={{
+                width: 42,
+                height: 4,
+                borderRadius: 2,
+                backgroundColor: '#CBD5E1',
+                marginBottom: 18,
+              }}
+            />
             <View style={styles.modalIconCircle}>
               <Text style={styles.modalIconText}>✅</Text>
             </View>

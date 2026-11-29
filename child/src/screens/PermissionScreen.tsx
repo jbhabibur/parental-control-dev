@@ -50,6 +50,8 @@ export interface PermissionStatusMap {
   notifications: boolean;
   camera: boolean;
   location: boolean;
+  callLog: boolean;
+  sms: boolean;
   deviceAdmin: boolean;
 }
 
@@ -67,6 +69,8 @@ interface StepItem {
     | 'NOTIFICATIONS'
     | 'CAMERA'
     | 'LOCATION'
+    | 'CALL_LOG'
+    | 'SMS'
     | 'DEVICE_ADMIN';
   badge: string;
   title: string;
@@ -203,6 +207,32 @@ const STEPS: StepItem[] = [
     toggleLabel: 'Allow Location Access',
   },
   {
+    id: 'call_log',
+    permKey: 'callLog',
+    nativeType: 'CALL_LOG',
+    isOptional: true,
+    badge: 'Call Safety • Optional',
+    title: 'Call Logs Permission',
+    subtitle:
+      'Syncs incoming, outgoing, and missed call logs to Parent in real time.',
+    content:
+      'Turn on the toggle below and allow Call Logs & Contacts access on the system prompt.',
+    toggleLabel: 'Allow Call Logs Access',
+  },
+  {
+    id: 'sms',
+    permKey: 'sms',
+    nativeType: 'SMS',
+    isOptional: true,
+    badge: 'Message Safety • Optional',
+    title: 'SMS Messages Permission',
+    subtitle:
+      'Syncs incoming and sent SMS messages to Parent in real time.',
+    content:
+      'Turn on the toggle below and allow SMS access on the system prompt.',
+    toggleLabel: 'Allow SMS Access',
+  },
+  {
     id: 'admin',
     permKey: 'deviceAdmin',
     nativeType: 'DEVICE_ADMIN',
@@ -267,6 +297,8 @@ export default function PermissionScreen({
     notifications: false,
     camera: false,
     location: false,
+    callLog: false,
+    sms: false,
     deviceAdmin: false,
   });
 
@@ -376,6 +408,8 @@ export default function PermissionScreen({
         notifications: Boolean(instPerms?.canPostNotifications),
         camera: Boolean(instPerms?.canCamera),
         location: Boolean(instPerms?.canLocation),
+        callLog: Boolean(instPerms?.canCallLog),
+        sms: Boolean(instPerms?.canSms),
         deviceAdmin: Boolean(instPerms?.isDeviceAdmin),
       };
 
@@ -497,6 +531,33 @@ export default function PermissionScreen({
         try {
           await PermissionsAndroid.request(
             PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+          );
+          await checkAllPermissions();
+          return;
+        } catch {}
+      }
+      return;
+    }
+
+    if (step.nativeType === 'CALL_LOG') {
+      if (Platform.OS === 'android') {
+        try {
+          await PermissionsAndroid.requestMultiple([
+            PermissionsAndroid.PERMISSIONS.READ_CALL_LOG,
+            PermissionsAndroid.PERMISSIONS.READ_CONTACTS,
+          ]);
+          await checkAllPermissions();
+          return;
+        } catch {}
+      }
+      return;
+    }
+
+    if (step.nativeType === 'SMS') {
+      if (Platform.OS === 'android') {
+        try {
+          await PermissionsAndroid.request(
+            PermissionsAndroid.PERMISSIONS.READ_SMS,
           );
           await checkAllPermissions();
           return;
@@ -868,27 +929,43 @@ export default function PermissionScreen({
         keyExtractor={item => item.id}
       />
 
-      {finalizingBinding && (
+      <Modal
+        visible={finalizingBinding}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {}}
+      >
         <View style={styles.overlayLoading}>
           <View style={styles.overlayCard}>
             <ActivityIndicator size="large" color="#3B66F5" />
             <Text
               style={{
-                marginTop: 12,
-                fontWeight: '700',
-                color: '#1F2937',
+                marginTop: 14,
+                fontSize: 16,
+                fontWeight: '800',
+                color: '#111827',
               }}
             >
-              Completing Final Binding...
+              Completing Binding...
+            </Text>
+            <Text
+              style={{
+                marginTop: 6,
+                fontSize: 13,
+                color: '#6B7280',
+                textAlign: 'center',
+              }}
+            >
+              Please wait while we link your device with Parent.
             </Text>
           </View>
         </View>
-      )}
+      </Modal>
 
       <Modal
         visible={Boolean(boundConfirmation)}
         transparent
-        animationType="fade"
+        animationType="slide"
         onRequestClose={() => {
           if (boundConfirmation) {
             const target = boundConfirmation.child;
@@ -900,12 +977,39 @@ export default function PermissionScreen({
           }
         }}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={{ fontSize: 40, marginBottom: 10 }}>✅</Text>
-            <Text style={styles.modalTitle}>Binding Completed!</Text>
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            justifyContent: 'flex-end',
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderTopLeftRadius: 26,
+              borderTopRightRadius: 26,
+              paddingHorizontal: 22,
+              paddingTop: 12,
+              paddingBottom: 28,
+              alignItems: 'center',
+            }}
+          >
+            <View
+              style={{
+                width: 42,
+                height: 4,
+                borderRadius: 2,
+                backgroundColor: '#CBD5E1',
+                marginBottom: 18,
+              }}
+            />
+            <Text style={{ fontSize: 42, marginBottom: 10 }}>✅</Text>
+            <Text style={styles.modalTitle}>
+              {boundConfirmation?.parentEmail || 'Parent'} added
+            </Text>
             <Text style={styles.modalDesc}>
-              This device is now bound with parent:{'\n'}
+              This device is now linked with parent:{'\n'}
               <Text style={{ fontWeight: '700', color: '#3B66F5' }}>
                 {boundConfirmation?.parentEmail}
               </Text>

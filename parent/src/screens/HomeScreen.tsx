@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  TextInput,
   Linking,
   Switch,
   StyleSheet,
@@ -28,6 +29,8 @@ import apiClient from '../api/client';
 import { SERVER_URL } from '../config/server';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { socket, connectParentSocket } from '../services/socketService';
+import { useTheme as useGlobalTheme, AppThemeMode } from '../theme/theme';
+import { useLanguage } from '../i18n/LanguageContext';
 
 // ==========================================
 // 1. TYPES & THEMES
@@ -124,6 +127,7 @@ export interface ChildDevice {
   deviceModel: string | null;
   isActive: boolean;
   isLocked?: boolean;
+  lockPin?: string | null;
   isInternetBlocked?: boolean;
   preventGalleryDelete?: boolean;
   allowAppInstall?: boolean;
@@ -319,6 +323,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const { parent } = route.params;
   const { width: screenWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const { themeMode, theme: globalTheme, setThemeMode } = useGlobalTheme();
+  const { language, setLanguage, t } = useLanguage();
 
   const isSmallScreen = screenWidth < 360;
   const isTablet = screenWidth >= 768;
@@ -332,6 +338,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   );
   const [deviceMetaModalVisible, setDeviceMetaModalVisible] = useState(false);
   const [togglingInstantBlock, setTogglingInstantBlock] = useState(false);
+  const [pinLockModalVisible, setPinLockModalVisible] = useState(false);
+  const [pinInput, setPinInput] = useState('');
   const [liveScreenBanner, setLiveScreenBanner] = useState<{
     deviceName: string;
     state: 'ON' | 'OFF';
@@ -868,6 +876,29 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       );
     };
 
+    const handleDeviceLockUpdated = (payload: {
+      deviceId?: string;
+      isLocked?: boolean;
+      lockPin?: string | null;
+    }) => {
+      if (!payload?.deviceId) return;
+      setDevices(prev =>
+        prev.map(d =>
+          d.id === payload.deviceId
+            ? {
+                ...d,
+                isLocked:
+                  typeof payload.isLocked === 'boolean'
+                    ? payload.isLocked
+                    : d.isLocked,
+                lockPin:
+                  payload.lockPin !== undefined ? payload.lockPin : d.lockPin,
+              }
+            : d,
+        ),
+      );
+    };
+
     socket.on('family:sync', handleFamilySync);
     socket.on('parent:apps_updated', handleAppsUpdated);
     socket.on('parent:usage_synced', handleUsageSynced);
@@ -883,6 +914,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     socket.on('parent:device_alert', handleDeviceAlert);
     socket.on('parent:device_unbound', handleDeviceUnbound);
     socket.on('parent:telemetry_updated', handleTelemetryUpdated);
+    socket.on('parent:device_lock_updated', handleDeviceLockUpdated);
 
     const handleScreenEvent = (payload: {
       deviceId?: string;
@@ -1157,26 +1189,76 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     };
   }, [selectedChild]);
 
-  const handleToggleInstantBlock = async () => {
+  const handleOpenPinLockModal = () => {
+    if (!selectedChild) return;
+    setPinInput(selectedChild.lockPin || '');
+    setPinLockModalVisible(true);
+  };
+
+  const handleLockWithPin = async () => {
     if (!selectedChild || togglingInstantBlock) return;
-    const nextLocked = !Boolean(selectedChild.isLocked);
+    const cleanPin = pinInput.trim();
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      Alert.alert('Invalid PIN', 'Please enter a 4 to 6 digit numeric PIN.');
+      return;
+    }
     setTogglingInstantBlock(true);
-    setDevices(prev =>
-      prev.map(d =>
-        d.id === selectedChild.id ? { ...d, isLocked: nextLocked } : d,
-      ),
-    );
     try {
-      await apiClient.post(`/device/${selectedChild.id}/remote-control`, {
-        isLocked: nextLocked,
-      });
-    } catch {
+      const res = await apiClient.post(
+        `/device/${selectedChild.id}/remote-controls`,
+        {
+          isLocked: true,
+          lockPin: cleanPin,
+        },
+      );
       setDevices(prev =>
         prev.map(d =>
-          d.id === selectedChild.id ? { ...d, isLocked: !nextLocked } : d,
+          d.id === selectedChild.id
+            ? {
+                ...d,
+                isLocked: true,
+                lockPin: res.data?.data?.lockPin || cleanPin,
+              }
+            : d,
         ),
       );
-      Alert.alert('Failed', 'Could not toggle Instant Block.');
+      setPinLockModalVisible(false);
+      Alert.alert(
+        'Device Locked 🔒',
+        `${selectedChild.deviceName} is now locked with PIN ${cleanPin}.`,
+      );
+    } catch (err: any) {
+      Alert.alert(
+        'Failed',
+        err?.response?.data?.message || 'Could not lock child device.',
+      );
+    } finally {
+      setTogglingInstantBlock(false);
+    }
+  };
+
+  const handleUnlockChildDevice = async () => {
+    if (!selectedChild || togglingInstantBlock) return;
+    setTogglingInstantBlock(true);
+    try {
+      await apiClient.post(`/device/${selectedChild.id}/remote-controls`, {
+        isLocked: false,
+      });
+      setDevices(prev =>
+        prev.map(d =>
+          d.id === selectedChild.id ? { ...d, isLocked: false } : d,
+        ),
+      );
+      setPinLockModalVisible(false);
+      Alert.alert(
+        'Device Unlocked 🔓',
+        `${selectedChild.deviceName} has been unlocked.`,
+      );
+    } catch (err: any) {
+      Alert.alert(
+        'Failed',
+        err?.response?.data?.message || 'Could not unlock child device.',
+      );
     } finally {
       setTogglingInstantBlock(false);
     }
@@ -1465,6 +1547,124 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
         {activeTab === 'settings' ? (
           /* Settings Tab: 4 Themes + Account/Sign Out */
           <View>
+            <View style={styles.sectionHeader}>
+              <View
+                style={[styles.themeBar, { backgroundColor: theme.primary }]}
+              />
+              <Text
+                style={[
+                  styles.sectionHeading,
+                  {
+                    color: theme.textPrimary,
+                    fontSize: rFont(15.5, screenWidth),
+                  },
+                ]}
+              >
+                {t('appearanceTheme')} &amp; {t('languageLabel')}
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.themeGridCard,
+                {
+                  backgroundColor: theme.cardBg,
+                  borderColor: theme.border,
+                  padding: rScale(12, screenWidth),
+                  marginBottom: rScale(12, screenWidth),
+                },
+              ]}
+            >
+              <View
+                style={{
+                  flexDirection: 'row',
+                  gap: 8,
+                  marginBottom: 10,
+                }}
+              >
+                {(['default', 'light', 'dark'] as AppThemeMode[]).map(mode => {
+                  const active = themeMode === mode;
+                  return (
+                    <TouchableOpacity
+                      key={mode}
+                      onPress={() => {
+                        setThemeMode(mode);
+                        handleSelectTheme(
+                          mode === 'dark'
+                            ? 'midnight'
+                            : mode === 'light'
+                            ? 'emerald'
+                            : 'ocean',
+                        );
+                      }}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 9,
+                        borderRadius: 10,
+                        alignItems: 'center',
+                        backgroundColor: active
+                          ? globalTheme.primary
+                          : globalTheme.surfaceMuted,
+                        borderWidth: 1,
+                        borderColor: active
+                          ? globalTheme.primary
+                          : globalTheme.border,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: rFont(12.5, screenWidth),
+                          fontWeight: '700',
+                          color: active ? '#FFFFFF' : theme.textPrimary,
+                        }}
+                      >
+                        {mode === 'default'
+                          ? t('themeDefault')
+                          : mode === 'light'
+                          ? t('themeLight')
+                          : t('themeDark')}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {(['en', 'bn'] as const).map(lang => {
+                  const active = language === lang;
+                  return (
+                    <TouchableOpacity
+                      key={lang}
+                      onPress={() => setLanguage(lang)}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 9,
+                        borderRadius: 10,
+                        alignItems: 'center',
+                        backgroundColor: active
+                          ? globalTheme.accent
+                          : globalTheme.surfaceMuted,
+                        borderWidth: 1,
+                        borderColor: active
+                          ? globalTheme.accent
+                          : globalTheme.border,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: rFont(12.5, screenWidth),
+                          fontWeight: '700',
+                          color: active ? '#FFFFFF' : theme.textPrimary,
+                        }}
+                      >
+                        {lang === 'en' ? t('langEnglish') : t('langBangla')}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+
             <View style={styles.sectionHeader}>
               <View
                 style={[styles.themeBar, { backgroundColor: theme.primary }]}
@@ -1926,16 +2126,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     },
                   ]}
                   activeOpacity={0.85}
-                  onPress={() => {
-                    if (todayScreenTimeSummary.topAppObj) {
-                      navigation.navigate('AppDetailUsage', {
-                        device: selectedChild as any,
-                        app: todayScreenTimeSummary.topAppObj as any,
-                      });
-                    } else {
-                      handleOpenAppManagement();
-                    }
-                  }}
+                  onPress={() =>
+                    navigation.navigate('TodaysEventReport', {
+                      device: selectedChild,
+                    })
+                  }
                 >
                   <View
                     style={{
@@ -1953,7 +2148,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           fontWeight: '800',
                         }}
                       >
-                        Today&apos;s Event
+                        {t('todaysEvent')}
                       </Text>
                       <Text
                         style={{
@@ -1962,7 +2157,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           marginTop: 1,
                         }}
                       >
-                        Detailed event report
+                        {t('detailedEventReport')}
                       </Text>
                     </View>
                     <Text
@@ -2120,18 +2315,19 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   <TouchableOpacity
                     activeOpacity={0.75}
                     onPress={() =>
-                      navigation.navigate('RemoteCamera', {
-                        device: selectedChild,
-                      })
+                      Alert.alert(
+                        'One-Way Audio',
+                        'This feature is currently disabled and will be available in the next version.',
+                      )
                     }
-                    style={{ alignItems: 'center', flex: 1 }}
+                    style={{ alignItems: 'center', flex: 1, opacity: 0.55 }}
                   >
                     <View
                       style={{
                         width: 46,
                         height: 46,
                         borderRadius: 14,
-                        backgroundColor: '#ECFDF5',
+                        backgroundColor: '#F1F5F9',
                         alignItems: 'center',
                         justifyContent: 'center',
                         marginBottom: 6,
@@ -2141,13 +2337,13 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     </View>
                     <Text
                       style={{
-                        color: theme.textPrimary,
+                        color: theme.textSecondary,
                         fontSize: rFont(12, screenWidth),
                         fontWeight: '600',
                         textAlign: 'center',
                       }}
                     >
-                      One-Way{'\n'}Audio
+                      One-Way{'\n'}Audio (Soon)
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -2163,7 +2359,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     },
                   ]}
                   activeOpacity={0.9}
-                  onPress={() => setDeviceMetaModalVisible(true)}
+                  onPress={() =>
+                    navigation.navigate('DeviceMetaInfo', {
+                      device: selectedChild,
+                    })
+                  }
                 >
                   <View style={styles.childSummaryTop}>
                     <View style={styles.flexShrinkWrap}>
@@ -2697,7 +2897,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         },
                       ]}
                     >
-                      Screen Time &amp; Apps
+                      {t('screenTimeApps')}
                     </Text>
                   </View>
                   <TouchableOpacity
@@ -2739,7 +2939,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       },
                     ]}
                     activeOpacity={0.75}
-                    onPress={handleToggleInstantBlock}
+                    onPress={handleOpenPinLockModal}
                   >
                     <View style={styles.menuLeft}>
                       <View style={styles.menuIconBox}>
@@ -2948,7 +3148,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       },
                     ]}
                   >
-                    Content Safety
+                    {t('contentSafety')}
                   </Text>
                 </View>
 
@@ -2966,33 +3166,42 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     {
                       icon: '💬',
                       title: 'Notification Monitoring',
-                      onPress: () => handleOpenDeviceAlerts('all'),
+                      onPress: () =>
+                        navigation.navigate('NotificationMonitoring', {
+                          device: selectedChild,
+                        }),
                     },
                     {
                       icon: '👁️',
                       title: 'Social Content Detection',
                       onPress: () =>
-                        navigation.navigate('WebsiteRestrictions', {
+                        navigation.navigate('SocialContent', {
                           device: selectedChild,
                         }),
                     },
                     {
                       icon: '🖼️',
                       title: 'Inappropriate Image Detection',
-                      onPress: handleOpenChildDeviceDetails,
+                      onPress: () =>
+                        navigation.navigate('ImageSafety', {
+                          device: selectedChild,
+                        }),
                     },
                     {
                       icon: '📸',
                       title: 'Screen & Camera Snapshots',
                       onPress: () =>
-                        navigation.navigate('RemoteCamera', {
+                        navigation.navigate('Snapshots', {
                           device: selectedChild,
                         }),
                     },
                     {
                       icon: '📞',
                       title: 'Calls & SMS Monitoring',
-                      onPress: handleOpenChildDeviceDetails,
+                      onPress: () =>
+                        navigation.navigate('CallsSmsMonitoring', {
+                          device: selectedChild,
+                        }),
                     },
                   ].map((item, idx, arr) => (
                     <TouchableOpacity
@@ -3056,7 +3265,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       },
                     ]}
                   >
-                    Safe Browsing
+                    {t('safeBrowsing')}
                   </Text>
                   <View
                     style={{
@@ -4108,6 +4317,136 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 </TouchableOpacity>
               </ScrollView>
             )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Parent PIN Setup & Device Lock/Unlock Modal */}
+      <Modal
+        visible={pinLockModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPinLockModalVisible(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15,23,42,0.58)',
+            justifyContent: 'center',
+            paddingHorizontal: 20,
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: theme.cardBg,
+              borderRadius: 20,
+              padding: 20,
+              borderWidth: 1,
+              borderColor: theme.border,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: rFont(17, screenWidth),
+                fontWeight: '800',
+                color: theme.textPrimary,
+              }}
+            >
+              {selectedChild?.isLocked
+                ? '🔒 Device Currently Locked'
+                : '🔐 Set PIN & Lock Device'}
+            </Text>
+            <Text
+              style={{
+                fontSize: rFont(12.5, screenWidth),
+                color: theme.textSecondary,
+                marginTop: 5,
+                marginBottom: 14,
+              }}
+            >
+              Set a 4–6 digit PIN to lock {selectedChild?.deviceName}. Your child
+              can only unlock it with this PIN or when you unlock remotely.
+            </Text>
+
+            <TextInput
+              value={pinInput}
+              onChangeText={t => setPinInput(t.replace(/[^0-9]/g, '').slice(0, 6))}
+              placeholder="Enter 4–6 digit PIN (e.g. 1234)"
+              placeholderTextColor="#94A3B8"
+              keyboardType="number-pad"
+              maxLength={6}
+              secureTextEntry
+              style={{
+                borderWidth: 1,
+                borderColor: theme.border,
+                backgroundColor: theme.screenBg,
+                borderRadius: 12,
+                paddingHorizontal: 14,
+                paddingVertical: 12,
+                fontSize: rFont(16, screenWidth),
+                fontWeight: '700',
+                color: theme.textPrimary,
+                textAlign: 'center',
+                letterSpacing: 6,
+                marginBottom: 14,
+              }}
+            />
+
+            <TouchableOpacity
+              disabled={togglingInstantBlock}
+              onPress={handleLockWithPin}
+              style={{
+                backgroundColor: '#DC2626',
+                borderRadius: 12,
+                paddingVertical: 13,
+                alignItems: 'center',
+                marginBottom: 8,
+              }}
+            >
+              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
+                {togglingInstantBlock
+                  ? 'Applying...'
+                  : selectedChild?.isLocked
+                  ? 'Update PIN & Keep Locked'
+                  : '🔒 Lock Device with PIN'}
+              </Text>
+            </TouchableOpacity>
+
+            {selectedChild?.isLocked && (
+              <TouchableOpacity
+                disabled={togglingInstantBlock}
+                onPress={handleUnlockChildDevice}
+                style={{
+                  backgroundColor: '#059669',
+                  borderRadius: 12,
+                  paddingVertical: 13,
+                  alignItems: 'center',
+                  marginBottom: 8,
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
+                  🔓 Unlock Device Now
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            <TouchableOpacity
+              onPress={() => setPinLockModalVisible(false)}
+              style={{
+                paddingVertical: 10,
+                alignItems: 'center',
+              }}
+            >
+              <Text
+                style={{
+                  color: theme.textSecondary,
+                  fontWeight: '700',
+                  fontSize: 13.5,
+                }}
+              >
+                Cancel
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>

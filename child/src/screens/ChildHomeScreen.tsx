@@ -29,6 +29,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import apiClient from '../api/client';
+import { useTheme, AppThemeMode } from '../theme/theme';
+import { useLanguage } from '../i18n/LanguageContext';
 import { socket, connectChildSocket } from '../services/socketService';
 import { getDevicePayload } from '../utils/deviceInfo';
 import { getChildSession, saveChildSession } from '../utils/childSession';
@@ -108,6 +110,7 @@ interface InstalledAppsNativeModule {
     isLocked: boolean,
     isInternetBlocked: boolean,
     screenAction?: string | null,
+    lockPin?: string | null,
   ): Promise<boolean>;
   getRecentGalleryPhotos?(limit: number): Promise<any[]>;
   getGalleryPhotoHighRes?(mediaId: string): Promise<string | null>;
@@ -147,6 +150,7 @@ interface InstalledAppsNativeModule {
     cameraFacing: string,
   ): Promise<boolean>;
   stopRemoteMedia?(): Promise<boolean>;
+  syncCallsAndSmsNow?(): Promise<boolean>;
 }
 
 type FilterTab = 'ALL' | 'BLOCKED' | 'ALWAYS_ALLOWED' | 'LIMITED' | 'SAFE_CORE';
@@ -160,6 +164,8 @@ export default function ChildHomeScreen({
   navigation,
   route,
 }: Props): React.JSX.Element {
+  const { themeMode, theme, setThemeMode } = useTheme();
+  const { language, setLanguage, t } = useLanguage();
   const initialChild = route.params?.child || null;
 
   const [apps, setApps] = useState<InstalledAppItem[]>([]);
@@ -573,6 +579,10 @@ export default function ChildHomeScreen({
           }
         } catch {}
       }
+      if (InstalledAppsModule?.syncCallsAndSmsNow) {
+        InstalledAppsModule.syncCallsAndSmsNow().catch(() => null);
+      }
+
       if (InstalledAppsModule?.getRecentGalleryPhotos) {
         try {
           if (Platform.OS === 'android') {
@@ -890,6 +900,7 @@ export default function ChildHomeScreen({
 
     const handleRemoteControl = async (payload: {
       isLocked?: boolean;
+      lockPin?: string | null;
       isInternetBlocked?: boolean;
       screenAction?: string | null;
     }) => {
@@ -898,6 +909,7 @@ export default function ChildHomeScreen({
           Boolean(payload?.isLocked),
           Boolean(payload?.isInternetBlocked),
           payload?.screenAction || null,
+          payload?.lockPin || null,
         );
         if (payload?.isLocked) {
           showParentStateToast('Parent locked this device', '🔒');
@@ -1371,10 +1383,12 @@ export default function ChildHomeScreen({
 
         <View style={styles.headerRow}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.header}>Child Protection Home</Text>
-            <Text style={styles.subHeader}>
-              Total: {apps.length} • Blocked: {counts.blocked} • Always:{' '}
-              {counts.always} • Limits: {counts.limited}
+            <Text style={[styles.header, { color: theme.textPrimary }]}>
+              {t('protectedByParent')}
+            </Text>
+            <Text style={[styles.subHeader, { color: theme.textSecondary }]}>
+              Total: {apps.length} • {t('blocked')}: {counts.blocked} • Always:{' '}
+              {counts.always} • {t('limited')}: {counts.limited}
             </Text>
           </View>
 
@@ -1401,11 +1415,81 @@ export default function ChildHomeScreen({
             >
               {boundChild
                 ? isSocketConnected
-                  ? '● Live Parent Sync'
+                  ? `● ${t('online')}`
                   : '● Cached Policy'
                 : '+ Pair Parent'}
             </Text>
           </TouchableOpacity>
+        </View>
+
+        {/* Dynamic Theme (Default / Light / Dark) & Language (EN / বাংলা) Bar */}
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            marginBottom: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          {(['default', 'light', 'dark'] as AppThemeMode[]).map(mode => {
+            const active = themeMode === mode;
+            return (
+              <TouchableOpacity
+                key={mode}
+                onPress={() => setThemeMode(mode)}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                  backgroundColor: active ? theme.primary : theme.surfaceMuted,
+                  borderWidth: 1,
+                  borderColor: active ? theme.primary : theme.border,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '700',
+                    color: active ? '#FFFFFF' : theme.textPrimary,
+                  }}
+                >
+                  {mode === 'default'
+                    ? t('themeDefault')
+                    : mode === 'light'
+                    ? t('themeLight')
+                    : t('themeDark')}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+          {(['en', 'bn'] as const).map(lang => {
+            const active = language === lang;
+            return (
+              <TouchableOpacity
+                key={lang}
+                onPress={() => setLanguage(lang)}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                  backgroundColor: active ? theme.accent : theme.surfaceMuted,
+                  borderWidth: 1,
+                  borderColor: active ? theme.accent : theme.border,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '700',
+                    color: active ? '#FFFFFF' : theme.textPrimary,
+                  }}
+                >
+                  {lang === 'en' ? 'EN' : 'বাংলা'}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
         <Text
