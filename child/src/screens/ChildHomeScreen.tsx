@@ -115,6 +115,7 @@ interface InstalledAppsNativeModule {
   getRecentGalleryPhotos?(limit: number): Promise<any[]>;
   getGalleryPhotoHighRes?(mediaId: string): Promise<string | null>;
   deleteGalleryPhotos?(mediaIds: string[]): Promise<string[]>;
+  openSafeBrowser?(): Promise<{ launched: boolean; installed: boolean }>;
   syncPolicyCache(policy: {
     isLocked: boolean;
     allowAppInstall: boolean;
@@ -1279,211 +1280,76 @@ export default function ChildHomeScreen({
     });
   }, [apps, activeTab, searchQuery, getAppEffectiveState]);
 
+  const handleOpenSafeBrowser = async () => {
+    try {
+      const res = await InstalledAppsModule?.openSafeBrowser?.();
+      if (!res?.launched) {
+        Alert.alert(
+          'SafeBrowser Not Installed',
+          'SafeBrowser is not installed on this device yet.',
+        );
+      }
+    } catch {
+      Alert.alert('Error', 'Could not open SafeBrowser.');
+    }
+  };
+
   if (loading && !refreshing) {
     return (
       <SafeAreaView style={styles.center}>
         <ActivityIndicator size="large" color="#2563eb" />
-        <Text style={styles.loadingLabel}>Scanning all device apps...</Text>
+        <Text style={styles.loadingLabel}>Loading protection status...</Text>
       </SafeAreaView>
     );
   }
 
   const allReady = perms.canDrawOverlays && perms.canAccessibility;
-  const missingAlertsCount = [
-    !perms.canDrawOverlays,
-    !perms.canAccessibility,
-    !perms.canUsageStats,
-    !perms.canVpn,
-    !perms.isBatteryOptimizationIgnored,
-    !perms.canPostNotifications,
-    !perms.isDeviceAdmin,
-  ].filter(Boolean).length;
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, { backgroundColor: '#F8FAFC' }]}>
       <StatusBar barStyle="dark-content" />
 
-      <View style={styles.topBox}>
-        {/* Top Alerts Bar Section */}
-        <TouchableOpacity
-          activeOpacity={0.85}
-          onPress={() =>
-            navigation.navigate('ChildAlerts', {
-              child: boundChild || undefined,
-            })
-          }
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            backgroundColor: !allReady
-              ? '#FEF2F2'
-              : missingAlertsCount > 0
-              ? '#EEF2FF'
-              : '#F3F4F6',
-            borderColor: !allReady
-              ? '#FECACA'
-              : missingAlertsCount > 0
-              ? '#BFDBFE'
-              : '#E5E7EB',
-            borderWidth: 1,
-            borderRadius: 12,
-            paddingHorizontal: 12,
-            paddingVertical: 10,
-            marginBottom: 10,
-          }}
-        >
-          <View style={{ flex: 1, paddingRight: 8 }}>
-            <Text
-              style={{
-                fontSize: 13,
-                fontWeight: '700',
-                color: !allReady
-                  ? '#DC2626'
-                  : missingAlertsCount > 0
-                  ? '#1E40AF'
-                  : '#1F2937',
-              }}
-            >
-              {!allReady
-                ? `⚠️ Required Permission Alert (${missingAlertsCount} missing)`
-                : missingAlertsCount > 0
-                ? `🔔 Alerts & Optional Permissions (${missingAlertsCount})`
-                : '🛡️ Alerts & Permissions • All Active'}
-            </Text>
-            <Text
-              style={{
-                fontSize: 11.5,
-                color: '#6B7280',
-                marginTop: 2,
-              }}
-            >
-              Tap to open Alerts page & toggle permissions ON
-            </Text>
+      {/* Minimal Header */}
+      <View style={styles.cleanHeader}>
+        <View style={styles.cleanHeaderLeft}>
+          <View style={styles.cleanShieldPill}>
+            <Text style={{ fontSize: 15 }}>🛡️</Text>
           </View>
-          <View
-            style={{
-              backgroundColor: '#3B66F5',
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-              borderRadius: 14,
-            }}
-          >
-            <Text
-              style={{
-                color: '#FFFFFF',
-                fontSize: 11.5,
-                fontWeight: '700',
-              }}
-            >
-              View ›
-            </Text>
+          <View>
+            <Text style={styles.cleanHeaderTitle}>Parental Control</Text>
+            <View style={styles.cleanConnRow}>
+              <View
+                style={[
+                  styles.cleanConnDot,
+                  {
+                    backgroundColor: isSocketConnected ? '#10B981' : '#94A3B8',
+                  },
+                ]}
+              />
+              <Text style={styles.cleanConnText}>
+                {isSocketConnected ? 'Connected' : 'Syncing...'}
+              </Text>
+            </View>
           </View>
-        </TouchableOpacity>
-
-        <View style={styles.headerRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.header, { color: theme.textPrimary }]}>
-              {t('protectedByParent')}
-            </Text>
-            <Text style={[styles.subHeader, { color: theme.textSecondary }]}>
-              Total: {apps.length} • {t('blocked')}: {counts.blocked} • Always:{' '}
-              {counts.always} • {t('limited')}: {counts.limited}
-            </Text>
-          </View>
-
-          <TouchableOpacity
-            style={[
-              styles.pairBadge,
-              boundChild
-                ? isSocketConnected
-                  ? styles.pairBadgeLive
-                  : styles.pairBadgeCached
-                : styles.pairBadgeUnbound,
-            ]}
-            onPress={() => setIsPairModalVisible(true)}
-          >
-            <Text
-              style={[
-                styles.pairBadgeText,
-                boundChild
-                  ? isSocketConnected
-                    ? styles.readyText
-                    : styles.cachedText
-                  : styles.warnText,
-              ]}
-            >
-              {boundChild
-                ? isSocketConnected
-                  ? `● ${t('online')}`
-                  : '● Cached Policy'
-                : '+ Pair Parent'}
-            </Text>
-          </TouchableOpacity>
         </View>
 
-        {/* Dynamic Theme (Default / Light / Dark) & Language (EN / বাংলা) Bar */}
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 6,
-            marginBottom: 8,
-            flexWrap: 'wrap',
-          }}
-        >
-          {(['default', 'light', 'dark'] as AppThemeMode[]).map(mode => {
-            const active = themeMode === mode;
-            return (
-              <TouchableOpacity
-                key={mode}
-                onPress={() => setThemeMode(mode)}
-                style={{
-                  paddingHorizontal: 10,
-                  paddingVertical: 4,
-                  borderRadius: 999,
-                  backgroundColor: active ? theme.primary : theme.surfaceMuted,
-                  borderWidth: 1,
-                  borderColor: active ? theme.primary : theme.border,
-                }}
-              >
-                <Text
-                  style={{
-                    fontSize: 11,
-                    fontWeight: '700',
-                    color: active ? '#FFFFFF' : theme.textPrimary,
-                  }}
-                >
-                  {mode === 'default'
-                    ? t('themeDefault')
-                    : mode === 'light'
-                    ? t('themeLight')
-                    : t('themeDark')}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
+        <View style={styles.cleanLangRow}>
           {(['en', 'bn'] as const).map(lang => {
             const active = language === lang;
             return (
               <TouchableOpacity
                 key={lang}
                 onPress={() => setLanguage(lang)}
-                style={{
-                  paddingHorizontal: 10,
-                  paddingVertical: 4,
-                  borderRadius: 999,
-                  backgroundColor: active ? theme.accent : theme.surfaceMuted,
-                  borderWidth: 1,
-                  borderColor: active ? theme.accent : theme.border,
-                }}
+                style={[
+                  styles.cleanLangPill,
+                  active && styles.cleanLangPillActive,
+                ]}
               >
                 <Text
-                  style={{
-                    fontSize: 11,
-                    fontWeight: '700',
-                    color: active ? '#FFFFFF' : theme.textPrimary,
-                  }}
+                  style={[
+                    styles.cleanLangText,
+                    active && styles.cleanLangTextActive,
+                  ]}
                 >
                   {lang === 'en' ? 'EN' : 'বাংলা'}
                 </Text>
@@ -1491,363 +1357,90 @@ export default function ChildHomeScreen({
             );
           })}
         </View>
-
-        <Text
-          style={[
-            styles.statusLine,
-            allReady ? styles.readyText : styles.warnText,
-          ]}
-        >
-          {allReady
-            ? isDeviceLocked
-              ? 'Device Locked by Parent — Only Always Allowed & Core apps can open.'
-              : `Install: ${installMode} • Uninstall: ${uninstallMode}`
-            : perms.isAccessibilityCrashed
-            ? '⚠️ Accessibility Service Stopped by OS — Tap "2. Re-bind Accessibility" below'
-            : 'Enable Overlay & Accessibility permissions below to activate blocking.'}
-        </Text>
-
-        <View style={styles.permRow}>
-          <TouchableOpacity
-            style={[
-              styles.permBtn,
-              perms.canDrawOverlays ? styles.permBtnOk : styles.permBtnNeed,
-            ]}
-            onPress={() => InstalledAppsModule?.openOverlaySettings()}
-          >
-            <Text
-              style={[
-                styles.permText,
-                perms.canDrawOverlays
-                  ? styles.permTextOk
-                  : styles.permTextNeed,
-              ]}
-            >
-              {perms.canDrawOverlays ? '✓ Overlay' : '1. Overlay'}
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.permBtn,
-              perms.canAccessibility ? styles.permBtnOk : styles.permBtnNeed,
-            ]}
-            onPress={async () => {
-              InstalledAppsModule?.openAccessibilitySettings();
-              setTimeout(() => {
-                refreshPermissions();
-              }, 800);
-            }}
-          >
-            <Text
-              style={[
-                styles.permText,
-                perms.canAccessibility
-                  ? styles.permTextOk
-                  : styles.permTextNeed,
-              ]}
-            >
-              {perms.canAccessibility
-                ? '✓ Accessibility'
-                : perms.isAccessibilityCrashed
-                ? '⚠️ Re-bind Access.'
-                : '2. Accessibility'}
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.permBtn,
-              perms.canUsageStats ? styles.permBtnOk : styles.permBtnOptional,
-            ]}
-            onPress={() => InstalledAppsModule?.openUsageAccessSettings?.()}
-          >
-            <Text
-              style={[
-                styles.permText,
-                perms.canUsageStats
-                  ? styles.permTextOk
-                  : styles.permTextOptional,
-              ]}
-            >
-              {perms.canUsageStats ? '✓ Usage' : '3. Usage'}
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.permBtn,
-              perms.canVpn ? styles.permBtnOk : styles.permBtnOptional,
-            ]}
-            onPress={async () => {
-              try {
-                await InstalledAppsModule?.requestVpnPermission?.();
-              } finally {
-                refreshPermissions();
-              }
-            }}
-          >
-            <Text
-              style={[
-                styles.permText,
-                perms.canVpn ? styles.permTextOk : styles.permTextOptional,
-              ]}
-            >
-              {perms.canVpn ? '✓ VPN' : '4. VPN'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        <View
-          style={{
-            backgroundColor: '#f8fafc',
-            borderColor: '#e2e8f0',
-            borderWidth: 1,
-            borderRadius: 12,
-            paddingHorizontal: 12,
-            paddingVertical: 10,
-            marginBottom: 10,
-          }}
-        >
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              marginBottom: 4,
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 12,
-                fontWeight: '800',
-                color: installMode === 'ALLOW_ALL' ? '#059669' : '#dc2626',
-              }}
-            >
-              {installMode === 'ALLOW_ALL'
-                ? '📥 Install: ALLOWED'
-                : '🔒 Install: BLOCKED'}
-            </Text>
-            <Text
-              style={{
-                fontSize: 12,
-                fontWeight: '800',
-                color: uninstallMode === 'ALLOW_ALL' ? '#059669' : '#dc2626',
-              }}
-            >
-              {uninstallMode === 'ALLOW_ALL'
-                ? '🗑 Uninstall: ALLOWED'
-                : '🔒 Uninstall: BLOCKED'}
-            </Text>
-          </View>
-          <Text
-            style={{
-              fontSize: 11,
-              fontWeight: '600',
-              color: '#475569',
-            }}
-          >
-            🛡️ Child App Self-Guard Active: Uninstall, Force Stop & Clear Storage/Cache are locked until Parent Unbinds.
-          </Text>
-        </View>
-
-        <TextInput
-          style={styles.searchInput}
-          placeholder="Search app name or package..."
-          placeholderTextColor="#9ca3af"
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-        />
-
-        <View style={styles.tabRow}>
-          {(
-            [
-              { key: 'ALL', label: `All (${apps.length})` },
-              { key: 'BLOCKED', label: `Blocked (${counts.blocked})` },
-              { key: 'ALWAYS_ALLOWED', label: `Always (${counts.always})` },
-              { key: 'LIMITED', label: `Limits (${counts.limited})` },
-              { key: 'SAFE_CORE', label: `Core (${counts.safe})` },
-            ] as { key: FilterTab; label: string }[]
-          ).map(tab => (
-            <TouchableOpacity
-              key={tab.key}
-              style={[
-                styles.tabBtn,
-                activeTab === tab.key && styles.tabBtnActive,
-              ]}
-              onPress={() => setActiveTab(tab.key)}
-            >
-              <Text
-                style={[
-                  styles.tabBtnText,
-                  activeTab === tab.key && styles.tabBtnTextActive,
-                ]}
-                numberOfLines={1}
-              >
-                {tab.label}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
       </View>
 
-      <FlatList
-        data={filteredApps}
-        keyExtractor={item => item.packageName}
-        initialNumToRender={20}
-        maxToRenderPerBatch={20}
-        windowSize={9}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={async () => {
-              setRefreshing(true);
-              await refreshPermissions();
-              const latest = await fetchApps();
-              if (boundChild) {
-                await syncAppsToBackend(boundChild, latest);
-                if (socket.connected) {
-                  socket.emit('child:request_policies');
-                }
+      <View style={styles.cleanBody}>
+        {/* Main Monitoring Status Card */}
+        <View style={styles.monitorCard}>
+          <View
+            style={[
+              styles.monitorIconCircle,
+              { backgroundColor: isDeviceLocked ? '#FEF2F2' : '#EFF6FF' },
+            ]}
+          >
+            <Text style={{ fontSize: 34 }}>{isDeviceLocked ? '🔒' : '🛡️'}</Text>
+          </View>
+          <Text style={styles.monitorTitle}>
+            Your parent is monitoring you
+          </Text>
+          <Text style={styles.monitorSubtitle}>
+            {isDeviceLocked
+              ? 'This device is currently locked by your parent.'
+              : 'This device is protected. App usage, screen time, and browsing are managed by your parent.'}
+          </Text>
+
+          <View
+            style={[
+              styles.monitorBadge,
+              {
+                backgroundColor: allReady ? '#DCFCE7' : '#FEF3C7',
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.monitorBadgeDot,
+                { backgroundColor: allReady ? '#16A34A' : '#D97706' },
+              ]}
+            />
+            <Text
+              style={[
+                styles.monitorBadgeText,
+                { color: allReady ? '#15803D' : '#B45309' },
+              ]}
+            >
+              {allReady ? 'Protection Active' : 'Permissions Needed'}
+            </Text>
+          </View>
+
+          {!allReady && (
+            <TouchableOpacity
+              activeOpacity={0.85}
+              style={styles.rebindBtn}
+              onPress={() =>
+                navigation.navigate('ChildPermissions', {
+                  child: boundChild || undefined,
+                })
               }
-            }}
-          />
-        }
-        renderItem={({ item }) => {
-          const st = getAppEffectiveState(item);
-          const isCore = Boolean(item.isCrashSafe || item.isSystemApp);
-          const isUninstallAllowedNow = !isCore && uninstallMode === 'ALLOW_ALL';
+            >
+              <Text style={styles.rebindBtnText}>
+                Restore Required Permissions
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
 
-          const effectiveUninstallStatus: 'ALLOWED' | 'BLOCKED_ALL' =
-            isUninstallAllowedNow ? 'ALLOWED' : 'BLOCKED_ALL';
-
-          return (
-            <View style={styles.row}>
-              {item.iconBase64 ? (
-                <Image
-                  source={{ uri: `data:image/png;base64,${item.iconBase64}` }}
-                  style={styles.icon}
-                />
-              ) : (
-                <View style={[styles.icon, styles.placeholder]}>
-                  <Text style={styles.placeholderLetter}>
-                    {item.appName.charAt(0).toUpperCase()}
-                  </Text>
-                </View>
-              )}
-              <View style={styles.meta}>
-                <Text style={styles.name} numberOfLines={1}>
-                  {item.appName}
-                </Text>
-                <Text style={styles.pkg} numberOfLines={1}>
-                  {item.packageName}
-                </Text>
-                {!isCore && (
-                  <Text
-                    style={{
-                      fontSize: 10.5,
-                      fontWeight: '700',
-                      marginTop: 3,
-                      color:
-                        effectiveUninstallStatus === 'ALLOWED'
-                          ? '#059669'
-                          : '#DC2626',
-                    }}
-                  >
-                    {effectiveUninstallStatus === 'ALLOWED'
-                      ? '🔓 Uninstall Allowed'
-                      : '🔒 Uninstall Blocked'}
-                  </Text>
-                )}
-              </View>
-
-              <View style={{ alignItems: 'flex-end', gap: 6 }}>
-                <View
-                  style={[
-                    styles.statusBadge,
-                    st === 'BLOCKED'
-                      ? styles.blockedBadge
-                      : st === 'ALWAYS_ALLOWED'
-                      ? styles.alwaysBadge
-                      : st === 'LIMITED'
-                      ? styles.limitedBadge
-                      : styles.safeBadge,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.statusBadgeText,
-                      st === 'BLOCKED'
-                        ? styles.blockedBadgeText
-                        : st === 'ALWAYS_ALLOWED'
-                        ? styles.alwaysBadgeText
-                        : st === 'LIMITED'
-                        ? styles.limitedBadgeText
-                        : styles.safeBadgeText,
-                    ]}
-                  >
-                    {st === 'BLOCKED'
-                      ? '🚫 P3 • Blocked'
-                      : st === 'ALWAYS_ALLOWED'
-                      ? '∞ P2 • Always'
-                      : st === 'LIMITED'
-                      ? '⏱ P4 • Limit'
-                      : st === 'ALLOWED'
-                      ? '✓ Free'
-                      : '🛡 P1 • Core'}
-                  </Text>
-                </View>
-
-                {!isCore && (
-                  <>
-                    {effectiveUninstallStatus === 'ALLOWED' ? (
-                      <TouchableOpacity
-                        activeOpacity={0.8}
-                        onPress={() => handleExecuteApprovedUninstall(item)}
-                        style={{
-                          backgroundColor: '#059669',
-                          paddingHorizontal: 9,
-                          paddingVertical: 5,
-                          borderRadius: 7,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            color: '#FFFFFF',
-                            fontSize: 10.5,
-                            fontWeight: '800',
-                          }}
-                        >
-                          🗑 Uninstall Now
-                        </Text>
-                      </TouchableOpacity>
-                    ) : (
-                      <View
-                        style={{
-                          backgroundColor: '#F3F4F6',
-                          paddingHorizontal: 9,
-                          paddingVertical: 5,
-                          borderRadius: 7,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            color: '#9CA3AF',
-                            fontSize: 10.5,
-                            fontWeight: '700',
-                          }}
-                        >
-                          🔒 Locked
-                        </Text>
-                      </View>
-                    )}
-                  </>
-                )}
-              </View>
+        {/* SafeBrowser Search Bar Card */}
+        <View style={styles.browserCard}>
+          <Text style={styles.browserCardLabel}>SafeBrowser</Text>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            onPress={handleOpenSafeBrowser}
+            style={styles.browserSearchBar}
+          >
+            <Text style={styles.browserSearchIcon}>🔍</Text>
+            <Text style={styles.browserSearchPlaceholder} numberOfLines={1}>
+              Search safely with SafeBrowser...
+            </Text>
+            <View style={styles.browserOpenPill}>
+              <Text style={styles.browserOpenPillText}>Open</Text>
             </View>
-          );
-        }}
-      />
+          </TouchableOpacity>
+          <Text style={styles.browserHelperText}>
+            Tap to launch the SafeBrowser app for filtered web browsing.
+          </Text>
+        </View>
+      </View>
 
       {/* Uninstall Request Confirmation Modal */}
       <Modal
@@ -2210,5 +1803,199 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: '#ffffff',
+  },
+  cleanHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingTop: 14,
+    paddingBottom: 12,
+  },
+  cleanHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  cleanShieldPill: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cleanHeaderTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  cleanConnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 2,
+  },
+  cleanConnDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+  cleanConnText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  cleanLangRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  cleanLangPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  cleanLangPillActive: {
+    backgroundColor: '#2563EB',
+    borderColor: '#2563EB',
+  },
+  cleanLangText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  cleanLangTextActive: {
+    color: '#FFFFFF',
+  },
+  cleanBody: {
+    flex: 1,
+    paddingHorizontal: 20,
+    justifyContent: 'center',
+    gap: 18,
+    paddingBottom: 32,
+  },
+  monitorCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 24,
+    padding: 24,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.05,
+    shadowRadius: 14,
+    elevation: 2,
+  },
+  monitorIconCircle: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  monitorTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: '#0F172A',
+    textAlign: 'center',
+  },
+  monitorSubtitle: {
+    fontSize: 13.5,
+    color: '#64748B',
+    textAlign: 'center',
+    lineHeight: 20,
+    marginTop: 8,
+    marginBottom: 16,
+  },
+  monitorBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  monitorBadgeDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+  monitorBadgeText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  rebindBtn: {
+    marginTop: 14,
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  rebindBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  browserCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  browserCardLabel: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#334155',
+    marginBottom: 10,
+  },
+  browserSearchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 14,
+    paddingLeft: 14,
+    paddingRight: 8,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  browserSearchIcon: {
+    fontSize: 16,
+  },
+  browserSearchPlaceholder: {
+    flex: 1,
+    fontSize: 14,
+    color: '#64748B',
+    fontWeight: '500',
+  },
+  browserOpenPill: {
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  browserOpenPillText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  browserHelperText: {
+    fontSize: 11.5,
+    color: '#94A3B8',
+    marginTop: 8,
   },
 });

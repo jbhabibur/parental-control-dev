@@ -5,6 +5,7 @@ import { prisma } from "../config/database.js";
 import redisClient from "../config/redis.js";
 import { sendOtpEmail } from "../utils/mailer.js";
 import { verifyAndLockDeviceRole } from "../utils/device-guard.util.js";
+import { getIO } from "../config/socket.js";
 
 // ==========================================
 // HELPERS
@@ -22,11 +23,49 @@ const isValidPassword = (password) => {
   return criteriaMet >= 2;
 };
 
-// Generate JWT Token
-const generateToken = (parentId) => {
-  return jwt.sign({ id: parentId, role: "PARENT" }, process.env.JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN || "30d",
+// Generate JWT Token bound to a single active session id
+const generateToken = (parentId, sessionId) => {
+  return jwt.sign(
+    { id: parentId, role: "PARENT", sid: sessionId },
+    process.env.JWT_SECRET,
+    {
+      expiresIn: process.env.JWT_EXPIRES_IN || "30d",
+    },
+  );
+};
+
+// Activate a single parent session and immediately revoke any older connected device
+const activateSingleParentSession = async (req, parentId) => {
+  const sessionId = crypto.randomUUID();
+  await prisma.parent.update({
+    where: { id: parentId },
+    data: { activeSessionId: sessionId },
   });
+
+  try {
+    const io = req.app?.get("io") || getIO();
+    if (io) {
+      io.to(`parent:${parentId}`).emit("parent:session_revoked", {
+        activeSessionId: sessionId,
+        message: "Signed in from another device. Your session has ended.",
+      });
+      io.to(`parent_${parentId}`).emit("parent:session_revoked", {
+        activeSessionId: sessionId,
+        message: "Signed in from another device. Your session has ended.",
+      });
+
+      const sockets = await io.in(`parent:${parentId}`).fetchSockets();
+      for (const s of sockets) {
+        if (s.data?.sessionId !== sessionId) {
+          setTimeout(() => s.disconnect(true), 150);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal if socket server is unavailable during auth
+  }
+
+  return sessionId;
 };
 
 // Generate 6-digit numeric OTP
@@ -207,7 +246,8 @@ export const verifySignupOtp = async (req, res, next) => {
     await redisClient.del(redisKey);
     await redisClient.del(`otp:cooldown:${normalizedEmail}`);
 
-    const token = generateToken(parent.id);
+    const sessionId = await activateSingleParentSession(req, parent.id);
+    const token = generateToken(parent.id, sessionId);
 
     return res.status(201).json({
       success: true,
@@ -329,7 +369,8 @@ export const loginParent = async (req, res, next) => {
       deviceModel,
     });
 
-    const token = generateToken(parent.id);
+    const sessionId = await activateSingleParentSession(req, parent.id);
+    const token = generateToken(parent.id, sessionId);
     const { password: _, ...parentData } = parent;
 
     return res.status(200).json({

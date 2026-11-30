@@ -39,6 +39,7 @@ const SOCKET_AUTH_ERRORS = [
   'invalid access token',
   'invalid parent token payload',
   'parent account not found',
+  'session revoked by newer login',
 ];
 
 export const isSocketAuthError = (message?: string): boolean => {
@@ -88,4 +89,17 @@ export const getTokenExpiryMs = (token?: string | null): number | null => {
 export const isTokenExpired = (token?: string | null): boolean => {
   const exp = getTokenExpiryMs(token);
   return exp !== null && Date.now() >= exp;
+};
+
+/** Returns the session id (`sid`) claim from a JWT token, or null. */
+export const getTokenSessionId = (token?: string | null): string | null => {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(decodeBase64Url(parts[1]));
+    return typeof payload?.sid === 'string' ? payload.sid : null;
+  } catch {
+    return null;
+  }
 };

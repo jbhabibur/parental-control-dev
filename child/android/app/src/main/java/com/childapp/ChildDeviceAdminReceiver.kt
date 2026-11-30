@@ -26,4 +26,12 @@ class ChildDeviceAdminReceiver : DeviceAdminReceiver() {
         PolicyStore.ensureInitialized(context)
         PolicyStore.enforceUninstallProtection(context)
     }
+
+    override fun onDisableRequested(context: Context, intent: Intent): CharSequence? {
+        PolicyStore.ensureInitialized(context)
+        if (PolicyStore.childDeviceId.isNotBlank()) {
+            return "Device Admin is locked by your Parent until this device is unbound."
+        }
+        return super.onDisableRequested(context, intent)
+    }
 }

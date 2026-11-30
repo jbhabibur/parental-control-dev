@@ -370,15 +370,20 @@ const initializeSocket = (httpServer) => {
 
         const parent = await prisma.parent.findUnique({
           where: { id: parentId },
-          select: { id: true, email: true },
+          select: { id: true, email: true, activeSessionId: true },
         });
 
         if (!parent) {
           return next(new Error("Parent account not found"));
         }
 
+        if (parent.activeSessionId && decoded.sid !== parent.activeSessionId) {
+          return next(new Error("Session revoked by newer login"));
+        }
+
         socket.data.role = "PARENT";
-        socket.data.parent = parent;
+        socket.data.parent = { id: parent.id, email: parent.email };
+        socket.data.sessionId = decoded.sid || null;
         return next();
       }
 

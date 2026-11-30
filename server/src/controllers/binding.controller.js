@@ -392,8 +392,6 @@ export const bindChildDevice = async (req, res) => {
     // 1. Validate ephemeral binding code from memory
     const bindingEntry = ephemeralBindingStore.get(cleanCode);
     if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now() || bindingEntry.status === "COMPLETED") {
-      bindingEntry.status = "COMPLETED";
-    bindingEntry.expiresAtMs = Date.now() + 2 * 60 * 1000;
       return res.status(400).json({
         success: false,
         message: "Invalid or expired binding code. Please generate a new code.",

@@ -1,11 +1,21 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Shield, Mail, Lock, Eye, EyeOff } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { setStoredSession } from '@/lib/auth';
+
+const getWebHardwareId = () => {
+  if (typeof window === 'undefined') return 'web-ssr';
+  let hw = localStorage.getItem('web_parent_hardware_id');
+  if (!hw) {
+    hw = `web-${crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now()}`;
+    localStorage.setItem('web_parent_hardware_id', hw);
+  }
+  return hw;
+};
 
 export default function SignInPage() {
   const router = useRouter();
@@ -14,6 +24,15 @@ export default function SignInPage() {
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('reason') === 'session_revoked') {
+        setError('Your session ended because this parent account signed in from another device.');
+      }
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,6 +46,8 @@ export default function SignInPage() {
       const res = await apiClient.post('/parent-auth/signin', {
         email: email.trim().toLowerCase(),
         password,
+        hardwareId: getWebHardwareId(),
+        deviceModel: 'Web Browser',
       });
       const token = res.data?.token || res.data?.data?.token;
       const parent = res.data?.parent || res.data?.data?.parent || res.data?.user;

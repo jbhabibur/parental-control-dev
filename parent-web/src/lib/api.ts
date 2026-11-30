@@ -88,9 +88,10 @@ apiClient.interceptors.response.use(
     const status = err?.response?.status;
     const url: string = err?.config?.url || '';
     if (status === 401 && !url.includes('/parent-auth/')) {
+      const isRevoked = err?.response?.data?.code === 'SESSION_REVOKED';
       clearStoredSession();
       if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/signin')) {
-        window.location.href = '/signin';
+        window.location.href = isRevoked ? '/signin?reason=session_revoked' : '/signin';
       }
     }
     return Promise.reject(err);

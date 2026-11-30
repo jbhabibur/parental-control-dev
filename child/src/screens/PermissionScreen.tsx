@@ -302,6 +302,16 @@ export default function PermissionScreen({
     deviceAdmin: false,
   });
 
+  const canReturnToPreviousRoute = useCallback(() => {
+    if (bindingCode || boundConfirmation) return false;
+    const state = navigation.getState?.();
+    if (!state || !Array.isArray(state.routes) || state.index <= 0) {
+      return false;
+    }
+    const prevRoute = state.routes[state.index - 1];
+    return Boolean(prevRoute && prevRoute.name !== 'JoinFamily');
+  }, [bindingCode, boundConfirmation, navigation]);
+
   const goToIndex = useCallback((idx: number) => {
     if (idx >= 0 && idx < STEPS.length) {
       setCurrentIndex(idx);
@@ -378,8 +388,11 @@ export default function PermissionScreen({
           resolvedChild = localSession?.child;
         }
         if (resolvedChild) {
-          navigation.replace('ChildHome', { child: resolvedChild });
-        } else if (navigation.canGoBack()) {
+          navigation.reset({
+            index: 0,
+            routes: [{ name: 'ChildHome', params: { child: resolvedChild } }],
+          });
+        } else if (canReturnToPreviousRoute()) {
           navigation.goBack();
         }
       }
@@ -434,10 +447,11 @@ export default function PermissionScreen({
         goToIndex(currentIndexRef.current - 1);
         return true;
       }
-      if (navigation.canGoBack()) {
+      if (canReturnToPreviousRoute()) {
         navigation.goBack();
         return true;
       }
+      // Stay on PermissionScreen when in binding setup so back never returns to JoinFamily
       return true;
     };
     const backHandler = BackHandler.addEventListener(
@@ -449,7 +463,7 @@ export default function PermissionScreen({
       sub.remove();
       backHandler.remove();
     };
-  }, [checkAllPermissions, goToIndex, navigation]);
+  }, [checkAllPermissions, goToIndex, canReturnToPreviousRoute, navigation]);
 
   const handleTogglePermission = async (step: StepItem) => {
     if (step.isInstruction) {
@@ -853,11 +867,16 @@ export default function PermissionScreen({
           onPress={() => {
             if (currentIndex > 0) {
               goToIndex(currentIndex - 1);
-            } else if (navigation.canGoBack()) {
+            } else if (canReturnToPreviousRoute()) {
               navigation.goBack();
             }
           }}
-          style={styles.iconButton}
+          disabled={currentIndex === 0 && !canReturnToPreviousRoute()}
+          style={[
+            styles.iconButton,
+            currentIndex === 0 &&
+              !canReturnToPreviousRoute() && { opacity: 0 },
+          ]}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
           <Text

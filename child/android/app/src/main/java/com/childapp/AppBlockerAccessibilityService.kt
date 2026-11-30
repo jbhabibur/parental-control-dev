@@ -2444,7 +2444,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         clickText: String,
         screenText: String
     ): Boolean {
-        if (!PolicyStore.hasServerPolicy || PolicyStore.childDeviceId.isBlank()) return false
+        if (PolicyStore.childDeviceId.isBlank()) return false
         val combined = "$clickText $screenText".lowercase(Locale.ROOT)
         if (!mentionsChildAppInText(combined)) return false
 
@@ -2460,6 +2460,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             clickText.contains("delete data") ||
             clickText.contains("storage & cache") ||
             clickText.contains("storage usage") ||
+            clickText.contains("turn off") ||
+            clickText.contains("stop") ||
+            clickText.contains("don't allow") ||
+            clickText.contains("deny") ||
+            clickText.contains("remove") ||
+            clickText.contains("revoke") ||
+            clickText.contains("restrict") ||
             isUninstallDialogText(combined)
 
         if (isTamperAction) return true
@@ -2847,7 +2854,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
      */
     private fun guardProtectedSettingsScreen(@Suppress("UNUSED_PARAMETER") pkg: String): Boolean {
         if (System.currentTimeMillis() < suppressUntilMs) return false
-        if (!PolicyStore.hasServerPolicy || PolicyStore.childDeviceId.isBlank()) return false
+        if (PolicyStore.childDeviceId.isBlank()) return false
 
         val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 85, maxDepth = 6)
         if (screenText.isBlank()) return false
@@ -2884,10 +2891,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
 
         val isCriticalPermissionOrStoragePage = screenText.contains("accessibility") ||
+            screenText.contains("use service") ||
+            screenText.contains("downloaded apps") ||
             screenText.contains("usage access") ||
             screenText.contains("display over other apps") ||
             screenText.contains("appear on top") ||
             screenText.contains("device admin") ||
+            screenText.contains("deactivate") ||
             screenText.contains("notification access") ||
             screenText.contains("notification listener") ||
             screenText.contains("device & app notifications") ||
@@ -2906,6 +2916,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             screenText.contains("app permissions") ||
             screenText.contains("permissions") ||
             screenText.contains("don't allow") ||
+            screenText.contains("turn off") ||
             screenText.contains("call logs") ||
             screenText.contains("sms")
 

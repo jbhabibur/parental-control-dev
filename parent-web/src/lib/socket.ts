@@ -5,7 +5,30 @@ import {
   SERVER_URLS,
   setActiveServerUrl,
 } from './api';
-import { getStoredToken } from './auth';
+import { clearStoredSession, getStoredToken } from './auth';
+
+const getJwtSessionId = (token: string | null): string | null => {
+  if (!token) return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof payload?.sid === 'string' ? payload.sid : null;
+  } catch {
+    return null;
+  }
+};
+
+const handleRevokedWebSession = (sock: Socket) => {
+  lastToken = null;
+  clearStoredSession();
+  if (sock.connected) {
+    sock.disconnect();
+  }
+  if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/signin')) {
+    window.location.href = '/signin?reason=session_revoked';
+  }
+};
 
 let socketInstance: Socket | null = null;
 let socketUrl: string | null = null;
@@ -26,7 +49,25 @@ const createSocket = (url: string): Socket => {
     triedSocketUrls.clear();
   });
 
-  sock.on('connect_error', () => {
+  sock.on('parent:session_revoked', (payload: { activeSessionId?: string }) => {
+    const activeSid = payload?.activeSessionId;
+    const mySid = getJwtSessionId(lastToken || getStoredToken());
+    if (!activeSid || mySid !== activeSid) {
+      handleRevokedWebSession(sock);
+    }
+  });
+
+  sock.on('connect_error', err => {
+    const msg = (err?.message || '').toLowerCase();
+    if (
+      msg.includes('session revoked') ||
+      msg.includes('access token expired') ||
+      msg.includes('invalid access token') ||
+      msg.includes('parent account not found')
+    ) {
+      handleRevokedWebSession(sock);
+      return;
+    }
     triedSocketUrls.add(url);
     const nextUrl = SERVER_URLS.find(candidate => !triedSocketUrls.has(candidate));
     if (nextUrl) {

@@ -1203,4 +1203,27 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
             promise.resolve(map)
         }
     }
+
+    @ReactMethod
+    fun openSafeBrowser(promise: Promise) {
+        val result = Arguments.createMap()
+        try {
+            val launchIntent = reactContext.packageManager.getLaunchIntentForPackage("com.safebrowser")
+            if (launchIntent == null) {
+                result.putBoolean("launched", false)
+                result.putBoolean("installed", false)
+                promise.resolve(result)
+                return
+            }
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactContext.startActivity(launchIntent)
+            result.putBoolean("launched", true)
+            result.putBoolean("installed", true)
+            promise.resolve(result)
+        } catch (_: Exception) {
+            result.putBoolean("launched", false)
+            result.putBoolean("installed", false)
+            promise.resolve(result)
+        }
+    }
 }

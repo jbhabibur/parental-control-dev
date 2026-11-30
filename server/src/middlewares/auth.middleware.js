@@ -31,6 +31,7 @@ export const protectParent = async (req, res, next) => {
         id: true,
         email: true,
         authProvider: true,
+        activeSessionId: true,
       },
     });
 
@@ -41,8 +42,20 @@ export const protectParent = async (req, res, next) => {
       });
     }
 
-    req.parent = parent;
-    req.user = parent;
+    if (parent.activeSessionId && decoded.sid !== parent.activeSessionId) {
+      return res.status(401).json({
+        success: false,
+        code: "SESSION_REVOKED",
+        message: "Signed in from another device. Your session has ended.",
+      });
+    }
+
+    req.parent = {
+      id: parent.id,
+      email: parent.email,
+      authProvider: parent.authProvider,
+    };
+    req.user = req.parent;
     next();
   } catch (error) {
     if (error.name === "TokenExpiredError") {

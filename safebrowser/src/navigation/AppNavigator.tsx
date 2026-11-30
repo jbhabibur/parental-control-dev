@@ -7,6 +7,7 @@ import {
   TextInput,
   TouchableOpacity,
   Alert,
+  AppState,
   NativeModules,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -50,8 +51,11 @@ const AppNavigator: React.FC = () => {
     setNeedsPairing(true);
   }, []);
 
-  const bootstrap = useCallback(async () => {
-    setLoading(true);
+  const bootstrap = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       let hwId = '';
 
@@ -103,13 +107,34 @@ const AppNavigator: React.FC = () => {
       }
       setNeedsPairing(true);
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     bootstrap();
   }, [bootstrap]);
+
+  // Auto-detect Child App binding when returning to SafeBrowser or while waiting on pairing screen
+  useEffect(() => {
+    if (!needsPairing) return;
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        bootstrap({ silent: true });
+      }
+    });
+    const interval = setInterval(() => {
+      if (!bindingLoading) {
+        bootstrap({ silent: true });
+      }
+    }, 4000);
+    return () => {
+      sub.remove();
+      clearInterval(interval);
+    };
+  }, [needsPairing, bindingLoading, bootstrap]);
 
   const handlePair = async () => {
     const clean = bindingCode.replace(/[^0-9]/g, '');
@@ -197,7 +222,7 @@ const AppNavigator: React.FC = () => {
               <Text style={styles.pairBtnText}>Connect SafeBrowser</Text>
             )}
           </TouchableOpacity>
-          <TouchableOpacity style={styles.retryBtn} onPress={bootstrap}>
+          <TouchableOpacity style={styles.retryBtn} onPress={() => bootstrap()}>
             <Text style={styles.retryBtnText}>Retry Auto-Detect</Text>
           </TouchableOpacity>
         </SafeAreaView>

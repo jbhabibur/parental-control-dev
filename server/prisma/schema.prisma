@@ -83,9 +83,10 @@ model Parent {
   name         String?       // Parent's display name
   password     String?
   googleId     String?       @unique
-  authProvider String        @default("LOCAL")
-  fcmToken     String?       @unique // To send alerts/notifications to Parent's phone
-  createdAt    DateTime      @default(now())
+  authProvider    String        @default("LOCAL")
+  fcmToken        String?       @unique // To send alerts/notifications to Parent's phone
+  activeSessionId String?       // Enforces single active parent session across web & mobile
+  createdAt       DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
 
   devices      ChildDevice[]

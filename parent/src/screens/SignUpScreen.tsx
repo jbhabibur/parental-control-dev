@@ -181,9 +181,14 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
         });
       }
     } catch (error: any) {
-      const message =
-        error.response?.data?.message ||
-        'Registration failed. Please try again.';
+      const serverMsg = error?.response?.data?.message;
+      const message = serverMsg
+        ? serverMsg
+        : error?.code === 'ECONNABORTED'
+        ? 'Request timed out. The server may be waking up—please try again.'
+        : !error?.response
+        ? `Network error: ${error?.message || 'Cannot reach server.'}`
+        : `Server error (HTTP ${error.response.status}). Please try again.`;
       Alert.alert('Sign Up Failed', message);
     } finally {
       setLoading(false);

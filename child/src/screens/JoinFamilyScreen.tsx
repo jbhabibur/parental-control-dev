@@ -146,10 +146,18 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
       });
 
       if (verifyRes.data?.success) {
-        navigation.replace('ChildPermissions', {
-          bindingCode: fullCode,
-          parentEmail: verifyRes.data?.parent?.email || '',
-          parentName: verifyRes.data?.parent?.name || 'Parent',
+        navigation.reset({
+          index: 0,
+          routes: [
+            {
+              name: 'ChildPermissions',
+              params: {
+                bindingCode: fullCode,
+                parentEmail: verifyRes.data?.parent?.email || '',
+                parentName: verifyRes.data?.parent?.name || 'Parent',
+              },
+            },
+          ],
         });
       }
     } catch (error: any) {
@@ -302,7 +310,10 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
           if (pairedInfo) {
             const target = pairedInfo.child;
             setPairedInfo(null);
-            navigation.replace('ChildPermissions', { child: target });
+            navigation.reset({
+              index: 0,
+              routes: [{ name: 'ChildPermissions', params: { child: target } }],
+            });
           }
         }}
       >
@@ -369,7 +380,10 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
                 if (pairedInfo) {
                   const target = pairedInfo.child;
                   setPairedInfo(null);
-                  navigation.replace('ChildPermissions', { child: target });
+                  navigation.reset({
+                    index: 0,
+                    routes: [{ name: 'ChildPermissions', params: { child: target } }],
+                  });
                 }
               }}
             >
