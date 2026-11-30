@@ -195,6 +195,9 @@ export default function SafeBrowserHomeScreen({
     const onPolicyUpdated = (payload: any) => {
       if (payload?.hardwareId === hardwareId || !payload?.hardwareId) {
         setPolicy(prev => ({ ...(prev || {}), ...payload }));
+        // Policy changed (parent may have blocked/allowed new domains)
+        // Clear verified cache so every domain gets re-checked
+        verifiedDomainsRef.current = new Set(WELL_KNOWN_SAFE_DOMAINS);
       }
     };
 
@@ -228,6 +231,10 @@ export default function SafeBrowserHomeScreen({
       if (domain) {
         setRequestStatusByDomain(prev => ({ ...prev, [domain]: 'REJECTED' }));
       }
+      // Refresh policy so blockedDomains is up-to-date
+      refreshPolicy();
+      // Clear DNS cache so blocked domain gets re-checked
+      verifiedDomainsRef.current = new Set(WELL_KNOWN_SAFE_DOMAINS);
       Alert.alert(
         'Access Rejected',
         `Parent rejected your request for ${domain || 'this website'}.`,
@@ -329,7 +336,7 @@ export default function SafeBrowserHomeScreen({
       }
 
       // Layer 3: PowerDNS / DoH Backend Check
-      // Skip DNS check for well-known safe domains
+      // Skip DNS check for well-known safe domains only
       const targetDomain = normalizeDomain(targetUrl);
       let dnsAllowed = true;
       let dnsVerdict: { allowed: boolean; domain: string; reason?: string; category?: string } = {
@@ -337,11 +344,7 @@ export default function SafeBrowserHomeScreen({
         domain: targetDomain,
       };
 
-      if (
-        targetDomain &&
-        !WELL_KNOWN_SAFE_DOMAINS.has(targetDomain) &&
-        !verifiedDomainsRef.current.has(targetDomain)
-      ) {
+      if (targetDomain && !WELL_KNOWN_SAFE_DOMAINS.has(targetDomain)) {
         dnsVerdict = await verifyWithPowerDnsBackend(hardwareId, targetUrl);
         dnsAllowed = dnsVerdict.allowed;
       }
@@ -356,11 +359,6 @@ export default function SafeBrowserHomeScreen({
         });
         logHistory(targetUrl, dnsVerdict.domain, 'BLOCKED', dnsVerdict.category);
         return;
-      }
-
-      const dnsDomain = dnsVerdict.domain || targetDomain;
-      if (dnsDomain) {
-        verifiedDomainsRef.current.add(dnsDomain);
       }
 
       // All checks passed — set URL first, THEN switch out of home view
@@ -407,18 +405,16 @@ export default function SafeBrowserHomeScreen({
 
     if (
       request.isTopFrame !== false &&
-      (lowerReq.startsWith('http://') || lowerReq.startsWith('https://')) &&
-      policy?.config?.dohEndpoint
+      (lowerReq.startsWith('http://') || lowerReq.startsWith('https://'))
     ) {
       const targetDomain = normalizeDomain(reqUrl);
-      const isExplicitlyAllowed = policy.allowedDomains.some(
+      const isExplicitlyAllowed = policy?.allowedDomains?.some(
         d => targetDomain === d || targetDomain.endsWith(`.${d}`),
       );
       if (
         targetDomain &&
         !isExplicitlyAllowed &&
-        !WELL_KNOWN_SAFE_DOMAINS.has(targetDomain) &&
-        !verifiedDomainsRef.current.has(targetDomain)
+        !WELL_KNOWN_SAFE_DOMAINS.has(targetDomain)
       ) {
         navigateToUrl(reqUrl);
         return false;
