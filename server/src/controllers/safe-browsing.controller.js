@@ -1,6 +1,14 @@
 import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
 
+const SINKHOLE_IPS = new Set([
+  "0.0.0.0",
+  "127.0.0.1",
+  "::",
+  "::1",
+  "14.1.103.98",
+]);
+
 export const normalizeDomain = (rawInput = "") => {
   try {
     let val = String(rawInput || "").trim().toLowerCase();
@@ -67,6 +75,27 @@ export const matchDomainAgainstRules = (domain, ruleDomains = []) => {
   });
 };
 
+export const syncBrowsingHistoryForDomain = async (
+  txOrPrisma,
+  childDeviceId,
+  domain,
+  action,
+  category = "CUSTOM",
+) => {
+  const mainDomain = getMainDomain(domain) || normalizeDomain(domain);
+  if (!mainDomain) return;
+  await txOrPrisma.browsingHistory.updateMany({
+    where: {
+      childDeviceId,
+      OR: [
+        { domain: mainDomain },
+        { domain: { endsWith: `.${mainDomain}` } },
+      ],
+    },
+    data: { action, category },
+  });
+};
+
 const buildDnsWireQuery = (domain) => {
   const header = Buffer.from("000101000001000000000000", "hex");
   const labelBuffers = [];
@@ -114,10 +143,12 @@ const parseDnsName = (buf, startOffset) => {
 const isSinkholeValue = (value = "") => {
   const v = String(value || "").trim().toLowerCase().replace(/\.$/, "");
   if (!v) return false;
-  if (v === "0.0.0.0" || v === "127.0.0.1" || v === "::" || v === "::1") {
+  if (SINKHOLE_IPS.has(v)) {
     return true;
   }
   return (
+    v === "block.circlenetworkbd.net" ||
+    v.endsWith(".circlenetworkbd.net") && v.startsWith("block") ||
     /^(?:block|blocked|sinkhole|rpz)\./i.test(v) ||
     /\.(?:block|blocked|sinkhole)\./i.test(v)
   );
@@ -167,41 +198,42 @@ const isWireDnsBlocked = (buf) => {
 
 const queryDohBlockStatus = async (dohEndpoint, domain) => {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 2500);
+  const timeout = setTimeout(() => controller.abort(), 3000);
   try {
+    // 1. Primary: RFC 8484 DNS wireformat POST
+    const wireQuery = buildDnsWireQuery(domain);
+    const wireRes = await fetch(dohEndpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/dns-message",
+        Accept: "application/dns-message",
+      },
+      body: wireQuery,
+      signal: controller.signal,
+    });
+
+    if (wireRes.ok) {
+      const buf = Buffer.from(await wireRes.arrayBuffer());
+      return isWireDnsBlocked(buf);
+    }
+
+    // 2. Fallback: DNS JSON GET
     const dohUrl = `${dohEndpoint}?name=${encodeURIComponent(domain)}&type=A`;
-    let dohRes = await fetch(dohUrl, {
+    const jsonRes = await fetch(dohUrl, {
       headers: { Accept: "application/dns-json" },
       signal: controller.signal,
     });
 
-    if (dohRes.ok) {
-      const contentType = dohRes.headers.get("content-type") || "";
+    if (jsonRes.ok) {
+      const contentType = jsonRes.headers.get("content-type") || "";
       if (contentType.includes("json")) {
-        const dohData = await dohRes.json();
+        const dohData = await jsonRes.json();
         return (
           dohData?.Status === 3 ||
           dohData?.Status === 5 ||
           (Array.isArray(dohData?.Answer) &&
             dohData.Answer.some((a) => isSinkholeValue(a?.data)))
         );
-      }
-    }
-
-    if (!dohRes.ok && (dohRes.status === 400 || dohRes.status === 415)) {
-      const wireQuery = buildDnsWireQuery(domain);
-      dohRes = await fetch(dohEndpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/dns-message",
-          Accept: "application/dns-message",
-        },
-        body: wireQuery,
-        signal: controller.signal,
-      });
-      if (dohRes.ok) {
-        const buf = Buffer.from(await dohRes.arrayBuffer());
-        return isWireDnsBlocked(buf);
       }
     }
 
@@ -592,16 +624,13 @@ export const upsertWebsiteRule = async (req, res, next) => {
       });
     }
 
-    await prisma.browsingHistory.updateMany({
-      where: {
-        childDeviceId: device.id,
-        OR: [
-          { domain: mainDomain },
-          { domain: { endsWith: `.${mainDomain}` } },
-        ],
-      },
-      data: { action: nextHistoryAction, category: "CUSTOM" },
-    });
+    await syncBrowsingHistoryForDomain(
+      prisma,
+      device.id,
+      mainDomain,
+      nextHistoryAction,
+      "CUSTOM",
+    );
 
     await broadcastSafeBrowsingPolicy(req, device);
 
@@ -619,6 +648,7 @@ export const upsertWebsiteRule = async (req, res, next) => {
 export const deleteWebsiteRule = async (req, res, next) => {
   try {
     const { deviceId, ruleId } = req.params;
+    const { domain } = req.query;
     const parentId = req.parent?.id || req.user?.id;
 
     const device = await prisma.childDevice.findFirst({
@@ -631,9 +661,24 @@ export const deleteWebsiteRule = async (req, res, next) => {
       });
     }
 
-    await prisma.websiteRule.deleteMany({
-      where: { id: ruleId, childDeviceId: device.id },
+    const mainDomain = domain ? getMainDomain(domain) || normalizeDomain(domain) : "";
+
+    const deleted = await prisma.websiteRule.deleteMany({
+      where: {
+        childDeviceId: device.id,
+        OR: [
+          { id: ruleId },
+          ...(mainDomain ? [{ domain: mainDomain }, { domain }] : []),
+        ],
+      },
     });
+
+    if (deleted.count === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Website rule not found.",
+      });
+    }
 
     await broadcastSafeBrowsingPolicy(req, device);
 
@@ -889,24 +934,21 @@ export const testPowerDnsConnection = async (req, res, next) => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 4000);
     try {
-      const testUrl = `${endpoint}?name=example.com&type=A`;
-      let dohRes = await fetch(testUrl, {
-        headers: { Accept: "application/dns-json" },
+      const wireQuery = buildDnsWireQuery("example.com");
+      let dohRes = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/dns-message",
+          Accept: "application/dns-message",
+        },
+        body: wireQuery,
         signal: controller.signal,
       });
 
-      if (!dohRes.ok && (dohRes.status === 400 || dohRes.status === 415)) {
-        const wireQuery = Buffer.from(
-          "000101000001000000000000076578616d706c6503636f6d0000010001",
-          "hex",
-        );
-        dohRes = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/dns-message",
-            Accept: "application/dns-message",
-          },
-          body: wireQuery,
+      if (!dohRes.ok && (dohRes.status === 400 || dohRes.status === 405 || dohRes.status === 415)) {
+        const testUrl = `${endpoint}?name=example.com&type=A`;
+        dohRes = await fetch(testUrl, {
+          headers: { Accept: "application/dns-json" },
           signal: controller.signal,
         });
       }
