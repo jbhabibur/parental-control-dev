@@ -188,7 +188,7 @@ export default function SafeBrowserHomeScreen({
   const { themeMode, theme, setThemeMode } = useTheme();
   const { language, setLanguage, t } = useLanguage();
 
-  // Fetch SafeBrowsing rules after login/pairing is verified
+  // Fetch SafeBrowsing rules after device verification completes
   const refreshPolicy = useCallback(async () => {
     try {
       const res = await apiClient.get(
@@ -219,7 +219,6 @@ export default function SafeBrowserHomeScreen({
       const visitedAt = new Date().toISOString();
       const dedupKey = `${action}:${cleanUrl}`;
 
-      // Avoid rapid duplicate bursts for the same URL while allowing later revisits
       if (lastLoggedUrlRef.current === dedupKey) {
         return;
       }
@@ -255,7 +254,12 @@ export default function SafeBrowserHomeScreen({
           action,
           visitedAt,
         });
-        console.log('[SafeBrowser][HistorySaved]', res?.data?.data?.id, cleanUrl, action);
+        console.log(
+          '[SafeBrowser][HistorySaved]',
+          res?.data?.data?.id,
+          cleanUrl,
+          action,
+        );
       } catch (err: any) {
         console.warn(
           '[SafeBrowser][HistorySaveFailed]',
@@ -384,13 +388,20 @@ export default function SafeBrowserHomeScreen({
     };
 
     const handleUnboundEvent = () => {
-      console.log(
-        '[SafeBrowser][Unbound] Parent unbind kore diyeche -> shurute niye jawa hocche',
-      );
       webViewRef.current?.stopLoading();
       setBlockedState(null);
       setIsHomeView(true);
-      onUnbound?.();
+      Alert.alert(
+        'Device Unbound',
+        'Parent has unbound this device. Please bind the child device again.',
+        [
+          {
+            text: 'OK',
+            onPress: () => onUnbound?.(),
+          },
+        ],
+        { cancelable: false },
+      );
     };
 
     socket.on('safe_browsing:policy_updated', onPolicyUpdated);

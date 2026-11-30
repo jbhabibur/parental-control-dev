@@ -3,8 +3,12 @@ import * as Keychain from 'react-native-keychain';
 import { triggerSessionExpired } from '../services/authSession';
 import { SERVER_URL } from '@env';
 
-// Build API base URL from the shared root .env SERVER_URL.
-const API_BASE_URL = `${SERVER_URL}/api`;
+const normalizedServerUrl = String(SERVER_URL || '')
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/api$/, '');
+
+const API_BASE_URL = `${normalizedServerUrl}/api`;
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,

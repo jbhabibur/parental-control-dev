@@ -120,7 +120,7 @@ const AppNavigator: React.FC = () => {
       });
     } catch (err: any) {
       if (err?.response?.status === 404) {
-        return await apiClient.post('/api/device/verify-child', {
+        return await apiClient.post('/device/verify-child', {
           hardwareId: hwId,
         });
       }

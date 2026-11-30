@@ -5,11 +5,12 @@ import { getScreenEvents, getGalleryPhotos } from "../utils/live-store.util.js";
 import { expireTemporaryAppUnlocks } from "./permission-request.controller.js";
 
 const getTodayIsoDate = () => {
-  const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const dd = String(now.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
 };
 
 export const getParentDashboard = async (req, res) => {
@@ -175,7 +176,7 @@ export const getParentDashboard = async (req, res) => {
             const diff =
               session.startTime && session.endTime
                 ? new Date(session.endTime).getTime() -
-                  new Date(session.startTime).getTime()
+                new Date(session.startTime).getTime()
                 : 0;
             const secs =
               diff >= 1000
@@ -298,22 +299,22 @@ export const getParentDashboard = async (req, res) => {
         const galleryPreview =
           dbGalleryRows.length > 0
             ? dbGalleryRows.map((r) => ({
-                id: r.mediaId,
-                filename: r.filename,
-                mediaType: r.mediaType || "IMAGE",
-                mimeType: r.mimeType || "image/jpeg",
-                takenAt: Number(r.takenAt || 0),
-                width: r.width || 0,
-                height: r.height || 0,
-                durationMs: Number(r.durationMs || 0),
-                fileSize: Number(r.fileSize || 0),
-                thumbnailBase64: r.thumbnailBase64,
-                hasHighRes: Boolean(r.highResBase64 || r.filePath),
-                fileUrl:
-                  r.filePath || r.highResBase64
-                    ? `/api/device/${device.id}/gallery/${encodeURIComponent(r.mediaId)}/file`
-                    : null,
-              }))
+              id: r.mediaId,
+              filename: r.filename,
+              mediaType: r.mediaType || "IMAGE",
+              mimeType: r.mimeType || "image/jpeg",
+              takenAt: Number(r.takenAt || 0),
+              width: r.width || 0,
+              height: r.height || 0,
+              durationMs: Number(r.durationMs || 0),
+              fileSize: Number(r.fileSize || 0),
+              thumbnailBase64: r.thumbnailBase64,
+              hasHighRes: Boolean(r.highResBase64 || r.filePath),
+              fileUrl:
+                r.filePath || r.highResBase64
+                  ? `/api/device/${device.id}/gallery/${encodeURIComponent(r.mediaId)}/file`
+                  : null,
+            }))
             : fallbackGallery.photos.slice(0, 6);
 
         return {
@@ -347,9 +348,9 @@ export const getParentDashboard = async (req, res) => {
             missingPermissionsCount: 0,
             lastTurnedOnText: device.lastSyncedAt
               ? `Last active ${new Date(device.lastSyncedAt).toLocaleTimeString(
-                  [],
-                  { hour: "2-digit", minute: "2-digit" },
-                )}`
+                [],
+                { hour: "2-digit", minute: "2-digit" },
+              )}`
               : `Device ${device.deviceName} is linked`,
           },
           installedApps: enrichedApps,

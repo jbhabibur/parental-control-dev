@@ -6,7 +6,11 @@ import React, {
   useRef,
 } from 'react';
 import { SERVER_URL } from '@env';
-const API_BASE_URL = `${SERVER_URL}/api`;
+const normalizedServerUrl = String(SERVER_URL || "")
+  .trim()
+  .replace(/\/+$/, "")
+  .replace(/\/api$/, "");
+const API_BASE_URL = `${normalizedServerUrl}/api`;
 
 import {
   View,

@@ -5164,7 +5164,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           };base64,${selectedPhotoHighRes}`
                           : selectedGalleryPhoto.mediaType !== 'VIDEO' &&
                             selectedGalleryPhoto.fileUrl
-                            ? `${SERVER_URL}${selectedGalleryPhoto.fileUrl}`
+                            ? `${String(SERVER_URL || "").trim().replace(/\/api\/?$/, "")}${selectedGalleryPhoto.fileUrl}`
                             : `data:image/jpeg;base64,${selectedGalleryPhoto.thumbnailBase64}`,
                     }}
                     style={{
@@ -5192,9 +5192,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         activeOpacity={0.85}
                         onPress={() => {
                           const streamUrl = selectedGalleryPhoto.fileUrl
-                            ? `${SERVER_URL}${selectedGalleryPhoto.fileUrl}`
+                            ? `${String(SERVER_URL || "").trim().replace(/\/api\/?$/, "")}${selectedGalleryPhoto.fileUrl}`
                             : selectedChild
-                              ? `${SERVER_URL}/api/device/${selectedChild.id
+                              ? `${String(SERVER_URL || "").trim().replace(/\/api\/?$/, "")}/api/device/${selectedChild.id
                               }/gallery/${encodeURIComponent(
                                 selectedGalleryPhoto.id,
                               )}/file`
