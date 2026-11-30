@@ -5,40 +5,83 @@ import { SERVER_URL } from '@env';
 const resolveSocketUrl = (): string => {
   const apiBase = apiClient?.defaults?.baseURL;
   if (typeof apiBase === 'string' && apiBase.trim().length > 0) {
-    return apiBase.replace(/\/api\/?$/, '');
+    return apiBase.trim().replace(/\/api\/?$/, '');
   }
-  return SERVER_URL;
+  return String(SERVER_URL || '').trim().replace(/\/api\/?$/, '');
 };
 
-const SOCKET_URL = resolveSocketUrl();
+const createSocketInstance = (url: string): Socket => {
+  const instance = io(url, {
+    transports: ['polling', 'websocket'],
+    autoConnect: false,
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 1000,
+    reconnectionDelayMax: 5000,
+  });
 
-export const socket: Socket = io(SOCKET_URL, {
-  transports: ['websocket', 'polling'],
-  autoConnect: false,
-  reconnection: true,
-  reconnectionAttempts: Infinity,
-  reconnectionDelay: 1000,
-  reconnectionDelayMax: 5000,
-});
+  instance.on('connect', () => {
+    console.log('[SOCKET][SafeBrowser] Connected successfully:', {
+      socketId: instance.id,
+      url,
+      transport: instance.io.engine?.transport?.name,
+    });
+  });
 
-socket.on('connect_error', err => {
-  console.warn('[SOCKET] SafeBrowser connection error:', err.message);
-});
+  instance.on('disconnect', reason => {
+    console.log('[SOCKET][SafeBrowser] Disconnected:', reason);
+  });
 
+  instance.on('connect_error', err => {
+    console.warn('[SOCKET][SafeBrowser] Connection error:', {
+      message: err.message,
+      url,
+    });
+  });
+
+  instance.onAny((eventName, ...args) => {
+    console.log('[SOCKET][SafeBrowser] Event received:', eventName, args);
+  });
+
+  return instance;
+};
+
+let activeUrl = resolveSocketUrl();
 let currentHardwareId: string | null = null;
 
+export let socket: Socket = createSocketInstance(activeUrl);
+
 export const connectSafeBrowserSocket = (hardwareId: string): void => {
-  if (!hardwareId) return;
-  if (socket.connected && currentHardwareId === hardwareId) {
-    return;
+  const cleanId = String(hardwareId || '').trim();
+  if (!cleanId) return;
+
+  const latestUrl = resolveSocketUrl();
+
+  if (latestUrl && latestUrl !== activeUrl) {
+    activeUrl = latestUrl;
+    socket.removeAllListeners();
+    socket.disconnect();
+    socket = createSocketInstance(latestUrl);
+    currentHardwareId = null;
   }
-  currentHardwareId = hardwareId;
+
   socket.auth = {
     role: 'CHILD',
-    hardwareId,
+    hardwareId: cleanId,
   };
+
+  if (socket.connected && currentHardwareId === cleanId) {
+    return;
+  }
+
+  currentHardwareId = cleanId;
+
   if (socket.connected) {
     socket.disconnect();
   }
+
+  console.log('[SOCKET][SafeBrowser] Connecting to:', activeUrl, {
+    hardwareId: cleanId,
+  });
   socket.connect();
 };

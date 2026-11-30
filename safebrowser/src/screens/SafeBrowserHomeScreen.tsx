@@ -31,9 +31,6 @@ import {
   XCircle,
   Search,
   Send,
-  Smartphone,
-  Link2,
-  RefreshCw,
 } from 'lucide-react-native';
 
 import apiClient from '../api/client';
@@ -66,8 +63,6 @@ interface LocalHistoryItem {
   action: 'ALLOWED' | 'BLOCKED';
   time: string;
 }
-
-type BindingState = 'CHECKING' | 'PAIRED' | 'UNBOUND';
 
 const DEFAULT_HOME_URL = 'about:blank';
 
@@ -151,10 +146,6 @@ export default function SafeBrowserHomeScreen({
   const webViewRef = useRef<any>(null);
   const urlInputRef = useRef<any>(null);
 
-  // Device binding verification state checked directly from ChildDevice / DeviceRegistry DB
-  const [bindingState, setBindingState] = useState<BindingState>('CHECKING');
-  const [checkingBinding, setCheckingBinding] = useState<boolean>(false);
-
   const [policy, setPolicy] = useState<SafeBrowsingPolicyData | null>(
     initialPolicy,
   );
@@ -165,6 +156,9 @@ export default function SafeBrowserHomeScreen({
   const [homeSearchInput, setHomeSearchInput] = useState<string>('');
   const [urlInput, setUrlInput] = useState<string>('');
   const [currentUrl, setCurrentUrl] = useState<string>(DEFAULT_HOME_URL);
+  const currentUrlRef = useRef<string>(DEFAULT_HOME_URL);
+  currentUrlRef.current = currentUrl;
+
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [pageLoading, setPageLoading] = useState(false);
@@ -177,6 +171,8 @@ export default function SafeBrowserHomeScreen({
     reason: string;
     category?: string;
   } | null>(null);
+  const blockedStateRef = useRef<typeof blockedState>(null);
+  blockedStateRef.current = blockedState;
 
   const [requestStatusByDomain, setRequestStatusByDomain] = useState<
     Record<string, 'PENDING' | 'APPROVED' | 'REJECTED'>
@@ -192,87 +188,7 @@ export default function SafeBrowserHomeScreen({
   const { themeMode, theme, setThemeMode } = useTheme();
   const { language, setLanguage, t } = useLanguage();
 
-  // Check database to see if this hardwareId is bound as an active ChildDevice
-  const verifyAndSyncDeviceBinding = useCallback(
-    async (isManualRetry = false) => {
-      if (!hardwareId) {
-        setBindingState('UNBOUND');
-        return;
-      }
-
-      if (isManualRetry) {
-        setCheckingBinding(true);
-      }
-
-      try {
-        const verifyRes = await apiClient.post('/device/verify-child', {
-          hardwareId,
-        });
-
-        const childInfo = verifyRes.data?.child;
-        const isPairedInDb =
-          Boolean(verifyRes.data?.success) &&
-          Boolean(verifyRes.data?.isPaired) &&
-          verifyRes.data?.role === 'CHILD' &&
-          Boolean(childInfo?.id) &&
-          childInfo?.isActive !== false;
-
-        if (!isPairedInDb) {
-          setPolicy(null);
-          setBindingState('UNBOUND');
-          return;
-        }
-
-        // Load SafeBrowsingConfig & WebsiteRule policy for this ChildDevice
-        try {
-          const policyRes = await apiClient.get(
-            `/safe-browsing/child-policy/${encodeURIComponent(hardwareId)}`,
-          );
-          if (policyRes.data?.success && policyRes.data?.data) {
-            const serverPolicy = policyRes.data.data as SafeBrowsingPolicyData;
-            setPolicy({
-              ...serverPolicy,
-              deviceId: serverPolicy.deviceId || childInfo.id,
-              hardwareId: serverPolicy.hardwareId || hardwareId,
-              deviceName:
-                serverPolicy.deviceName || childInfo.deviceName || 'Child Device',
-            });
-          } else {
-            setPolicy(prev =>
-              ({
-                ...(prev || {}),
-                deviceId: prev?.deviceId || childInfo.id,
-                hardwareId: prev?.hardwareId || hardwareId,
-                deviceName: childInfo.deviceName || 'Child Device',
-              }) as SafeBrowsingPolicyData,
-            );
-          }
-        } catch (policyErr: any) {
-          if (policyErr?.response?.status === 404) {
-            setPolicy(null);
-            setBindingState('UNBOUND');
-            return;
-          }
-        }
-
-        setBindingState('PAIRED');
-      } catch (err: any) {
-        if (err?.response?.status === 404 || err?.response?.status === 403) {
-          setPolicy(null);
-          setBindingState('UNBOUND');
-        } else if (initialPolicy) {
-          setBindingState('PAIRED');
-        } else {
-          setBindingState('UNBOUND');
-        }
-      } finally {
-        setCheckingBinding(false);
-      }
-    },
-    [hardwareId, initialPolicy],
-  );
-
-  // Refresh policy while paired
+  // Fetch SafeBrowsing rules after login/pairing is verified
   const refreshPolicy = useCallback(async () => {
     try {
       const res = await apiClient.get(
@@ -280,46 +196,48 @@ export default function SafeBrowserHomeScreen({
       );
       if (res.data?.success && res.data?.data) {
         const serverPolicy = res.data.data as SafeBrowsingPolicyData;
-        setPolicy({
+        const normalized: SafeBrowsingPolicyData = {
           ...serverPolicy,
           deviceId: serverPolicy.deviceId || hardwareId,
           hardwareId: serverPolicy.hardwareId || hardwareId,
-        });
-        setBindingState('PAIRED');
+        };
+        policyRef.current = normalized;
+        setPolicy(normalized);
       }
-    } catch (err: any) {
-      if (err?.response?.status === 404) {
-        setPolicy(null);
-        setBindingState('UNBOUND');
-        onUnbound?.();
-      }
+    } catch {
+      // Keep initial device policy if rules endpoint is not yet populated
     }
-  }, [hardwareId, onUnbound]);
-
-  // Run initial DB binding verification as soon as SafeBrowser opens
-  useEffect(() => {
-    verifyAndSyncDeviceBinding(false);
-  }, [verifyAndSyncDeviceBinding]);
+  }, [hardwareId]);
 
   const logHistory = useCallback(
-    async (
-      url: string,
-      title: string,
-      action: 'ALLOWED' | 'BLOCKED',
-    ) => {
-      const key = `${action}:${url}`;
-      if (lastLoggedUrlRef.current === key) return;
-      lastLoggedUrlRef.current = key;
+    async (url: string, title: string, action: 'ALLOWED' | 'BLOCKED') => {
+      const cleanUrl = String(url || '').trim();
+      if (!cleanUrl || cleanUrl === 'about:blank') return;
 
-      const mainDomain = getMainDomain(url) || normalizeDomain(url) || 'unknown';
+      const mainDomain =
+        getMainDomain(cleanUrl) || normalizeDomain(cleanUrl) || 'unknown';
+      const visitedAt = new Date().toISOString();
+      const dedupKey = `${action}:${cleanUrl}`;
+
+      // Avoid rapid duplicate bursts for the same URL while allowing later revisits
+      if (lastLoggedUrlRef.current === dedupKey) {
+        return;
+      }
+      lastLoggedUrlRef.current = dedupKey;
+      setTimeout(() => {
+        if (lastLoggedUrlRef.current === dedupKey) {
+          lastLoggedUrlRef.current = '';
+        }
+      }, 1500);
+
       setLocalHistory(prev => [
         {
           id: `${Date.now()}-${Math.random()}`,
-          url,
+          url: cleanUrl,
           domain: mainDomain,
           title: title || mainDomain,
           action,
-          time: new Date().toLocaleTimeString([], {
+          time: new Date(visitedAt).toLocaleTimeString([], {
             hour: '2-digit',
             minute: '2-digit',
           }),
@@ -328,14 +246,23 @@ export default function SafeBrowserHomeScreen({
       ]);
 
       try {
-        await apiClient.post('/safe-browsing/history', {
+        const res = await apiClient.post('/safe-browsing/history', {
           hardwareId,
-          url,
+          url: cleanUrl,
+          domain: mainDomain,
           title: title || mainDomain,
           browserApp: 'com.safebrowser',
           action,
+          visitedAt,
         });
-      } catch { }
+        console.log('[SafeBrowser][HistorySaved]', res?.data?.data?.id, cleanUrl, action);
+      } catch (err: any) {
+        console.warn(
+          '[SafeBrowser][HistorySaveFailed]',
+          err?.response?.status,
+          err?.response?.data || err?.message,
+        );
+      }
     },
     [hardwareId],
   );
@@ -356,61 +283,61 @@ export default function SafeBrowserHomeScreen({
     [logHistory],
   );
 
-  // Connect real-time socket listeners only after device is verified as PAIRED
+  // Load rules & connect Socket.IO once inside SafeBrowserHomeScreen
   useEffect(() => {
-    if (bindingState !== 'PAIRED') return;
-
+    refreshPolicy();
     connectSafeBrowserSocket(hardwareId);
 
     const onPolicyUpdated = (payload: any) => {
-      if (payload?.hardwareId === hardwareId || !payload?.hardwareId) {
-        setPolicy(prev => {
-          const next = {
-            ...(prev || {}),
-            ...payload,
-            deviceId: payload?.deviceId || prev?.deviceId || hardwareId,
-            hardwareId: payload?.hardwareId || prev?.hardwareId || hardwareId,
-          } as SafeBrowsingPolicyData;
-          policyRef.current = next;
+      if (payload?.hardwareId && payload.hardwareId !== hardwareId) return;
 
-          const activeMainDomain = getMainDomain(
-            blockedState?.domain || currentUrl || '',
-          );
+      const prev = policyRef.current;
+      const next = {
+        ...(prev || {}),
+        ...payload,
+        deviceId: payload?.deviceId || prev?.deviceId || hardwareId,
+        hardwareId: payload?.hardwareId || prev?.hardwareId || hardwareId,
+      } as SafeBrowsingPolicyData;
 
-          if (
-            activeMainDomain &&
-            isParentBlocked(activeMainDomain, next.blockedDomains || [])
-          ) {
-            webViewRef.current?.stopLoading();
-            setIsHomeView(false);
-            setBlockedState({
-              url: blockedState?.url || currentUrl,
-              domain: activeMainDomain,
-              reason: `${activeMainDomain} is blocked by Parent Website Restrictions.`,
-              category: 'CUSTOM_BLOCK',
-            });
-            return next;
-          }
+      policyRef.current = next;
+      setPolicy(next);
 
-          if (
-            blockedState &&
-            !isParentBlocked(blockedState.domain, next.blockedDomains || []) &&
-            (next.allowedDomains || []).some((d: string) => {
-              const allowedMain = getMainDomain(d);
-              return (
-                blockedState.domain === allowedMain ||
-                blockedState.domain.endsWith(`.${allowedMain}`)
-              );
-            })
-          ) {
-            const target = blockedState.url;
-            setBlockedState(null);
-            setCurrentUrl(target);
-            setUrlInput(target);
-          }
+      const currentBlocked = blockedStateRef.current;
+      const activeUrl = currentBlocked?.url || currentUrlRef.current || '';
+      const activeMainDomain = getMainDomain(
+        currentBlocked?.domain || activeUrl,
+      );
 
-          return next;
+      if (
+        activeMainDomain &&
+        isParentBlocked(activeMainDomain, next.blockedDomains || [])
+      ) {
+        webViewRef.current?.stopLoading();
+        setIsHomeView(false);
+        setBlockedState({
+          url: activeUrl,
+          domain: activeMainDomain,
+          reason: `${activeMainDomain} is blocked by Parent Website Restrictions.`,
+          category: 'CUSTOM_BLOCK',
         });
+        return;
+      }
+
+      if (
+        currentBlocked &&
+        !isParentBlocked(currentBlocked.domain, next.blockedDomains || []) &&
+        (next.allowedDomains || []).some((d: string) => {
+          const allowedMain = getMainDomain(d);
+          return (
+            currentBlocked.domain === allowedMain ||
+            currentBlocked.domain.endsWith(`.${allowedMain}`)
+          );
+        })
+      ) {
+        const target = currentBlocked.url;
+        setBlockedState(null);
+        setCurrentUrl(target);
+        setUrlInput(target);
       }
     };
 
@@ -422,19 +349,20 @@ export default function SafeBrowserHomeScreen({
         setRequestStatusByDomain(prev => ({ ...prev, [mainDomain]: 'APPROVED' }));
       }
       refreshPolicy();
-      setBlockedState(prev => {
-        if (
-          prev &&
-          prev.domain === mainDomain &&
-          !isParentBlocked(mainDomain, policyRef.current?.blockedDomains || [])
-        ) {
-          const target = prev.url;
-          setCurrentUrl(target);
-          setUrlInput(target);
-          return null;
-        }
-        return prev;
-      });
+
+      const currentBlocked = blockedStateRef.current;
+      if (
+        currentBlocked &&
+        mainDomain &&
+        currentBlocked.domain === mainDomain &&
+        !isParentBlocked(mainDomain, policyRef.current?.blockedDomains || [])
+      ) {
+        const target = currentBlocked.url;
+        setBlockedState(null);
+        setCurrentUrl(target);
+        setUrlInput(target);
+      }
+
       Alert.alert(
         'Website Approved',
         `Parent approved access to ${mainDomain || 'this website'}.`,
@@ -456,14 +384,12 @@ export default function SafeBrowserHomeScreen({
     };
 
     const handleUnboundEvent = () => {
-      setPolicy(null);
+      console.log(
+        '[SafeBrowser][Unbound] Parent unbind kore diyeche -> shurute niye jawa hocche',
+      );
+      webViewRef.current?.stopLoading();
       setBlockedState(null);
       setIsHomeView(true);
-      setBindingState('UNBOUND');
-      Alert.alert(
-        'Device Unbound',
-        'Parent has unbound this device. Please install the Child App and bind this device again to use SafeBrowser.',
-      );
       onUnbound?.();
     };
 
@@ -478,14 +404,7 @@ export default function SafeBrowserHomeScreen({
       socket.off('WEBSITE_ACCESS_REJECTED', onWebsiteRejected);
       socket.off('child:unbound', handleUnboundEvent);
     };
-  }, [
-    bindingState,
-    hardwareId,
-    refreshPolicy,
-    onUnbound,
-    blockedState,
-    currentUrl,
-  ]);
+  }, [hardwareId, refreshPolicy, onUnbound]);
 
   const navigateToUrl = async (rawInput: string) => {
     const trimmed = rawInput.trim();
@@ -644,7 +563,7 @@ export default function SafeBrowserHomeScreen({
     setCanGoBack(navState.canGoBack);
     setCanGoForward(navState.canGoForward);
     setPageLoading(navState.loading);
-    if (navState.url && !navState.loading && !blockedState) {
+    if (navState.url && !navState.loading && !blockedStateRef.current) {
       const domain = normalizeDomain(navState.url);
       const mainDomain = getMainDomain(domain) || domain;
       if (
@@ -705,9 +624,15 @@ export default function SafeBrowserHomeScreen({
     setPageLoading(false);
   };
 
+  const blockedDomainKey = blockedState
+    ? getMainDomain(blockedState.domain) || blockedState.domain
+    : '';
+
   const currentReqStatus = blockedState
-    ? requestStatusByDomain[blockedState.domain] ||
-    (policy?.pendingDomains?.includes(blockedState.domain)
+    ? requestStatusByDomain[blockedDomainKey] ||
+    requestStatusByDomain[blockedState.domain] ||
+    (policy?.pendingDomains?.includes(blockedDomainKey) ||
+      policy?.pendingDomains?.includes(blockedState.domain)
       ? 'PENDING'
       : undefined)
     : undefined;
@@ -717,9 +642,6 @@ export default function SafeBrowserHomeScreen({
 
   useEffect(() => {
     const onBackPress = () => {
-      if (bindingState !== 'PAIRED') {
-        return false;
-      }
       if (historyVisible) {
         setHistoryVisible(false);
         return true;
@@ -741,7 +663,7 @@ export default function SafeBrowserHomeScreen({
 
     const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
     return () => sub.remove();
-  }, [bindingState, isHomeView, canGoBack, blockedState, historyVisible]);
+  }, [isHomeView, canGoBack, blockedState, historyVisible]);
 
   const onPullRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -752,190 +674,6 @@ export default function SafeBrowserHomeScreen({
     }
     setTimeout(() => setRefreshing(false), 800);
   }, [isHomeView, blockedState, refreshPolicy]);
-
-  if (bindingState === 'CHECKING') {
-    return (
-      <SafeAreaView
-        style={[
-          styles.container,
-          styles.centerGateContainer,
-          { backgroundColor: theme.bg },
-        ]}
-        edges={['top', 'bottom']}
-      >
-        <StatusBar barStyle={theme.statusBarStyle} />
-        <View
-          style={[
-            styles.gateIconCircle,
-            { backgroundColor: theme.primarySoft },
-          ]}
-        >
-          <ShieldCheck size={34} color={theme.primary} strokeWidth={2.2} />
-        </View>
-        <ActivityIndicator
-          size="large"
-          color={theme.primary}
-          style={{ marginTop: 18 }}
-        />
-        <Text style={[styles.gateTitle, { color: theme.textPrimary }]}>
-          Checking Device Binding...
-        </Text>
-        <Text style={[styles.gateSubtitle, { color: theme.textSecondary }]}>
-          Verifying if this device is linked with a Parent account.
-        </Text>
-      </SafeAreaView>
-    );
-  }
-
-  if (bindingState === 'UNBOUND') {
-    return (
-      <SafeAreaView
-        style={[styles.container, { backgroundColor: theme.bg }]}
-        edges={['top', 'bottom']}
-      >
-        <StatusBar barStyle={theme.statusBarStyle} />
-        <ScrollView
-          contentContainerStyle={styles.unboundScrollContent}
-          showsVerticalScrollIndicator={false}
-        >
-          <View
-            style={[
-              styles.unboundCard,
-              {
-                backgroundColor: theme.surface,
-                borderColor: theme.border,
-              },
-            ]}
-          >
-            <View
-              style={[
-                styles.gateIconCircle,
-                { backgroundColor: theme.warningSoft },
-              ]}
-            >
-              <ShieldAlert size={34} color={theme.warning} strokeWidth={2.2} />
-            </View>
-
-            <Text style={[styles.gateTitle, { color: theme.textPrimary }]}>
-              Child Device Not Bound
-            </Text>
-
-            <Text
-              style={[styles.gateSubtitle, { color: theme.textSecondary }]}
-            >
-              SafeBrowser requires this device to be registered and bound to a
-              Parent account first.
-            </Text>
-
-            <View
-              style={[
-                styles.stepsContainer,
-                {
-                  backgroundColor: theme.surfaceMuted,
-                  borderColor: theme.border,
-                },
-              ]}
-            >
-              <View style={styles.stepRow}>
-                <View
-                  style={[
-                    styles.stepBadge,
-                    { backgroundColor: theme.primarySoft },
-                  ]}
-                >
-                  <Smartphone size={16} color={theme.primary} />
-                </View>
-                <View style={styles.stepTextWrap}>
-                  <Text
-                    style={[styles.stepTitle, { color: theme.textPrimary }]}
-                  >
-                    1. Install Child App
-                  </Text>
-                  <Text
-                    style={[
-                      styles.stepDescription,
-                      { color: theme.textSecondary },
-                    ]}
-                  >
-                    Install the Parental Control Child App on this device and
-                    grant the required permissions.
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.stepRow}>
-                <View
-                  style={[
-                    styles.stepBadge,
-                    { backgroundColor: theme.successSoft },
-                  ]}
-                >
-                  <Link2 size={16} color={theme.success} />
-                </View>
-                <View style={styles.stepTextWrap}>
-                  <Text
-                    style={[styles.stepTitle, { color: theme.textPrimary }]}
-                  >
-                    2. Bind with Parent Account
-                  </Text>
-                  <Text
-                    style={[
-                      styles.stepDescription,
-                      { color: theme.textSecondary },
-                    ]}
-                  >
-                    Bind this Child Device to the Parent account inside the
-                    Child App so SafeBrowser can auto-pair.
-                  </Text>
-                </View>
-              </View>
-            </View>
-
-            <View
-              style={[
-                styles.hardwareBadge,
-                {
-                  backgroundColor: theme.surfaceMuted,
-                  borderColor: theme.border,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.hardwareBadgeText,
-                  { color: theme.textSecondary },
-                ]}
-                numberOfLines={1}
-              >
-                Device ID: {hardwareId || 'Unknown'}
-              </Text>
-            </View>
-
-            <TouchableOpacity
-              style={[
-                styles.primaryButton,
-                { backgroundColor: theme.primary, marginTop: 4 },
-              ]}
-              onPress={() => verifyAndSyncDeviceBinding(true)}
-              disabled={checkingBinding}
-              activeOpacity={0.85}
-            >
-              {checkingBinding ? (
-                <ActivityIndicator color="#FFFFFF" size="small" />
-              ) : (
-                <View style={styles.btnIconRow}>
-                  <RefreshCw size={16} color="#FFFFFF" />
-                  <Text style={styles.primaryButtonText}>
-                    Check Binding Status
-                  </Text>
-                </View>
-              )}
-            </TouchableOpacity>
-          </View>
-        </ScrollView>
-      </SafeAreaView>
-    );
-  }
 
   return (
     <SafeAreaView
@@ -1670,85 +1408,6 @@ export default function SafeBrowserHomeScreen({
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  centerGateContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 28,
-  },
-  unboundScrollContent: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    padding: 20,
-  },
-  unboundCard: {
-    borderRadius: 22,
-    borderWidth: 1,
-    padding: 24,
-    alignItems: 'center',
-    gap: 12,
-  },
-  gateIconCircle: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  gateTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    textAlign: 'center',
-    marginTop: 4,
-  },
-  gateSubtitle: {
-    fontSize: 13.5,
-    textAlign: 'center',
-    lineHeight: 20,
-  },
-  stepsContainer: {
-    width: '100%',
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 14,
-    gap: 14,
-    marginTop: 4,
-  },
-  stepRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-  },
-  stepBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 2,
-  },
-  stepTextWrap: {
-    flex: 1,
-    gap: 3,
-  },
-  stepTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  stepDescription: {
-    fontSize: 12.5,
-    lineHeight: 18,
-  },
-  hardwareBadge: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    maxWidth: '100%',
-  },
-  hardwareBadgeText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-  },
   headerContainer: {
     paddingHorizontal: 14,
     paddingTop: 8,

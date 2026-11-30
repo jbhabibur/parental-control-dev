@@ -86,6 +86,7 @@ export default function BrowsingHistoryScreen({
   const [search, setSearch] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
+  // Load persisted history from database
   const fetchHistory = useCallback(async () => {
     try {
       const res = await apiClient.get(`/safe-browsing/${device.id}/history`);
@@ -103,20 +104,70 @@ export default function BrowsingHistoryScreen({
     }
   }, [device.id]);
 
+  // Clear only from current screen view without deleting from database
+  const handleClearScreenOnly = useCallback(() => {
+    if (entries.length === 0) return;
+
+    Alert.alert(
+      'Clear Screen View?',
+      'This will only clear the list on this screen. Saved history in the database will remain safe.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Clear View',
+          style: 'destructive',
+          onPress: () => {
+            setEntries([]);
+          },
+        },
+      ],
+    );
+  }, [entries.length]);
+
   useEffect(() => {
     fetchHistory();
 
+    if (!socket.connected) {
+      socket.connect();
+    }
+
     const handleNewHistory = (payload: any) => {
-      if (payload?.deviceId === device.id && payload?.entry) {
+      const entry = payload?.entry || payload;
+      const incomingDeviceId =
+        payload?.deviceId || entry?.childDeviceId || entry?.deviceId;
+      const incomingHardwareId = payload?.hardwareId || entry?.hardwareId;
+
+      const matchesDevice =
+        (incomingDeviceId && incomingDeviceId === device.id) ||
+        (incomingHardwareId &&
+          device.hardwareId &&
+          incomingHardwareId === device.hardwareId);
+
+      if (matchesDevice && entry?.url) {
+        const incoming: HistoryEntry = {
+          id: String(entry.id || `${Date.now()}-${Math.random()}`),
+          url: entry.url,
+          domain:
+            entry.domain ||
+            toMainDomain(entry.url) ||
+            normalizeHost(entry.url) ||
+            'unknown',
+          title: entry.title,
+          browserApp: entry.browserApp || 'com.safebrowser',
+          action: entry.action === 'BLOCKED' ? 'BLOCKED' : 'ALLOWED',
+          visitedAt: entry.visitedAt || new Date().toISOString(),
+        };
+
         setEntries(prev => {
-          const withoutDup = prev.filter(item => item.id !== payload.entry.id);
-          return [payload.entry, ...withoutDup];
+          const withoutDup = prev.filter(item => item.id !== incoming.id);
+          return [incoming, ...withoutDup];
         });
       }
     };
 
     const handlePolicySync = (payload: any) => {
-      if (payload?.deviceId === device.id) {
+      const targetDeviceId = payload?.deviceId || payload?.childDeviceId;
+      if (targetDeviceId === device.id) {
         fetchHistory();
       }
     };
@@ -130,7 +181,7 @@ export default function BrowsingHistoryScreen({
       socket.off('safe_browsing:website_alert', handleNewHistory);
       socket.off('parent:safe_browsing_updated', handlePolicySync);
     };
-  }, [device.id, fetchHistory]);
+  }, [device.id, device.hardwareId, fetchHistory]);
 
   const handleToggleRule = async (
     rawDomain: string,
@@ -218,6 +269,23 @@ export default function BrowsingHistoryScreen({
             {device.deviceName} • SafeBrowser & External Browsers
           </Text>
         </View>
+        <TouchableOpacity
+          onPress={handleClearScreenOnly}
+          disabled={entries.length === 0}
+          style={[
+            styles.clearScreenBtn,
+            entries.length === 0 && styles.clearScreenBtnDisabled,
+          ]}
+        >
+          <Text
+            style={[
+              styles.clearScreenText,
+              entries.length === 0 && styles.clearScreenTextDisabled,
+            ]}
+          >
+            Clear
+          </Text>
+        </TouchableOpacity>
       </View>
 
       <View style={styles.controls}>
@@ -261,13 +329,17 @@ export default function BrowsingHistoryScreen({
           />
         }
         ListEmptyComponent={
-          <Text style={styles.emptyText}>No browsing history recorded yet.</Text>
+          <Text style={styles.emptyText}>
+            No browsing history shown on screen. Pull down to sync from DB.
+          </Text>
         }
         renderItem={({ item }) => {
           const isBlocked = item.action === 'BLOCKED';
           const mainDomain =
             toMainDomain(item.domain || item.url) || item.domain;
-          const isRowBusy = Boolean(busyKey?.startsWith(`${item.id}:`));
+          const isAllowLoading = busyKey === `${item.id}:ALLOW`;
+          const isBlockLoading = busyKey === `${item.id}:BLOCK`;
+          const isAnyActionBusy = Boolean(busyKey);
 
           return (
             <View style={styles.card}>
@@ -305,26 +377,42 @@ export default function BrowsingHistoryScreen({
                 </Text>
                 <View style={styles.quickActionsRow}>
                   <TouchableOpacity
-                    style={[styles.quickBtn, { backgroundColor: '#ECFDF5' }]}
-                    disabled={isRowBusy}
+                    style={[
+                      styles.quickBtn,
+                      { backgroundColor: '#ECFDF5' },
+                      isAnyActionBusy && styles.quickBtnDisabled,
+                    ]}
+                    disabled={isAnyActionBusy}
                     onPress={() =>
                       handleToggleRule(item.domain, 'ALLOW', item.id, item.url)
                     }
                   >
-                    <Text style={[styles.quickBtnText, { color: '#059669' }]}>
-                      Allow
-                    </Text>
+                    {isAllowLoading ? (
+                      <ActivityIndicator size="small" color="#059669" />
+                    ) : (
+                      <Text style={[styles.quickBtnText, { color: '#059669' }]}>
+                        Allow
+                      </Text>
+                    )}
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={[styles.quickBtn, { backgroundColor: '#FEF2F2' }]}
-                    disabled={isRowBusy}
+                    style={[
+                      styles.quickBtn,
+                      { backgroundColor: '#FEF2F2' },
+                      isAnyActionBusy && styles.quickBtnDisabled,
+                    ]}
+                    disabled={isAnyActionBusy}
                     onPress={() =>
                       handleToggleRule(item.domain, 'BLOCK', item.id, item.url)
                     }
                   >
-                    <Text style={[styles.quickBtnText, { color: '#DC2626' }]}>
-                      Block
-                    </Text>
+                    {isBlockLoading ? (
+                      <ActivityIndicator size="small" color="#DC2626" />
+                    ) : (
+                      <Text style={[styles.quickBtnText, { color: '#DC2626' }]}>
+                        Block
+                      </Text>
+                    )}
                   </TouchableOpacity>
                 </View>
               </View>
@@ -353,6 +441,26 @@ const styles = StyleSheet.create({
   backText: { fontSize: 22, fontWeight: '700', color: '#0F172A' },
   headerTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
   headerSub: { fontSize: 12, color: '#64748B', fontWeight: '600' },
+  clearScreenBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  clearScreenBtnDisabled: {
+    backgroundColor: '#F1F5F9',
+    borderColor: '#E2E8F0',
+  },
+  clearScreenText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#DC2626',
+  },
+  clearScreenTextDisabled: {
+    color: '#94A3B8',
+  },
   controls: {
     padding: 14,
     backgroundColor: '#FFFFFF',
@@ -414,6 +522,16 @@ const styles = StyleSheet.create({
   },
   metaText: { fontSize: 11.5, color: '#475569', fontWeight: '600', flex: 1 },
   quickActionsRow: { flexDirection: 'row', gap: 6 },
-  quickBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7 },
+  quickBtn: {
+    minWidth: 56,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickBtnDisabled: {
+    opacity: 0.65,
+  },
   quickBtnText: { fontSize: 11.5, fontWeight: '800' },
 });
