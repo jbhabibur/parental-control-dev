@@ -30,6 +30,7 @@ export interface FilterResult {
   domain: string;
   category?: string;
   reason?: string;
+  matchedParentRule?: boolean;
 }
 
 export const normalizeDomain = (rawInput: string): string => {
@@ -98,6 +99,26 @@ export const isParentBlocked = (
   });
 };
 
+export const isParentAllowed = (
+  domain: string,
+  allowedDomains: string[] = [],
+): boolean => {
+  const target = normalizeDomain(domain);
+  if (!target || !Array.isArray(allowedDomains) || allowedDomains.length === 0) {
+    return false;
+  }
+  const targetMain = getMainDomain(target);
+  return allowedDomains.some(rawAllowed => {
+    const allowedMain = getMainDomain(rawAllowed);
+    if (!allowedMain) return false;
+    return (
+      target === allowedMain ||
+      target.endsWith(`.${allowedMain}`) ||
+      targetMain === allowedMain
+    );
+  });
+};
+
 export const buildSafeUrlFromInput = (
   rawInput: string,
   safeSearchEnabled: boolean,
@@ -141,23 +162,8 @@ export const enforceSafeSearchOnUrl = (url: string): string => {
   }
 };
 
-const BYPASS_PROXY_DOMAINS = [
-  'translate.google.com',
-  'translate.goog',
-  'webcache.googleusercontent.com',
-  'web.archive.org',
-  'archive.ph',
-  'archive.today',
-  '12ft.io',
-  'croxyproxy.com',
-  'proxysite.com',
-  'hidemyass.com',
-  'kproxy.com',
-  'blockaway.net',
-  'plainproxy.com',
-  'whoer.net',
-  'proxify.com',
-];
+// No pre-blocked domains by default; only parent rules or DNS policy block traffic
+const BYPASS_PROXY_DOMAINS: string[] = [];
 
 export const evaluateUrlLocally = (
   url: string,
@@ -178,7 +184,8 @@ export const evaluateUrlLocally = (
       allowed: false,
       domain: 'unsafe-scheme',
       category: 'NETWORK_PROTECTION',
-      reason: 'External app / unsafe URL scheme blocked by Network Protection.',
+      reason: 'External app / unsafe URL scheme blocked.',
+      matchedParentRule: true,
     };
   }
 
@@ -186,62 +193,59 @@ export const evaluateUrlLocally = (
   if (!domain) return { allowed: true, domain: '' };
   const mainDomain = getMainDomain(domain) || domain;
 
-  // 1. HIGHEST PRIORITY: Parent blocked main domain / subdomain
+  // 1. HIGHEST PRIORITY: Parent BLOCK rule on main domain / subdomain
   if (policy && isParentBlocked(domain, policy.blockedDomains)) {
     return {
       allowed: false,
       domain: mainDomain,
       category: 'CUSTOM_BLOCK',
       reason: `${mainDomain} is blocked by Parent Website Restrictions.`,
+      matchedParentRule: true,
     };
-  }
-
-  const blockProxies = policy?.config?.blockVpnsAndProxies !== false;
-  if (blockProxies) {
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(domain) || domain.startsWith('[')) {
-      return {
-        allowed: false,
-        domain,
-        category: 'NETWORK_PROTECTION',
-        reason: 'Direct IP address browsing is blocked by Network Protection.',
-      };
-    }
-
-    if (
-      BYPASS_PROXY_DOMAINS.some(
-        p => domain === p || domain.endsWith(`.${p}`),
-      )
-    ) {
-      return {
-        allowed: false,
-        domain,
-        category: 'NETWORK_PROTECTION',
-        reason: `Proxy / Cache bypass site (${domain}) is blocked by Parent.`,
-      };
-    }
   }
 
   if (!policy) return { allowed: true, domain };
 
-  // 2. Parent allowed main domain
-  if (
-    policy.allowedDomains.some(d => {
-      const allowedMain = getMainDomain(d);
-      return domain === allowedMain || domain.endsWith(`.${allowedMain}`);
-    })
-  ) {
-    return { allowed: true, domain };
+  // 2. Parent ALLOW rule on main domain / subdomain
+  if (isParentAllowed(domain, policy.allowedDomains)) {
+    return {
+      allowed: true,
+      domain: mainDomain,
+      category: 'CUSTOM_ALLOW',
+      matchedParentRule: true,
+    };
   }
 
-  return { allowed: true, domain };
+  if (
+    BYPASS_PROXY_DOMAINS.some(
+      p => domain === p || domain.endsWith(`.${p}`),
+    )
+  ) {
+    return {
+      allowed: false,
+      domain: mainDomain,
+      category: 'CUSTOM_BLOCK',
+      reason: `${mainDomain} is blocked.`,
+      matchedParentRule: true,
+    };
+  }
+
+  return { allowed: true, domain: mainDomain, matchedParentRule: false };
 };
 
-// 3. DNS / PowerDNS runs strictly LAST
+// 3. DNS / PowerDNS runs strictly LAST when no parent rule matched
 export const verifyWithPowerDnsBackend = async (
   hardwareId: string,
   url: string,
+  policy?: SafeBrowsingPolicyData | null,
 ): Promise<FilterResult> => {
   const domain = normalizeDomain(url);
+  const mainDomain = getMainDomain(domain) || domain;
+
+  if (!policy?.config?.dohEndpoint) {
+    return { allowed: true, domain: mainDomain };
+  }
+
   try {
     const res = await apiClient.post('/safe-browsing/dns-check', {
       hardwareId,
@@ -250,11 +254,11 @@ export const verifyWithPowerDnsBackend = async (
     if (res.data?.success) {
       return {
         allowed: Boolean(res.data.allowed),
-        domain: res.data.domain || domain,
+        domain: getMainDomain(res.data.domain || domain) || mainDomain,
         category: res.data.category,
         reason: res.data.reason,
       };
     }
   } catch { }
-  return { allowed: true, domain };
+  return { allowed: true, domain: mainDomain };
 };

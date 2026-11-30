@@ -9,10 +9,38 @@ import { pruneRestrictedPackagesFromLimitRules } from "./app-management.controll
 import {
   broadcastSafeBrowsingPolicy,
   normalizeDomain,
+  getMainDomain,
   syncBrowsingHistoryForDomain,
 } from "./safe-browsing.controller.js";
 
 const VALID_TEMPORARY_DURATIONS = new Set([1, 10, 15, 30, 60, 120]);
+
+const resolveMainDomainSafe = (rawInput = "") => {
+  if (typeof getMainDomain === "function") {
+    return getMainDomain(rawInput) || normalizeDomain(rawInput);
+  }
+  const host = normalizeDomain(rawInput);
+  if (!host) return "";
+  const parts = host.split(".").filter(Boolean);
+  if (parts.length <= 2) return host;
+  const lastTwo = parts.slice(-2).join(".");
+  const twoPartTlds = new Set([
+    "co.uk",
+    "org.uk",
+    "gov.uk",
+    "ac.uk",
+    "com.bd",
+    "org.bd",
+    "gov.bd",
+    "edu.bd",
+    "com.au",
+    "co.in",
+  ]);
+  if (twoPartTlds.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join(".");
+  }
+  return lastTwo;
+};
 
 /**
  * Sweep and expire:
@@ -32,96 +60,96 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
       expiredInstallDevices,
       expiredInstallRequests,
     ] = await Promise.all([
-        prisma.childApp.findMany({
-          where: {
-            temporaryUnlockUntil: {
-              not: null,
-              lte: now,
-            },
+      prisma.childApp.findMany({
+        where: {
+          temporaryUnlockUntil: {
+            not: null,
+            lte: now,
           },
-          select: {
-            id: true,
-            childDeviceId: true,
-            packageName: true,
-            appName: true,
-            childDevice: {
-              select: { id: true, hardwareId: true, parentId: true },
-            },
+        },
+        select: {
+          id: true,
+          childDeviceId: true,
+          packageName: true,
+          appName: true,
+          childDevice: {
+            select: { id: true, hardwareId: true, parentId: true },
           },
-        }),
-        prisma.permissionRequest.findMany({
-          where: {
-            type: "APP_ACCESS",
-            status: "APPROVED",
-            approvalType: "TEMPORARY",
-            expiresAt: {
-              not: null,
-              lte: now,
-            },
+        },
+      }),
+      prisma.permissionRequest.findMany({
+        where: {
+          type: "APP_ACCESS",
+          status: "APPROVED",
+          approvalType: "TEMPORARY",
+          expiresAt: {
+            not: null,
+            lte: now,
           },
-          include: {
-            childDevice: {
-              select: { id: true, hardwareId: true, parentId: true },
-            },
+        },
+        include: {
+          childDevice: {
+            select: { id: true, hardwareId: true, parentId: true },
           },
-        }),
-        prisma.childApp.findMany({
-          where: {
-            uninstallUnlockUntil: {
-              not: null,
-              lte: now,
-            },
+        },
+      }),
+      prisma.childApp.findMany({
+        where: {
+          uninstallUnlockUntil: {
+            not: null,
+            lte: now,
           },
-          select: {
-            id: true,
-            childDeviceId: true,
-            packageName: true,
-            appName: true,
-            childDevice: {
-              select: { id: true, hardwareId: true, parentId: true },
-            },
+        },
+        select: {
+          id: true,
+          childDeviceId: true,
+          packageName: true,
+          appName: true,
+          childDevice: {
+            select: { id: true, hardwareId: true, parentId: true },
           },
-        }),
-        prisma.permissionRequest.findMany({
-          where: {
-            type: "APP_UNINSTALL",
-            status: "APPROVED",
-            expiresAt: {
-              not: null,
-              lte: now,
-            },
+        },
+      }),
+      prisma.permissionRequest.findMany({
+        where: {
+          type: "APP_UNINSTALL",
+          status: "APPROVED",
+          expiresAt: {
+            not: null,
+            lte: now,
           },
-          include: {
-            childDevice: {
-              select: { id: true, hardwareId: true, parentId: true },
-            },
+        },
+        include: {
+          childDevice: {
+            select: { id: true, hardwareId: true, parentId: true },
           },
-        }),
-        prisma.childDevice.findMany({
-          where: {
-            installUnlockUntil: {
-              not: null,
-              lte: now,
-            },
+        },
+      }),
+      prisma.childDevice.findMany({
+        where: {
+          installUnlockUntil: {
+            not: null,
+            lte: now,
           },
-          select: { id: true, hardwareId: true, parentId: true },
-        }),
-        prisma.permissionRequest.findMany({
-          where: {
-            type: "APP_INSTALL",
-            status: "APPROVED",
-            expiresAt: {
-              not: null,
-              lte: now,
-            },
+        },
+        select: { id: true, hardwareId: true, parentId: true },
+      }),
+      prisma.permissionRequest.findMany({
+        where: {
+          type: "APP_INSTALL",
+          status: "APPROVED",
+          expiresAt: {
+            not: null,
+            lte: now,
           },
-          include: {
-            childDevice: {
-              select: { id: true, hardwareId: true, parentId: true },
-            },
+        },
+        include: {
+          childDevice: {
+            select: { id: true, hardwareId: true, parentId: true },
           },
-        }),
-      ]);
+        },
+      }),
+    ]);
 
     if (
       expiredAccessApps.length === 0 &&
@@ -323,7 +351,7 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
   }
 };
 
-// @desc    Create an App Access / App Uninstall / App Install request from Child device
+// @desc    Create an App Access / App Uninstall / App Install / Website Access request from Child device
 // @route   POST /api/device/permission-request
 export const createPermissionRequest = async (req, res, next) => {
   try {
@@ -413,6 +441,19 @@ export const createPermissionRequest = async (req, res, next) => {
     let resolvedAppName = appName || packageName || null;
     let resolvedAppIconUrl = null;
 
+    // Normalize website access requests to main domain so rules & requests match cleanly
+    if (type === "WEBSITE_ACCESS") {
+      const mainDomain = resolveMainDomainSafe(packageName || appName || "");
+      if (!mainDomain || !mainDomain.includes(".")) {
+        return res.status(400).json({
+          success: false,
+          message: "Valid domain is required for WEBSITE_ACCESS requests.",
+        });
+      }
+      resolvedPackageName = mainDomain;
+      resolvedAppName = mainDomain;
+    }
+
     if (type === "APP_UNINSTALL" && !resolvedPackageName && appName) {
       const matchedByName = await prisma.childApp.findFirst({
         where: {
@@ -484,7 +525,6 @@ export const createPermissionRequest = async (req, res, next) => {
       }
     }
 
-    // Prevent duplicate pending requests for the same app, type, and device
     const existingPending = await prisma.permissionRequest.findFirst({
       where: {
         childDeviceId: childDevice.id,
@@ -502,6 +542,8 @@ export const createPermissionRequest = async (req, res, next) => {
         const io = req.app?.get("io") || getIO();
         const alertPayload = {
           request: existingPending,
+          deviceId: childDevice.id,
+          hardwareId: childDevice.hardwareId,
           device: {
             id: childDevice.id,
             hardwareId: childDevice.hardwareId,
@@ -517,6 +559,16 @@ export const createPermissionRequest = async (req, res, next) => {
           "parent:permission_request",
           alertPayload,
         );
+        if (type === "WEBSITE_ACCESS") {
+          io.to(`parent_${childDevice.parentId}`).emit(
+            "WEBSITE_ACCESS_REQUESTED",
+            alertPayload,
+          );
+          io.to(`parent:${childDevice.parentId}`).emit(
+            "WEBSITE_ACCESS_REQUESTED",
+            alertPayload,
+          );
+        }
         if (type === "APP_UNINSTALL") {
           io.to(`parent_${childDevice.parentId}`).emit(
             "APP_UNINSTALL_REQUESTED",
@@ -532,7 +584,10 @@ export const createPermissionRequest = async (req, res, next) => {
       return res.status(200).json({
         success: true,
         alreadyPending: true,
-        message: "A request for this app is already pending parent approval.",
+        message:
+          type === "WEBSITE_ACCESS"
+            ? "A request for this website is already pending parent approval."
+            : "A request for this app is already pending parent approval.",
         request: existingPending,
       });
     }
@@ -545,11 +600,11 @@ export const createPermissionRequest = async (req, res, next) => {
         appName: resolvedAppName,
         reason:
           reason ||
-          (type === "APP_UNINSTALL"
-            ? `Child requested permission to uninstall ${resolvedAppName || "an app"
-            }.`
-            : `Child requested permission to access ${resolvedAppName || "an app"
-            }.`),
+          (type === "WEBSITE_ACCESS"
+            ? `Child requested access to ${resolvedAppName || "a website"}.`
+            : type === "APP_UNINSTALL"
+              ? `Child requested permission to uninstall ${resolvedAppName || "an app"}.`
+              : `Child requested permission to access ${resolvedAppName || "an app"}.`),
         status: "PENDING",
       },
     });
@@ -563,6 +618,8 @@ export const createPermissionRequest = async (req, res, next) => {
           ...permissionRequest,
           appIconUrl: resolvedAppIconUrl,
         },
+        deviceId: childDevice.id,
+        hardwareId: childDevice.hardwareId,
         device: {
           id: childDevice.id,
           hardwareId: childDevice.hardwareId,
@@ -579,6 +636,17 @@ export const createPermissionRequest = async (req, res, next) => {
         "parent:permission_request",
         alertPayload,
       );
+
+      if (type === "WEBSITE_ACCESS") {
+        io.to(`parent_${childDevice.parentId}`).emit(
+          "WEBSITE_ACCESS_REQUESTED",
+          alertPayload,
+        );
+        io.to(`parent:${childDevice.parentId}`).emit(
+          "WEBSITE_ACCESS_REQUESTED",
+          alertPayload,
+        );
+      }
 
       if (type === "APP_UNINSTALL") {
         io.to(`parent_${childDevice.parentId}`).emit(
@@ -605,9 +673,11 @@ export const createPermissionRequest = async (req, res, next) => {
       success: true,
       alreadyPending: false,
       message:
-        type === "APP_UNINSTALL"
-          ? "Uninstall request sent to parent for approval."
-          : "Permission request sent to parent.",
+        type === "WEBSITE_ACCESS"
+          ? "Website access request sent to parent."
+          : type === "APP_UNINSTALL"
+            ? "Uninstall request sent to parent for approval."
+            : "Permission request sent to parent.",
       request: permissionRequest,
     });
   } catch (error) {
@@ -615,7 +685,7 @@ export const createPermissionRequest = async (req, res, next) => {
   }
 };
 
-// @desc    Parent responds to a permission request (APP_ACCESS / APP_UNINSTALL / APP_INSTALL)
+// @desc    Parent responds to a permission request (APP_ACCESS / APP_UNINSTALL / APP_INSTALL / WEBSITE_ACCESS)
 // @route   POST /api/device/permission-request/:id/respond
 export const respondToPermissionRequest = async (req, res, next) => {
   try {
@@ -691,6 +761,7 @@ export const respondToPermissionRequest = async (req, res, next) => {
     }
 
     const isUninstallReq = existingRequest.type === "APP_UNINSTALL";
+    const isWebsiteReq = existingRequest.type === "WEBSITE_ACCESS";
     const normalizedApprovalType =
       status === "APPROVED"
         ? isUninstallReq
@@ -810,45 +881,42 @@ export const respondToPermissionRequest = async (req, res, next) => {
               },
             });
           }
-        } else if (
-          existingRequest.type === "WEBSITE_ACCESS" &&
-          existingRequest.packageName
-        ) {
-          const cleanDomain = normalizeDomain(existingRequest.packageName);
-          if (cleanDomain) {
+        } else if (isWebsiteReq && existingRequest.packageName) {
+          const mainDomain = resolveMainDomainSafe(existingRequest.packageName);
+          if (mainDomain) {
             await tx.websiteRule.upsert({
               where: {
                 childDeviceId_domain: {
                   childDeviceId: childDevice.id,
-                  domain: cleanDomain,
+                  domain: mainDomain,
                 },
               },
               update: {
                 ruleType: "ALLOW",
-                category: "PARENT_APPROVED",
+                category: "CUSTOM",
                 isActive: true,
-                expiresAt: approvalType === "TEMPORARY" ? expiresAt : null,
+                expiresAt:
+                  normalizedApprovalType === "TEMPORARY" ? expiresAt : null,
               },
               create: {
                 childDeviceId: childDevice.id,
-                domain: cleanDomain,
+                domain: mainDomain,
                 ruleType: "ALLOW",
-                category: "PARENT_APPROVED",
+                category: "CUSTOM",
                 isActive: true,
-                expiresAt: approvalType === "TEMPORARY" ? expiresAt : null,
+                expiresAt:
+                  normalizedApprovalType === "TEMPORARY" ? expiresAt : null,
               },
             });
             await syncBrowsingHistoryForDomain(
               tx,
               childDevice.id,
-              cleanDomain,
+              mainDomain,
               "ALLOWED",
-              "PARENT_APPROVED",
+              "CUSTOM",
             );
           }
         } else if (isUninstallReq && existingRequest.packageName) {
-          // Temporarily unlock uninstallation ONLY for this specific package on this specific device
-          // for 10 minutes (expiresAt). Never globally disable uninstall protection!
           await tx.childApp.updateMany({
             where: {
               childDeviceId: childDevice.id,
@@ -871,32 +939,27 @@ export const respondToPermissionRequest = async (req, res, next) => {
             },
           });
         }
-      } else if (
-        status === "REJECTED" &&
-        existingRequest.type === "WEBSITE_ACCESS" &&
-        existingRequest.packageName
-      ) {
-        const cleanDomain = normalizeDomain(existingRequest.packageName);
-        const isFlagged = String(req.body?.action || "").toUpperCase() === "FLAG";
-        if (cleanDomain) {
+      } else if (status === "REJECTED" && isWebsiteReq && existingRequest.packageName) {
+        const mainDomain = resolveMainDomainSafe(existingRequest.packageName);
+        if (mainDomain) {
           await tx.websiteRule.upsert({
             where: {
               childDeviceId_domain: {
                 childDeviceId: childDevice.id,
-                domain: cleanDomain,
+                domain: mainDomain,
               },
             },
             update: {
               ruleType: "BLOCK",
-              category: isFlagged ? "FLAGGED" : "PARENT_BLOCKED",
+              category: "CUSTOM",
               isActive: true,
               expiresAt: null,
             },
             create: {
               childDeviceId: childDevice.id,
-              domain: cleanDomain,
+              domain: mainDomain,
               ruleType: "BLOCK",
-              category: isFlagged ? "FLAGGED" : "PARENT_BLOCKED",
+              category: "CUSTOM",
               isActive: true,
               expiresAt: null,
             },
@@ -905,32 +968,12 @@ export const respondToPermissionRequest = async (req, res, next) => {
           await syncBrowsingHistoryForDomain(
             tx,
             childDevice.id,
-            cleanDomain,
-            isFlagged ? "FLAGGED" : "BLOCKED",
-            isFlagged ? "FLAGGED" : "PARENT_BLOCKED",
+            mainDomain,
+            "BLOCKED",
+            "CUSTOM",
           );
-
-          if (isFlagged) {
-            const existingFlagged = await tx.browsingHistory.findFirst({
-              where: { childDeviceId: childDevice.id, domain: cleanDomain },
-            });
-            if (!existingFlagged) {
-              await tx.browsingHistory.create({
-                data: {
-                  childDeviceId: childDevice.id,
-                  url: `https://${cleanDomain}`,
-                  domain: cleanDomain,
-                  title: cleanDomain,
-                  browserApp: "com.safebrowser",
-                  action: "FLAGGED",
-                  category: "FLAGGED",
-                },
-              });
-            }
-          }
         }
       } else if (status === "REJECTED" && isUninstallReq && existingRequest.packageName) {
-        // Ensure uninstall restriction stays locked on rejection
         await tx.childApp.updateMany({
           where: {
             childDeviceId: childDevice.id,
@@ -987,13 +1030,16 @@ export const respondToPermissionRequest = async (req, res, next) => {
     } = computeEffectiveAppLists(result.latestApps, result.activeRules);
 
     const activeDeviceState = result.updatedDevice || childDevice;
+    const normalizedPkgOrDomain = isWebsiteReq
+      ? resolveMainDomainSafe(result.updatedRequest.packageName || "")
+      : result.updatedRequest.packageName;
 
     const policyPayload = {
       requestId: result.updatedRequest.id,
       type: "PERMISSION_RESPONSE",
       requestType: result.updatedRequest.type,
-      packageName: result.updatedRequest.packageName,
-      appName: result.updatedRequest.appName,
+      packageName: normalizedPkgOrDomain,
+      appName: normalizedPkgOrDomain || result.updatedRequest.appName,
       status: result.updatedRequest.status,
       approvalType: result.updatedRequest.approvalType,
       approvedDurationMinutes: result.updatedRequest.approvedDurationMinutes,
@@ -1042,13 +1088,14 @@ export const respondToPermissionRequest = async (req, res, next) => {
         policyPayload,
       );
 
-      if (existingRequest.type === "WEBSITE_ACCESS") {
+      if (isWebsiteReq) {
         await broadcastSafeBrowsingPolicy(req, childDevice);
         const webEvent =
           status === "APPROVED"
             ? "WEBSITE_ACCESS_APPROVED"
             : "WEBSITE_ACCESS_REJECTED";
         io.to(`child_${childDevice.hardwareId}`).emit(webEvent, policyPayload);
+        io.to(`child:${childDevice.hardwareId}`).emit(webEvent, policyPayload);
         io.to(`safebrowser:${childDevice.hardwareId}`).emit(
           webEvent,
           policyPayload,
@@ -1088,7 +1135,7 @@ export const respondToPermissionRequest = async (req, res, next) => {
           type: "PERMISSION_RESPONSE",
           requestId: result.updatedRequest.id,
           requestType: result.updatedRequest.type,
-          packageName: result.updatedRequest.packageName,
+          packageName: normalizedPkgOrDomain,
           status: result.updatedRequest.status,
           approvalType: result.updatedRequest.approvalType,
           approvedDurationMinutes:
@@ -1120,16 +1167,20 @@ export const respondToPermissionRequest = async (req, res, next) => {
       success: true,
       message:
         status === "REJECTED"
-          ? isUninstallReq
-            ? "Uninstall request rejected. Uninstall protection remains active."
-            : "Request rejected. Block policy remains active."
-          : isUninstallReq
-            ? `Uninstall approved for ${resolvedDurationMinutes} minutes for ${result.updatedRequest.appName ||
-            result.updatedRequest.packageName
-            }.`
-            : normalizedApprovalType === "PERMANENT"
-              ? "Permanently approved and added to Always Allowed."
-              : `Temporarily approved for ${resolvedDurationMinutes} minutes.`,
+          ? isWebsiteReq
+            ? `${normalizedPkgOrDomain} blocked on main domain.`
+            : isUninstallReq
+              ? "Uninstall request rejected. Uninstall protection remains active."
+              : "Request rejected. Block policy remains active."
+          : isWebsiteReq
+            ? `${normalizedPkgOrDomain} allowed on main domain.`
+            : isUninstallReq
+              ? `Uninstall approved for ${resolvedDurationMinutes} minutes for ${result.updatedRequest.appName ||
+              result.updatedRequest.packageName
+              }.`
+              : normalizedApprovalType === "PERMANENT"
+                ? "Permanently approved and added to Always Allowed."
+                : `Temporarily approved for ${resolvedDurationMinutes} minutes.`,
       request: result.updatedRequest,
       devicePolicy: result.updatedDevice,
       policy: policyPayload,
