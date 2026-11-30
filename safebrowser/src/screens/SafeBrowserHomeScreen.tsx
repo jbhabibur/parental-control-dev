@@ -60,7 +60,35 @@ interface LocalHistoryItem {
   time: string;
 }
 
-const DEFAULT_HOME_URL = 'https://www.google.com/?safe=active';
+const DEFAULT_HOME_URL = 'about:blank';
+
+/** Domains that never need PowerDNS verification (core infrastructure / search engines) */
+const WELL_KNOWN_SAFE_DOMAINS = new Set([
+  'google.com',
+  'www.google.com',
+  'gstatic.com',
+  'googleapis.com',
+  'googleusercontent.com',
+  'google-analytics.com',
+  'googlevideo.com',
+  'ggpht.com',
+  'gvt1.com',
+  'wikipedia.org',
+  'en.wikipedia.org',
+  'wikimedia.org',
+  'khanacademy.org',
+  'www.khanacademy.org',
+  'kastatic.org',
+  'kasandbox.org',
+  'bbc.co.uk',
+  'www.bbc.co.uk',
+  'bbci.co.uk',
+  'nationalgeographic.com',
+  'kids.nationalgeographic.com',
+  'youtubekids.com',
+  'www.youtubekids.com',
+  'ytimg.com',
+]);
 
 const SAFE_BOOKMARKS = [
   {
@@ -142,7 +170,8 @@ export default function SafeBrowserHomeScreen({
   const [localHistory, setLocalHistory] = useState<LocalHistoryItem[]>([]);
 
   const lastLoggedUrlRef = useRef<string>('');
-  const verifiedDomainsRef = useRef<Set<string>>(new Set());
+  const verifiedDomainsRef = useRef<Set<string>>(new Set(WELL_KNOWN_SAFE_DOMAINS));
+  const navigatingRef = useRef<boolean>(false);
 
   const refreshPolicy = useCallback(async () => {
     try {
@@ -271,48 +300,76 @@ export default function SafeBrowserHomeScreen({
     const trimmed = rawInput.trim();
     if (!trimmed) return;
 
-    const safeSearch = policy?.config?.safeSearchEnabled ?? true;
-    const targetUrl = buildSafeUrlFromInput(trimmed, safeSearch);
-    setIsHomeView(false);
-    setUrlInput(targetUrl);
+    // Prevent concurrent navigations
+    if (navigatingRef.current) return;
+    navigatingRef.current = true;
 
-    // Layer 1 + 2: Instant Local URL & Network Filter
-    const localVerdict = evaluateUrlLocally(targetUrl, policy);
-    if (!localVerdict.allowed) {
-      setBlockedState({
-        url: targetUrl,
-        domain: localVerdict.domain,
-        reason: localVerdict.reason || 'Blocked by SafeBrowser policy.',
-        category: localVerdict.category,
-      });
-      logHistory(
-        targetUrl,
-        localVerdict.domain,
-        'BLOCKED',
-        localVerdict.category,
-      );
-      return;
-    }
+    try {
+      const safeSearch = policy?.config?.safeSearchEnabled ?? true;
+      const targetUrl = buildSafeUrlFromInput(trimmed, safeSearch);
+      setUrlInput(targetUrl);
 
-    // Layer 3: PowerDNS / DoH Backend Check
-    const dnsVerdict = await verifyWithPowerDnsBackend(hardwareId, targetUrl);
-    if (!dnsVerdict.allowed) {
-      setBlockedState({
-        url: targetUrl,
-        domain: dnsVerdict.domain,
-        reason: dnsVerdict.reason || 'Blocked by PowerDNS policy.',
-        category: dnsVerdict.category,
-      });
-      logHistory(targetUrl, dnsVerdict.domain, 'BLOCKED', dnsVerdict.category);
-      return;
-    }
+      // Layer 1 + 2: Instant Local URL & Network Filter
+      const localVerdict = evaluateUrlLocally(targetUrl, policy);
+      if (!localVerdict.allowed) {
+        setIsHomeView(false);
+        setBlockedState({
+          url: targetUrl,
+          domain: localVerdict.domain,
+          reason: localVerdict.reason || 'Blocked by SafeBrowser policy.',
+          category: localVerdict.category,
+        });
+        logHistory(
+          targetUrl,
+          localVerdict.domain,
+          'BLOCKED',
+          localVerdict.category,
+        );
+        return;
+      }
 
-    const dnsDomain = dnsVerdict.domain || normalizeDomain(targetUrl);
-    if (dnsDomain) {
-      verifiedDomainsRef.current.add(dnsDomain);
+      // Layer 3: PowerDNS / DoH Backend Check
+      // Skip DNS check for well-known safe domains
+      const targetDomain = normalizeDomain(targetUrl);
+      let dnsAllowed = true;
+      let dnsVerdict: { allowed: boolean; domain: string; reason?: string; category?: string } = {
+        allowed: true,
+        domain: targetDomain,
+      };
+
+      if (
+        targetDomain &&
+        !WELL_KNOWN_SAFE_DOMAINS.has(targetDomain) &&
+        !verifiedDomainsRef.current.has(targetDomain)
+      ) {
+        dnsVerdict = await verifyWithPowerDnsBackend(hardwareId, targetUrl);
+        dnsAllowed = dnsVerdict.allowed;
+      }
+
+      if (!dnsAllowed) {
+        setIsHomeView(false);
+        setBlockedState({
+          url: targetUrl,
+          domain: dnsVerdict.domain,
+          reason: dnsVerdict.reason || 'Blocked by PowerDNS policy.',
+          category: dnsVerdict.category,
+        });
+        logHistory(targetUrl, dnsVerdict.domain, 'BLOCKED', dnsVerdict.category);
+        return;
+      }
+
+      const dnsDomain = dnsVerdict.domain || targetDomain;
+      if (dnsDomain) {
+        verifiedDomainsRef.current.add(dnsDomain);
+      }
+
+      // All checks passed — set URL first, THEN switch out of home view
+      setBlockedState(null);
+      setCurrentUrl(targetUrl);
+      setIsHomeView(false);
+    } finally {
+      navigatingRef.current = false;
     }
-    setBlockedState(null);
-    setCurrentUrl(targetUrl);
   };
 
   const handleShouldStartLoad = (request: {
@@ -360,6 +417,7 @@ export default function SafeBrowserHomeScreen({
       if (
         targetDomain &&
         !isExplicitlyAllowed &&
+        !WELL_KNOWN_SAFE_DOMAINS.has(targetDomain) &&
         !verifiedDomainsRef.current.has(targetDomain)
       ) {
         navigateToUrl(reqUrl);
