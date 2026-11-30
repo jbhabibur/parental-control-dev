@@ -46,6 +46,8 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val networkExecutor = Executors.newSingleThreadExecutor()
+    private val powerDnsDecisionCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Boolean, Long>>()
+    private val powerDnsInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
@@ -85,6 +87,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             val snap = capturePolicySnapshot()
             PolicyStore.reloadFromDisk(this)
+            powerDnsDecisionCache.clear()
             notifyPolicyChangesIfAny(snap)
             reevaluateActiveForegroundApp()
         }
@@ -1162,6 +1165,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             val domain = PolicyStore.normalizeDomain(urlText)
             if (domain.isBlank() || !domain.contains(".") || domain.contains(" ")) return
 
+            // 1st: Check Parent Allow / Block rules
             val reason = PolicyStore.evaluateWebsiteUrl(urlText)
             if (reason != null) {
                 try {
@@ -1172,7 +1176,43 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     lastInspectedBrowserUrl = urlText
                     logExternalBrowserAttempt(browserPkg, urlText, "BLOCKED")
                 }
-            } else if (urlText != lastInspectedBrowserUrl) {
+                return
+            }
+
+            if (PolicyStore.isDomainExplicitlyAllowed(urlText)) {
+                if (urlText != lastInspectedBrowserUrl) {
+                    lastInspectedBrowserUrl = urlText
+                    logExternalBrowserAttempt(browserPkg, urlText, "ALLOWED")
+                }
+                return
+            }
+
+            // 2nd: Check ISP PowerDNS (DoH) if configured
+            if (PolicyStore.dohEndpoint.isNotBlank()) {
+                val cached = powerDnsDecisionCache[domain]
+                val nowMs = System.currentTimeMillis()
+                if (cached != null && (nowMs - cached.second) < 5 * 60 * 1000L) {
+                    if (!cached.first) {
+                        try {
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                        } catch (_: Exception) {}
+                        showOrUpdateOverlay(domain, domain, "Blocked at DNS layer by ISP PowerDNS")
+                        if (urlText != lastInspectedBrowserUrl) {
+                            lastInspectedBrowserUrl = urlText
+                            logExternalBrowserAttempt(browserPkg, urlText, "BLOCKED")
+                        }
+                    } else if (urlText != lastInspectedBrowserUrl) {
+                        lastInspectedBrowserUrl = urlText
+                        logExternalBrowserAttempt(browserPkg, urlText, "ALLOWED")
+                    }
+                    return
+                }
+
+                verifyExternalBrowserPowerDns(browserPkg, urlText, domain)
+                return
+            }
+
+            if (urlText != lastInspectedBrowserUrl) {
                 lastInspectedBrowserUrl = urlText
                 logExternalBrowserAttempt(browserPkg, urlText, "ALLOWED")
             }
@@ -1199,6 +1239,66 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             if (!childRes.isNullOrBlank()) return childRes
         }
         return null
+    }
+
+    private fun verifyExternalBrowserPowerDns(browserPkg: String, urlText: String, domain: String) {
+        if (!powerDnsInFlight.add(domain)) return
+        networkExecutor.execute {
+            try {
+                PolicyStore.ensureInitialized(this)
+                val baseUrl = PolicyStore.getServerBaseUrl(this)
+                val rawAndroidId = try {
+                    Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+                } catch (_: Exception) { "" }
+                val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
+                if (hwId.isBlank()) return@execute
+
+                val fullUrl = if (urlText.startsWith("http")) urlText else "https://$urlText"
+                val payload = JSONObject().apply {
+                    put("hardwareId", hwId)
+                    put("url", fullUrl)
+                }
+                val conn = (URL("$baseUrl/safe-browsing/dns-check").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { w ->
+                    w.write(payload.toString())
+                    w.flush()
+                }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    val allowed = json.optBoolean("allowed", true)
+                    val reason = json.optString("reason", "Blocked at DNS layer by ISP PowerDNS")
+                    powerDnsDecisionCache[domain] = Pair(allowed, System.currentTimeMillis())
+
+                    if (!allowed) {
+                        mainHandler.post {
+                            try {
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                            } catch (_: Exception) {}
+                            showOrUpdateOverlay(domain, domain, reason.ifBlank { "Blocked at DNS layer by ISP PowerDNS" })
+                        }
+                        if (urlText != lastInspectedBrowserUrl) {
+                            lastInspectedBrowserUrl = urlText
+                            logExternalBrowserAttempt(browserPkg, urlText, "BLOCKED")
+                        }
+                    } else if (urlText != lastInspectedBrowserUrl) {
+                        lastInspectedBrowserUrl = urlText
+                        logExternalBrowserAttempt(browserPkg, urlText, "ALLOWED")
+                    }
+                }
+                conn.disconnect()
+            } catch (_: Exception) {
+            } finally {
+                powerDnsInFlight.remove(domain)
+            }
+        }
     }
 
     private fun logExternalBrowserAttempt(browserPkg: String, urlText: String, action: String) {

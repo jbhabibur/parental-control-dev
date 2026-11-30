@@ -163,6 +163,10 @@ object PolicyStore {
     var dotHostname: String = ""
         private set
 
+    @Volatile
+    var dohEndpoint: String = ""
+        private set
+
     fun getDefaultServerBaseUrl(context: Context): String {
         return try {
             context.applicationContext.getString(R.string.server_base_url)
@@ -241,6 +245,7 @@ object PolicyStore {
         allowedDomains = readSetFromPrefs(prefs, "allowedDomainsJson", "allowedDomains")
         categoryKeywords = readSetFromPrefs(prefs, "categoryKeywordsJson", "categoryKeywords")
         dotHostname = prefs.getString("dotHostname", "") ?: ""
+        dohEndpoint = prefs.getString("dohEndpoint", "") ?: ""
 
         initialized = true
     }
@@ -1109,6 +1114,7 @@ object PolicyStore {
         val blkIncog = cfg?.optBoolean("blockIncognitoAndDoh", true) ?: true
         val blkVpn = cfg?.optBoolean("blockVpnsAndProxies", true) ?: true
         val dotHost = cfg?.optString("dotHostname", "")?.takeIf { it != "null" } ?: ""
+        val dohUrl = cfg?.optString("dohEndpoint", "")?.takeIf { it != "null" } ?: ""
 
         val nextBlocked = jsonArrayToSet(data.optJSONArray("blockedDomains"))
         val nextAllowed = jsonArrayToSet(data.optJSONArray("allowedDomains"))
@@ -1122,6 +1128,7 @@ object PolicyStore {
         allowedDomains = nextAllowed
         categoryKeywords = nextKeywords
         dotHostname = dotHost
+        dohEndpoint = dohUrl
 
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
@@ -1133,6 +1140,7 @@ object PolicyStore {
             .putString("allowedDomainsJson", setToJson(nextAllowed))
             .putString("categoryKeywordsJson", setToJson(nextKeywords))
             .putString("dotHostname", dotHost)
+            .putString("dohEndpoint", dohUrl)
             .apply()
 
         try {
@@ -1191,6 +1199,12 @@ object PolicyStore {
         "whoer.net",
         "proxify.com"
     )
+
+    fun isDomainExplicitlyAllowed(rawUrlOrDomain: String): Boolean {
+        val domain = normalizeDomain(rawUrlOrDomain)
+        if (domain.isBlank()) return false
+        return allowedDomains.any { domain == it || domain.endsWith(".$it") }
+    }
 
     fun evaluateWebsiteUrl(rawUrlOrDomain: String): String? {
         val domain = normalizeDomain(rawUrlOrDomain)

@@ -142,6 +142,7 @@ export default function SafeBrowserHomeScreen({
   const [localHistory, setLocalHistory] = useState<LocalHistoryItem[]>([]);
 
   const lastLoggedUrlRef = useRef<string>('');
+  const verifiedDomainsRef = useRef<Set<string>>(new Set());
 
   const refreshPolicy = useCallback(async () => {
     try {
@@ -306,11 +307,18 @@ export default function SafeBrowserHomeScreen({
       return;
     }
 
+    const dnsDomain = dnsVerdict.domain || normalizeDomain(targetUrl);
+    if (dnsDomain) {
+      verifiedDomainsRef.current.add(dnsDomain);
+    }
     setBlockedState(null);
     setCurrentUrl(targetUrl);
   };
 
-  const handleShouldStartLoad = (request: { url: string }): boolean => {
+  const handleShouldStartLoad = (request: {
+    url: string;
+    isTopFrame?: boolean;
+  }): boolean => {
     const reqUrl = request.url;
     if (!reqUrl || reqUrl === 'about:blank') return true;
 
@@ -339,6 +347,26 @@ export default function SafeBrowserHomeScreen({
       logHistory(reqUrl, verdict.domain, 'BLOCKED', verdict.category);
       return false;
     }
+
+    if (
+      request.isTopFrame !== false &&
+      (lowerReq.startsWith('http://') || lowerReq.startsWith('https://')) &&
+      policy?.config?.dohEndpoint
+    ) {
+      const targetDomain = normalizeDomain(reqUrl);
+      const isExplicitlyAllowed = policy.allowedDomains.some(
+        d => targetDomain === d || targetDomain.endsWith(`.${d}`),
+      );
+      if (
+        targetDomain &&
+        !isExplicitlyAllowed &&
+        !verifiedDomainsRef.current.has(targetDomain)
+      ) {
+        navigateToUrl(reqUrl);
+        return false;
+      }
+    }
+
     return true;
   };
 

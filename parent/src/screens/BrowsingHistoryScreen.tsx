@@ -73,16 +73,36 @@ export default function BrowsingHistoryScreen({
 
   const handleToggleRule = async (
     domain: string,
-    ruleType: 'BLOCK' | 'ALLOW',
+    action: 'ALLOW' | 'BLOCK' | 'FLAG',
+    historyId?: string,
   ) => {
+    const ruleType = action === 'ALLOW' ? 'ALLOW' : 'BLOCK';
+    const category = action === 'FLAG' ? 'FLAGGED' : 'CUSTOM';
     try {
       await apiClient.post(`/safe-browsing/${device.id}/rules`, {
         domain,
         ruleType,
+        category,
+        historyId,
       });
+      if (historyId) {
+        const nextAction =
+          action === 'FLAG'
+            ? 'FLAGGED'
+            : action === 'ALLOW'
+              ? 'ALLOWED'
+              : 'BLOCKED';
+        setEntries(prev =>
+          prev.map(e =>
+            e.id === historyId ? { ...e, action: nextAction, category } : e,
+          ),
+        );
+      }
       Alert.alert(
         'Updated ✅',
-        `${domain} is now ${ruleType === 'BLOCK' ? 'BLOCKED' : 'ALLOWED'}.`,
+        `${domain} is now ${
+          action === 'FLAG' ? 'FLAGGED' : action === 'BLOCK' ? 'BLOCKED' : 'ALLOWED'
+        }.`,
       );
     } catch (err: any) {
       Alert.alert(
@@ -212,32 +232,38 @@ export default function BrowsingHistoryScreen({
               </Text>
 
               <View style={styles.cardFooter}>
-                <Text style={styles.metaText}>
+                <Text style={styles.metaText} numberOfLines={1}>
                   {item.browserApp === 'com.safebrowser'
                     ? '🛡️ SafeBrowser'
                     : `🌐 ${item.browserApp}`}{' '}
                   • {new Date(item.visitedAt).toLocaleTimeString()}
                 </Text>
-                <TouchableOpacity
-                  style={[
-                    styles.quickBtn,
-                    {
-                      backgroundColor: isBlocked ? '#ECFDF5' : '#FEF2F2',
-                    },
-                  ]}
-                  onPress={() =>
-                    handleToggleRule(item.domain, isBlocked ? 'ALLOW' : 'BLOCK')
-                  }
-                >
-                  <Text
-                    style={[
-                      styles.quickBtnText,
-                      { color: isBlocked ? '#059669' : '#DC2626' },
-                    ]}
+                <View style={styles.quickActionsRow}>
+                  <TouchableOpacity
+                    style={[styles.quickBtn, { backgroundColor: '#ECFDF5' }]}
+                    onPress={() => handleToggleRule(item.domain, 'ALLOW', item.id)}
                   >
-                    {isBlocked ? 'Allow' : 'Block'}
-                  </Text>
-                </TouchableOpacity>
+                    <Text style={[styles.quickBtnText, { color: '#059669' }]}>
+                      Allow
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.quickBtn, { backgroundColor: '#FEF2F2' }]}
+                    onPress={() => handleToggleRule(item.domain, 'BLOCK', item.id)}
+                  >
+                    <Text style={[styles.quickBtnText, { color: '#DC2626' }]}>
+                      Block
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.quickBtn, { backgroundColor: '#FEF3C7' }]}
+                    onPress={() => handleToggleRule(item.domain, 'FLAG', item.id)}
+                  >
+                    <Text style={[styles.quickBtnText, { color: '#B45309' }]}>
+                      Flag
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             </View>
           );
@@ -324,7 +350,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  metaText: { fontSize: 11.5, color: '#475569', fontWeight: '600' },
-  quickBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7 },
+  metaText: { fontSize: 11.5, color: '#475569', fontWeight: '600', flex: 1 },
+  quickActionsRow: { flexDirection: 'row', gap: 6 },
+  quickBtn: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: 7 },
   quickBtnText: { fontSize: 11.5, fontWeight: '800' },
 });

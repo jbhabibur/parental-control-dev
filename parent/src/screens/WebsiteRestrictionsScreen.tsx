@@ -621,7 +621,10 @@ export default function WebsiteRestrictionsScreen({
     }
   };
 
-  const handleAddRule = async (ruleType: 'BLOCK' | 'ALLOW') => {
+  const handleAddRule = async (
+    ruleType: 'BLOCK' | 'ALLOW',
+    category: string = 'CUSTOM',
+  ) => {
     const clean = domainInput.trim();
     if (!clean) {
       Alert.alert('Enter Domain', 'Please enter a website domain (e.g. tiktok.com).');
@@ -632,7 +635,7 @@ export default function WebsiteRestrictionsScreen({
       const res = await apiClient.post(`/safe-browsing/${device.id}/rules`, {
         domain: clean,
         ruleType,
-        category: 'CUSTOM',
+        category,
       });
       if (res.data?.success) {
         setDomainInput('');
@@ -880,7 +883,7 @@ export default function WebsiteRestrictionsScreen({
               disabled={saving}
               activeOpacity={0.85}
             >
-              <Text style={styles.ruleActionText}>🚫 Block Domain</Text>
+              <Text style={styles.ruleActionText}>🚫 Block</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.ruleActionBtn, { backgroundColor: '#059669' }]}
@@ -888,7 +891,15 @@ export default function WebsiteRestrictionsScreen({
               disabled={saving}
               activeOpacity={0.85}
             >
-              <Text style={styles.ruleActionText}>✅ Allow Domain</Text>
+              <Text style={styles.ruleActionText}>✅ Allow</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.ruleActionBtn, { backgroundColor: '#D97706' }]}
+              onPress={() => handleAddRule('BLOCK', 'FLAGGED')}
+              disabled={saving}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.ruleActionText}>🚩 Flag</Text>
             </TouchableOpacity>
           </View>
 

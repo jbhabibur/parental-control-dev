@@ -442,7 +442,7 @@ export const upsertWebsiteRule = async (req, res, next) => {
   try {
     const { deviceId } = req.params;
     const parentId = req.parent?.id || req.user?.id;
-    const { domain, ruleType = "BLOCK", category = "CUSTOM" } = req.body;
+    const { domain, ruleType = "BLOCK", category = "CUSTOM", historyId } = req.body;
 
     const cleanDomain = normalizeDomain(domain);
     if (!cleanDomain || !cleanDomain.includes(".")) {
@@ -482,6 +482,31 @@ export const upsertWebsiteRule = async (req, res, next) => {
         isActive: true,
       },
     });
+
+    if (historyId) {
+      const nextHistoryAction =
+        category === "FLAGGED"
+          ? "FLAGGED"
+          : ruleType === "ALLOW"
+            ? "ALLOWED"
+            : "BLOCKED";
+      await prisma.browsingHistory.updateMany({
+        where: { id: String(historyId), childDeviceId: device.id },
+        data: { action: nextHistoryAction, category },
+      });
+    } else if (category === "FLAGGED") {
+      await prisma.browsingHistory.create({
+        data: {
+          childDeviceId: device.id,
+          url: `https://${cleanDomain}`,
+          domain: cleanDomain,
+          title: cleanDomain,
+          browserApp: "com.safebrowser",
+          action: "FLAGGED",
+          category: "FLAGGED",
+        },
+      });
+    }
 
     await broadcastSafeBrowsingPolicy(req, device);
 
