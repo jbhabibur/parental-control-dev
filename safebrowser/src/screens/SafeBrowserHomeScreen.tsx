@@ -511,7 +511,8 @@ export default function SafeBrowserHomeScreen({
       if (
         targetDomain &&
         !isExplicitlyAllowed &&
-        !WELL_KNOWN_SAFE_DOMAINS.has(targetDomain)
+        !WELL_KNOWN_SAFE_DOMAINS.has(targetDomain) &&
+        !navigatingRef.current
       ) {
         navigateToUrl(reqUrl);
         return false;
@@ -542,6 +543,34 @@ export default function SafeBrowserHomeScreen({
       }
       setUrlInput(navState.url);
       logHistory(navState.url, navState.title || navState.url, 'ALLOWED');
+    }
+  };
+
+  // Map DNS sinkhole / SSL hostname mismatch errors to the blocked screen with a resolved domain
+  const handleWebViewError = (syntheticEvent: { nativeEvent: any }) => {
+    const { nativeEvent } = syntheticEvent || {};
+    const failingUrl = nativeEvent?.url || urlInput || currentUrl || '';
+    const description = String(nativeEvent?.description || '');
+    const domain =
+      getMainDomain(failingUrl) ||
+      normalizeDomain(failingUrl) ||
+      getMainDomain(urlInput) ||
+      'unknown';
+
+    setPageLoading(false);
+
+    const isSslOrSinkholeBlock =
+      /hostname mismatch|ssl|cert|certificate|err_cert|err_ssl|err_name_not_resolved/i.test(
+        description,
+      );
+
+    if (isSslOrSinkholeBlock) {
+      triggerBlockedView(
+        failingUrl || `https://${domain}`,
+        domain,
+        `${domain} was blocked or redirected by Safe DNS / network protection (${description || 'SSL verification failed'}).`,
+        'POWERDNS_RPZ',
+      );
     }
   };
 
@@ -1194,6 +1223,7 @@ export default function SafeBrowserHomeScreen({
             source={{ uri: currentUrl }}
             onShouldStartLoadWithRequest={handleShouldStartLoad}
             onNavigationStateChange={handleNavigationStateChange}
+            onError={handleWebViewError}
             javaScriptEnabled
             domStorageEnabled
             allowsInlineMediaPlayback
