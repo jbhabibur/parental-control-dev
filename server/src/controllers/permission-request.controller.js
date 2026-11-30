@@ -8,7 +8,6 @@ import { invalidateDevicePolicyCache } from "../utils/policy-cache.util.js";
 import { pruneRestrictedPackagesFromLimitRules } from "./app-management.controller.js";
 import {
   broadcastSafeBrowsingPolicy,
-  detectDomainCategory,
   normalizeDomain,
 } from "./safe-browsing.controller.js";
 
@@ -407,19 +406,6 @@ export const createPermissionRequest = async (req, res, next) => {
         message:
           "App installation is strictly blocked by Parent (BLOCK_ALL mode).",
       });
-    }
-
-    if (type === "WEBSITE_ACCESS") {
-      const targetDomain = normalizeDomain(packageName || appName || "");
-      const detectedCat = detectDomainCategory(targetDomain, reason || "");
-      if (["ADULT", "GAMBLING", "MALWARE", "PHISHING"].includes(detectedCat)) {
-        return res.status(403).json({
-          success: false,
-          code: "PROHIBITED_DOMAIN_NO_REQUEST",
-          message:
-            "This prohibited domain is permanently blocked by default and cannot be requested.",
-        });
-      }
     }
 
     let resolvedPackageName = packageName || null;
