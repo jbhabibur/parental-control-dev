@@ -12,6 +12,8 @@ import {
   StatusBar,
   ScrollView,
   Platform,
+  BackHandler,
+  RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView, WebViewNavigation } from 'react-native-webview';
@@ -141,6 +143,7 @@ export default function SafeBrowserHomeScreen({
   onUnbound,
 }: Props): React.JSX.Element {
   const webViewRef = useRef<any>(null);
+  const urlInputRef = useRef<any>(null);
 
   const [policy, setPolicy] = useState<SafeBrowsingPolicyData | null>(
     initialPolicy,
@@ -153,6 +156,7 @@ export default function SafeBrowserHomeScreen({
   const [canGoForward, setCanGoForward] = useState(false);
   const [pageLoading, setPageLoading] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const [blockedState, setBlockedState] = useState<{
     url: string;
@@ -486,6 +490,49 @@ export default function SafeBrowserHomeScreen({
   const isSafeSearchOn = policy?.config?.safeSearchEnabled !== false;
   const isHttps = urlInput.startsWith('https://');
 
+  /* ── Android hardware back button ─────────────────────── */
+  useEffect(() => {
+    const onBackPress = () => {
+      // If history modal is open, close it
+      if (historyVisible) {
+        setHistoryVisible(false);
+        return true;
+      }
+      // If blocked screen, go home
+      if (blockedState) {
+        goHome();
+        return true;
+      }
+      // If WebView can go back, go back in WebView
+      if (!isHomeView && canGoBack) {
+        webViewRef.current?.goBack();
+        return true;
+      }
+      // If browsing (not home), go to home view
+      if (!isHomeView) {
+        goHome();
+        return true;
+      }
+      // Already at home — block exit (don't go to child app)
+      return true;
+    };
+
+    const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
+    return () => sub.remove();
+  }, [isHomeView, canGoBack, blockedState, historyVisible]);
+
+  /* ── Pull-to-refresh handler ──────────────────────────── */
+  const onPullRefresh = useCallback(async () => {
+    setRefreshing(true);
+    if (!isHomeView && !blockedState && webViewRef.current) {
+      webViewRef.current.reload();
+    } else {
+      await refreshPolicy();
+    }
+    // Give reload a moment to start before hiding spinner
+    setTimeout(() => setRefreshing(false), 800);
+  }, [isHomeView, blockedState, refreshPolicy]);
+
   return (
     <SafeAreaView
       style={[styles.container, { backgroundColor: theme.bg }]}
@@ -568,6 +615,7 @@ export default function SafeBrowserHomeScreen({
           </View>
 
           <TextInput
+            ref={urlInputRef}
             style={[styles.addressInput, { color: theme.textPrimary }]}
             value={urlInput}
             onChangeText={setUrlInput}
@@ -583,9 +631,12 @@ export default function SafeBrowserHomeScreen({
             selectTextOnFocus
           />
 
-          {isInputFocused && urlInput.length > 0 ? (
+          {isInputFocused ? (
             <TouchableOpacity
-              onPress={() => setUrlInput('')}
+              onPress={() => {
+                setUrlInput('');
+                urlInputRef.current?.focus();
+              }}
               style={styles.clearBtn}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
@@ -826,6 +877,14 @@ export default function SafeBrowserHomeScreen({
             contentContainerStyle={styles.homeScrollContent}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onPullRefresh}
+                colors={[theme.primary]}
+                tintColor={theme.primary}
+              />
+            }
           >
             {/* Friendly Hero Card */}
             <View
@@ -1027,6 +1086,13 @@ export default function SafeBrowserHomeScreen({
             mediaPlaybackRequiresUserAction={false}
             mixedContentMode="compatibility"
             thirdPartyCookiesEnabled
+            pullToRefreshEnabled
+            startInLoadingState
+            renderLoading={() => (
+              <View style={styles.webviewLoadingOverlay}>
+                <ActivityIndicator size="large" color={theme.primary} />
+              </View>
+            )}
             style={styles.webview}
           />
         )}
@@ -1302,6 +1368,16 @@ const styles = StyleSheet.create({
   },
   webview: {
     flex: 1,
+    backgroundColor: '#FFFFFF',
+  },
+  webviewLoadingOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: '#FFFFFF',
   },
   blockedContainer: {
