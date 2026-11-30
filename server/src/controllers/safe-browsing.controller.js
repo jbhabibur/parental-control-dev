@@ -1,6 +1,154 @@
 import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
 
+const buildDnsWireQuery = (domain) => {
+  const header = Buffer.from("000101000001000000000000", "hex");
+  const labelBuffers = [];
+  for (const label of String(domain || "").split(".")) {
+    if (!label) continue;
+    const buf = Buffer.from(label, "utf8");
+    if (buf.length > 63) continue;
+    labelBuffers.push(Buffer.from([buf.length]), buf);
+  }
+  const tail = Buffer.from([0x00, 0x00, 0x01, 0x00, 0x01]);
+  return Buffer.concat([header, ...labelBuffers, tail]);
+};
+
+const parseDnsName = (buf, startOffset) => {
+  const labels = [];
+  let offset = startOffset;
+  let jumped = false;
+  let nextOffset = startOffset;
+  let steps = 0;
+
+  while (offset < buf.length && steps < 64) {
+    steps += 1;
+    const len = buf[offset];
+    if (len === 0) {
+      if (!jumped) nextOffset = offset + 1;
+      break;
+    }
+    if ((len & 0xc0) === 0xc0) {
+      if (offset + 1 >= buf.length) break;
+      if (!jumped) nextOffset = offset + 2;
+      offset = ((len & 0x3f) << 8) | buf[offset + 1];
+      jumped = true;
+      continue;
+    }
+    offset += 1;
+    if (offset + len > buf.length) break;
+    labels.push(buf.subarray(offset, offset + len).toString("utf8"));
+    offset += len;
+    if (!jumped) nextOffset = offset;
+  }
+
+  return { name: labels.join(".").toLowerCase(), nextOffset };
+};
+
+const isSinkholeValue = (value = "") => {
+  const v = String(value || "").trim().toLowerCase().replace(/\.$/, "");
+  if (!v) return false;
+  if (v === "0.0.0.0" || v === "127.0.0.1" || v === "::" || v === "::1") {
+    return true;
+  }
+  return (
+    /^(?:block|blocked|sinkhole|rpz)\./i.test(v) ||
+    /\.(?:block|blocked|sinkhole)\./i.test(v)
+  );
+};
+
+const isWireDnsBlocked = (buf) => {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return false;
+  const rcode = buf.readUInt16BE(2) & 0x0f;
+  if (rcode === 3 || rcode === 5) return true; // NXDOMAIN or REFUSED
+
+  const qdCount = buf.readUInt16BE(4);
+  const anCount = buf.readUInt16BE(6);
+  let offset = 12;
+
+  for (let i = 0; i < qdCount && offset < buf.length; i += 1) {
+    const q = parseDnsName(buf, offset);
+    offset = q.nextOffset + 4; // QTYPE (2) + QCLASS (2)
+  }
+
+  for (let i = 0; i < anCount && offset + 10 <= buf.length; i += 1) {
+    const nameRes = parseDnsName(buf, offset);
+    offset = nameRes.nextOffset;
+    if (offset + 10 > buf.length) break;
+
+    const rrType = buf.readUInt16BE(offset);
+    const rdLength = buf.readUInt16BE(offset + 8);
+    const rdataStart = offset + 10;
+    const rdataEnd = rdataStart + rdLength;
+    if (rdataEnd > buf.length) break;
+
+    if (rrType === 1 && rdLength === 4) {
+      const ip = `${buf[rdataStart]}.${buf[rdataStart + 1]}.${buf[rdataStart + 2]}.${buf[rdataStart + 3]}`;
+      if (isSinkholeValue(ip)) return true;
+    } else if (rrType === 5) {
+      const cname = parseDnsName(buf, rdataStart).name;
+      if (isSinkholeValue(cname)) return true;
+    } else if (rrType === 28 && rdLength === 16) {
+      const isZero = buf.subarray(rdataStart, rdataEnd).every((b) => b === 0);
+      if (isZero) return true;
+    }
+
+    offset = rdataEnd;
+  }
+
+  return false;
+};
+
+const queryDohBlockStatus = async (dohEndpoint, domain) => {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  try {
+    const dohUrl = `${dohEndpoint}?name=${encodeURIComponent(domain)}&type=A`;
+    let dohRes = await fetch(dohUrl, {
+      headers: { Accept: "application/dns-json" },
+      signal: controller.signal,
+    });
+
+    if (dohRes.ok) {
+      const contentType = dohRes.headers.get("content-type") || "";
+      if (contentType.includes("json")) {
+        const dohData = await dohRes.json();
+        return (
+          dohData?.Status === 3 ||
+          dohData?.Status === 5 ||
+          (Array.isArray(dohData?.Answer) &&
+            dohData.Answer.some((a) => isSinkholeValue(a?.data)))
+        );
+      }
+    }
+
+    // Fallback to RFC 8484 DNS wireformat if server rejects application/dns-json
+    if (!dohRes.ok && (dohRes.status === 400 || dohRes.status === 415)) {
+      const wireQuery = buildDnsWireQuery(domain);
+      dohRes = await fetch(dohEndpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/dns-message",
+          Accept: "application/dns-message",
+        },
+        body: wireQuery,
+        signal: controller.signal,
+      });
+      if (dohRes.ok) {
+        const buf = Buffer.from(await dohRes.arrayBuffer());
+        return isWireDnsBlocked(buf);
+      }
+    }
+
+    return false;
+  } catch {
+    // Graceful fallback if local/ISP DoH endpoint is unreachable
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
 export const normalizeDomain = (rawInput = "") => {
   try {
     let val = String(rawInput || "").trim().toLowerCase();
@@ -440,7 +588,7 @@ export const logBrowsingHistory = async (req, res, next) => {
           eventPayload,
         );
       }
-    } catch {}
+    } catch { }
 
     return res.status(201).json({
       success: true,
@@ -552,35 +700,16 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
 
     // ISP PowerDNS DoH query if dohEndpoint is configured
     if (config.dohEndpoint) {
-      try {
-        const dohUrl = `${config.dohEndpoint}?name=${encodeURIComponent(domain)}&type=A`;
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 2000);
-        const dohRes = await fetch(dohUrl, {
-          headers: { Accept: "application/dns-json" },
-          signal: controller.signal,
+      const isBlocked = await queryDohBlockStatus(config.dohEndpoint, domain);
+      if (isBlocked) {
+        return res.status(200).json({
+          success: true,
+          allowed: false,
+          domain,
+          category: "POWERDNS_RPZ",
+          reason: "Blocked at DNS layer by ISP PowerDNS",
+          dnsProvider: config.dnsProvider,
         });
-        clearTimeout(timeout);
-        if (dohRes.ok) {
-          const dohData = await dohRes.json();
-          // PowerDNS RPZ / sinkhole check: NXDOMAIN (Status 3) or 0.0.0.0 sinkhole
-          const isSinkholed =
-            dohData?.Status === 3 ||
-            (Array.isArray(dohData?.Answer) &&
-              dohData.Answer.some((a) => a?.data === "0.0.0.0"));
-          if (isSinkholed) {
-            return res.status(200).json({
-              success: true,
-              allowed: false,
-              domain,
-              category: "POWERDNS_RPZ",
-              reason: "Blocked at DNS layer by ISP PowerDNS",
-              dnsProvider: config.dnsProvider,
-            });
-          }
-        }
-      } catch {
-        // Graceful fallback if local/ISP DoH endpoint is unreachable in dev
       }
     }
 
