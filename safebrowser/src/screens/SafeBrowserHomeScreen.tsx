@@ -513,7 +513,8 @@ export default function SafeBrowserHomeScreen({
       if (
         targetDomain &&
         !isExplicitlyAllowed &&
-        !WELL_KNOWN_SAFE_DOMAINS.has(targetDomain)
+        !WELL_KNOWN_SAFE_DOMAINS.has(targetDomain) &&
+        !navigatingRef.current
       ) {
         navigateToUrl(reqUrl);
         return false;
@@ -547,28 +548,30 @@ export default function SafeBrowserHomeScreen({
     }
   };
 
-  // Intercept WebView errors (including SSL mismatch from sinkhole/proxy) and show Blocked UI
+  // Map DNS sinkhole / SSL hostname mismatch errors to the blocked screen with a resolved domain
   const handleWebViewError = (syntheticEvent: { nativeEvent: any }) => {
-    const nativeEvent = syntheticEvent?.nativeEvent || {};
-    const failingUrl = nativeEvent.url || urlInput || currentUrl;
-    const desc = String(nativeEvent.description || '');
-    const mainDomain =
+    const { nativeEvent } = syntheticEvent || {};
+    const failingUrl = nativeEvent?.url || urlInput || currentUrl || '';
+    const description = String(nativeEvent?.description || '');
+    const domain =
       getMainDomain(failingUrl) ||
       normalizeDomain(failingUrl) ||
       getMainDomain(urlInput) ||
-      'website';
+      'unknown';
 
     setPageLoading(false);
 
-    if (
-      /ssl|hostname mismatch|cert|sinkhole|block/i.test(desc) ||
-      (failingUrl && failingUrl !== 'about:blank')
-    ) {
+    const isSslOrSinkholeBlock =
+      /hostname mismatch|ssl|cert|certificate|err_cert|err_ssl|err_name_not_resolved/i.test(
+        description,
+      );
+
+    if (isSslOrSinkholeBlock) {
       triggerBlockedView(
-        failingUrl || urlInput,
-        mainDomain,
-        `Access to ${mainDomain} was interrupted or blocked by network/DNS filter (${desc || 'SSL/Connection error'}).`,
-        'NETWORK_OR_DNS_BLOCK',
+        failingUrl || `https://${domain}`,
+        domain,
+        `${domain} was blocked or redirected by Safe DNS / network protection (${description || 'SSL verification failed'}).`,
+        'POWERDNS_RPZ',
       );
     }
   };
