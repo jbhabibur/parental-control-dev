@@ -4,11 +4,10 @@ import {
   Text,
   ActivityIndicator,
   StyleSheet,
-  TextInput,
   TouchableOpacity,
-  Alert,
   AppState,
   NativeModules,
+  ScrollView,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import DeviceInfo from 'react-native-device-info';
@@ -20,164 +19,203 @@ import { SafeBrowsingPolicyData } from '../services/dnsFilterService';
 const LINK_KEYCHAIN_SERVICE = 'safebrowser_child_link';
 const { SafeBrowserLinkModule } = NativeModules;
 
+const buildFallbackPolicy = (
+  hwId: string,
+  deviceName?: string,
+  childId?: string,
+): SafeBrowsingPolicyData =>
+  ({
+    deviceId: childId || hwId || '',
+    hardwareId: hwId || '',
+    deviceName: deviceName || 'Child Device',
+    blockedDomains: [],
+    allowedDomains: [],
+    pendingDomains: [],
+    activeCategoryKeywords: [],
+    config: {
+      safeSearchEnabled: true,
+    },
+  }) as unknown as SafeBrowsingPolicyData;
+
 const AppNavigator: React.FC = () => {
   const [loading, setLoading] = useState(true);
+  const [rechecking, setRechecking] = useState(false);
   const [hardwareId, setHardwareId] = useState<string>('');
   const [policy, setPolicy] = useState<SafeBrowsingPolicyData | null>(null);
-  const [needsPairing, setNeedsPairing] = useState(false);
-  const [bindingCode, setBindingCode] = useState('');
-  const [bindingLoading, setBindingLoading] = useState(false);
+  const [needsChildBinding, setNeedsChildBinding] = useState(false);
 
   const persistBoundHardwareId = async (hwId: string, token = 'paired') => {
     try {
       await Keychain.setGenericPassword(hwId, token, {
         service: LINK_KEYCHAIN_SERVICE,
       });
-    } catch {}
+    } catch { }
     try {
       await SafeBrowserLinkModule?.saveLocalLink?.(hwId);
-    } catch {}
+    } catch { }
+  };
+
+  const clearBoundHardwareId = async () => {
+    try {
+      await Keychain.resetGenericPassword({ service: LINK_KEYCHAIN_SERVICE });
+    } catch { }
+    try {
+      await SafeBrowserLinkModule?.clearLocalLink?.();
+    } catch { }
   };
 
   const handleUnbound = useCallback(async () => {
-    try {
-      await Keychain.resetGenericPassword({ service: LINK_KEYCHAIN_SERVICE });
-    } catch {}
-    try {
-      await SafeBrowserLinkModule?.clearLocalLink?.();
-    } catch {}
+    await clearBoundHardwareId();
     setPolicy(null);
     setHardwareId('');
-    setNeedsPairing(true);
+    setNeedsChildBinding(true);
   }, []);
 
-  const bootstrap = useCallback(async (opts?: { silent?: boolean }) => {
-    const silent = Boolean(opts?.silent);
-    if (!silent) {
-      setLoading(true);
-    }
+  const resolveHardwareId = async (): Promise<string> => {
+    let hwId = '';
+
+    // 1. Check if Child App already reports a bound hardwareId on this device
     try {
-      let hwId = '';
+      const childLink = await SafeBrowserLinkModule?.getChildAppLinkStatus?.();
+      if (childLink?.isBound && childLink?.hardwareId) {
+        hwId = String(childLink.hardwareId).trim();
+        await persistBoundHardwareId(hwId, 'child_linked');
+      }
+    } catch { }
 
-      // 1. Priority: If Child App (com.childapp) is installed and bound on this device,
-      //    auto-connect SafeBrowser using the Child App's exact hardwareId.
+    // 2. Fallback: Check previously saved link in Keychain
+    if (!hwId) {
       try {
-        const childLink = await SafeBrowserLinkModule?.getChildAppLinkStatus?.();
-        if (childLink?.isBound && childLink?.hardwareId) {
-          hwId = String(childLink.hardwareId).trim();
-          await persistBoundHardwareId(hwId, 'child_linked');
+        const creds = await Keychain.getGenericPassword({
+          service: LINK_KEYCHAIN_SERVICE,
+        });
+        if (creds && typeof creds === 'object' && creds.username) {
+          hwId = String(creds.username).trim();
         }
-      } catch {}
-
-      // 2. Fallback: Check previously persisted SafeBrowser link in Keychain
-      if (!hwId) {
-        try {
-          const creds = await Keychain.getGenericPassword({
-            service: LINK_KEYCHAIN_SERVICE,
-          });
-          if (creds && creds.username) {
-            hwId = creds.username;
-          }
-        } catch {}
-      }
-
-      // 3. Fallback: Use device's hardwareId (matches Child App when sharing keystore)
-      if (!hwId) {
-        hwId = await DeviceInfo.getUniqueId();
-      }
-
-      setHardwareId(hwId);
-
-      const res = await apiClient.get(
-        `/safe-browsing/child-policy/${encodeURIComponent(hwId)}`,
-      );
-      if (res.data?.success && res.data?.data) {
-        await persistBoundHardwareId(hwId, 'linked');
-        setPolicy(res.data.data);
-        setNeedsPairing(false);
-        return;
-      }
-      setNeedsPairing(true);
-    } catch (err: any) {
-      if (err?.response?.status === 404) {
-        try {
-          await Keychain.resetGenericPassword({ service: LINK_KEYCHAIN_SERVICE });
-          await SafeBrowserLinkModule?.clearLocalLink?.();
-        } catch {}
-      }
-      setNeedsPairing(true);
-    } finally {
-      if (!silent) {
-        setLoading(false);
-      }
+      } catch { }
     }
-  }, []);
 
+    // 3. Fallback: Use physical device unique ID
+    if (!hwId) {
+      hwId = await DeviceInfo.getUniqueId();
+    }
+
+    return hwId;
+  };
+
+  const bootstrap = useCallback(
+    async (opts?: { silent?: boolean; manual?: boolean }) => {
+      const silent = Boolean(opts?.silent);
+      const manual = Boolean(opts?.manual);
+
+      if (!silent && !manual) {
+        setLoading(true);
+      }
+      if (manual) {
+        setRechecking(true);
+      }
+
+      try {
+        const hwId = await resolveHardwareId();
+        setHardwareId(hwId);
+
+        if (!hwId) {
+          setPolicy(null);
+          setNeedsChildBinding(true);
+          return;
+        }
+
+        // Verify ChildDevice & DeviceRegistry binding directly from DB
+        const verifyRes = await apiClient.post('/device/verify-child', {
+          hardwareId: hwId,
+        });
+
+        const childRecord = verifyRes.data?.child;
+        const isBoundInDb =
+          Boolean(verifyRes.data?.success) &&
+          Boolean(verifyRes.data?.isPaired) &&
+          verifyRes.data?.role === 'CHILD' &&
+          Boolean(childRecord?.id) &&
+          childRecord?.isActive !== false;
+
+        if (!isBoundInDb) {
+          await clearBoundHardwareId();
+          setPolicy(null);
+          setNeedsChildBinding(true);
+          return;
+        }
+
+        await persistBoundHardwareId(
+          hwId,
+          verifyRes.data?.sessionToken || 'paired',
+        );
+
+        // Load SafeBrowsingConfig & WebsiteRule policy for this bound ChildDevice
+        const policyRes = await apiClient.get(
+          `/safe-browsing/child-policy/${encodeURIComponent(hwId)}`,
+        );
+
+        if (policyRes.data?.success && policyRes.data?.data) {
+          const serverPolicy = policyRes.data.data as SafeBrowsingPolicyData;
+          setPolicy({
+            ...serverPolicy,
+            deviceId: serverPolicy.deviceId || childRecord.id,
+            hardwareId: serverPolicy.hardwareId || hwId,
+            deviceName:
+              serverPolicy.deviceName || childRecord.deviceName || 'Child Device',
+          });
+          setNeedsChildBinding(false);
+          return;
+        }
+
+        setPolicy(
+          buildFallbackPolicy(hwId, childRecord.deviceName, childRecord.id),
+        );
+        setNeedsChildBinding(false);
+      } catch (err: any) {
+        if (err?.response?.status === 404) {
+          await clearBoundHardwareId();
+        }
+        setPolicy(null);
+        setNeedsChildBinding(true);
+      } finally {
+        if (!silent && !manual) {
+          setLoading(false);
+        }
+        if (manual) {
+          setRechecking(false);
+        }
+      }
+    },
+    [],
+  );
+
+  // Check DB binding immediately when SafeBrowser opens
   useEffect(() => {
     bootstrap();
   }, [bootstrap]);
 
-  // Auto-detect Child App binding when returning to SafeBrowser or while waiting on pairing screen
+  // Re-check DB automatically when app returns to foreground or polls while unbound
   useEffect(() => {
-    if (!needsPairing) return;
+    if (!needsChildBinding) return;
+
     const sub = AppState.addEventListener('change', state => {
       if (state === 'active') {
         bootstrap({ silent: true });
       }
     });
+
     const interval = setInterval(() => {
-      if (!bindingLoading) {
+      if (!rechecking) {
         bootstrap({ silent: true });
       }
     }, 4000);
+
     return () => {
       sub.remove();
       clearInterval(interval);
     };
-  }, [needsPairing, bindingLoading, bootstrap]);
-
-  const handlePair = async () => {
-    const clean = bindingCode.replace(/[^0-9]/g, '');
-    if (clean.length !== 9) {
-      Alert.alert(
-        'Invalid Code',
-        'Please enter the 9-digit binding code from the Parent App.',
-      );
-      return;
-    }
-    setBindingLoading(true);
-    try {
-      // Check if Child App became bound right before pairing
-      const childLink = await SafeBrowserLinkModule?.getChildAppLinkStatus?.();
-      if (childLink?.isBound && childLink?.hardwareId) {
-        await persistBoundHardwareId(childLink.hardwareId, 'child_linked');
-        await bootstrap();
-        return;
-      }
-
-      const hwId = await DeviceInfo.getUniqueId();
-      const deviceModel = DeviceInfo.getModel();
-      const deviceName = await DeviceInfo.getDeviceName();
-      const res = await apiClient.post('/binding/bind', {
-        code: clean,
-        hardwareId: hwId,
-        deviceName: deviceName || deviceModel || 'SafeBrowser Device',
-        deviceModel,
-      });
-      if (res.data?.success) {
-        await persistBoundHardwareId(hwId, res.data.sessionToken || 'paired');
-        setBindingCode('');
-        await bootstrap();
-      }
-    } catch (err: any) {
-      Alert.alert(
-        'Pairing Failed',
-        err?.response?.data?.message || 'Could not pair SafeBrowser with Parent.',
-      );
-    } finally {
-      setBindingLoading(false);
-    }
-  };
+  }, [needsChildBinding, rechecking, bootstrap]);
 
   if (loading) {
     return (
@@ -185,46 +223,62 @@ const AppNavigator: React.FC = () => {
         <View style={styles.center}>
           <ActivityIndicator size="large" color="#3B66F5" />
           <Text style={styles.loadingText}>
-            Connecting SafeBrowser to Parent Policy...
+            Checking Device Binding in Database...
           </Text>
         </View>
       </SafeAreaProvider>
     );
   }
 
-  if (needsPairing) {
+  if (needsChildBinding) {
     return (
       <SafeAreaProvider>
         <SafeAreaView style={styles.pairContainer}>
-          <Text style={styles.pairEmoji}>🛡️</Text>
-          <Text style={styles.pairTitle}>Link SafeBrowser to Parent</Text>
-          <Text style={styles.pairSub}>
-            Enter the 9-digit binding code from your Parent App, or open Child
-            App first on this device to pair automatically.
-          </Text>
-          <TextInput
-            style={styles.codeInput}
-            placeholder="9-digit binding code"
-            placeholderTextColor="#94A3B8"
-            keyboardType="number-pad"
-            maxLength={9}
-            value={bindingCode}
-            onChangeText={setBindingCode}
-          />
-          <TouchableOpacity
-            style={styles.pairBtn}
-            onPress={handlePair}
-            disabled={bindingLoading}
+          <ScrollView
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={false}
           >
-            {bindingLoading ? (
-              <ActivityIndicator color="#FFFFFF" />
-            ) : (
-              <Text style={styles.pairBtnText}>Connect SafeBrowser</Text>
-            )}
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.retryBtn} onPress={() => bootstrap()}>
-            <Text style={styles.retryBtnText}>Retry Auto-Detect</Text>
-          </TouchableOpacity>
+            <View style={styles.card}>
+              <Text style={styles.pairEmoji}>🛡️</Text>
+              <Text style={styles.pairTitle}>Child Device Not Bound</Text>
+              <Text style={styles.pairSub}>
+                SafeBrowser is not active yet. Please install the Child App and
+                bind this device to the Parent account first.
+              </Text>
+
+              <View style={styles.infoBox}>
+                <Text style={styles.infoHeading}>Required Steps:</Text>
+                <Text style={styles.infoStep}>
+                  1. Install the Child App on this device.
+                </Text>
+                <Text style={styles.infoStep}>
+                  2. Bind this Child Device with the Parent account.
+                </Text>
+                <Text style={styles.infoStep}>
+                  3. Once bound in the database, SafeBrowser will auto-pair on
+                  open.
+                </Text>
+              </View>
+
+              {!!hardwareId && (
+                <Text style={styles.hwLabel} numberOfLines={1}>
+                  Hardware ID: {hardwareId}
+                </Text>
+              )}
+
+              <TouchableOpacity
+                style={styles.pairBtn}
+                onPress={() => bootstrap({ manual: true })}
+                disabled={rechecking}
+              >
+                {rechecking ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.pairBtnText}>Check Binding Status</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </ScrollView>
         </SafeAreaView>
       </SafeAreaProvider>
     );
@@ -247,6 +301,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
+    padding: 24,
   },
   loadingText: {
     marginTop: 12,
@@ -256,38 +311,60 @@ const styles = StyleSheet.create({
   },
   pairContainer: {
     flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
     backgroundColor: '#F8FAFC',
   },
-  pairEmoji: { fontSize: 52, marginBottom: 12 },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    padding: 20,
+  },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 24,
+    alignItems: 'center',
+  },
+  pairEmoji: { fontSize: 50, marginBottom: 12 },
   pairTitle: {
-    fontSize: 22,
+    fontSize: 21,
     fontWeight: '800',
     color: '#0F172A',
     marginBottom: 8,
+    textAlign: 'center',
   },
   pairSub: {
     fontSize: 13.5,
-    color: '#64748B',
+    color: '#475569',
     textAlign: 'center',
     lineHeight: 20,
-    marginBottom: 20,
+    marginBottom: 18,
   },
-  codeInput: {
+  infoBox: {
     width: '100%',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 12,
+    borderColor: '#E2E8F0',
     padding: 14,
-    fontSize: 18,
+    gap: 8,
+    marginBottom: 16,
+  },
+  infoHeading: {
+    fontSize: 13.5,
     fontWeight: '700',
-    textAlign: 'center',
-    letterSpacing: 4,
     color: '#0F172A',
-    marginBottom: 14,
+  },
+  infoStep: {
+    fontSize: 13,
+    color: '#334155',
+    lineHeight: 19,
+  },
+  hwLabel: {
+    fontSize: 11.5,
+    color: '#64748B',
+    marginBottom: 16,
   },
   pairBtn: {
     width: '100%',
@@ -297,8 +374,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   pairBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
-  retryBtn: { marginTop: 14, padding: 8 },
-  retryBtnText: { color: '#3B66F5', fontSize: 13.5, fontWeight: '700' },
 });
 
 export default AppNavigator;
