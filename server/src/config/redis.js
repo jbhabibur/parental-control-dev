@@ -1,7 +1,13 @@
 import { createClient } from "redis";
 
+const redisUrl = (process.env.REDIS_URL || "").trim();
+
+if (!redisUrl) {
+  throw new Error("[REDIS] REDIS_URL is required in server/.env");
+}
+
 const redisClient = createClient({
-  url: process.env.REDIS_URL || "redis://localhost:6379",
+  url: redisUrl,
   socket: {
     reconnectStrategy: (retries) => {
       if (retries > 5) return 3000;
@@ -11,14 +17,10 @@ const redisClient = createClient({
 });
 
 redisClient.on("error", (err) => {
-  console.warn("[REDIS] Client warning:", err.message);
+  console.error("[REDIS] Client error:", err.message);
 });
 
-try {
-  await redisClient.connect();
-  console.log("Connected to Redis successfully.");
-} catch (err) {
-  console.warn("[REDIS] Proceeding without Redis connection:", err.message);
-}
+await redisClient.connect();
+console.log("Connected to Redis successfully.");
 
 export default redisClient;

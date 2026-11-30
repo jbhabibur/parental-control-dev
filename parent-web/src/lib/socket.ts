@@ -1,10 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import {
-  getActiveServerUrl,
-  onServerUrlChange,
-  SERVER_URLS,
-  setActiveServerUrl,
-} from './api';
+import { SERVER_URL } from './api';
 import { clearStoredSession, getStoredToken } from './auth';
 
 const getJwtSessionId = (token: string | null): string | null => {
@@ -31,9 +26,7 @@ const handleRevokedWebSession = (sock: Socket) => {
 };
 
 let socketInstance: Socket | null = null;
-let socketUrl: string | null = null;
 let lastToken: string | null = null;
-const triedSocketUrls = new Set<string>();
 
 const createSocket = (url: string): Socket => {
   const sock = io(url, {
@@ -43,10 +36,6 @@ const createSocket = (url: string): Socket => {
     reconnectionAttempts: Infinity,
     reconnectionDelay: 1000,
     reconnectionDelayMax: 5000,
-  });
-
-  sock.on('connect', () => {
-    triedSocketUrls.clear();
   });
 
   sock.on('parent:session_revoked', (payload: { activeSessionId?: string }) => {
@@ -66,46 +55,22 @@ const createSocket = (url: string): Socket => {
       msg.includes('parent account not found')
     ) {
       handleRevokedWebSession(sock);
-      return;
-    }
-    triedSocketUrls.add(url);
-    const nextUrl = SERVER_URLS.find(candidate => !triedSocketUrls.has(candidate));
-    if (nextUrl) {
-      setActiveServerUrl(nextUrl);
     }
   });
 
   return sock;
 };
 
-onServerUrlChange(newUrl => {
-  if (!socketInstance || socketUrl === newUrl) return;
-  const wasActive = Boolean(lastToken);
-  const token = lastToken || getStoredToken();
-  socketInstance.disconnect();
-  socketInstance = createSocket(newUrl);
-  socketUrl = newUrl;
-  if (wasActive && token) {
-    socketInstance.auth = { role: 'PARENT', token };
-    socketInstance.connect();
-  }
-});
-
 export const getParentSocket = (): Socket => {
-  const targetUrl = getActiveServerUrl();
-  if (!socketInstance || socketUrl !== targetUrl) {
-    if (socketInstance) {
-      socketInstance.disconnect();
-    }
-    socketInstance = createSocket(targetUrl);
-    socketUrl = targetUrl;
+  if (!socketInstance) {
+    socketInstance = createSocket(SERVER_URL);
   }
   return socketInstance;
 };
 
 export const connectParentSocket = () => {
   const token = getStoredToken();
-  if (!token) return;
+  if (!token || !SERVER_URL) return;
   const sock = getParentSocket();
   if (sock.connected && lastToken === token) return;
   lastToken = token;

@@ -165,7 +165,17 @@ export const registerParent = async (req, res, next) => {
     await redisClient.set(cooldownKey, "1", { EX: 60 });
 
     // 8. Send OTP via Email
-    await sendOtpEmail(normalizedEmail, otp);
+    try {
+      await sendOtpEmail(normalizedEmail, otp);
+    } catch (mailErr) {
+      await redisClient.del(`otp:signup:${normalizedEmail}`);
+      await redisClient.del(cooldownKey);
+      console.error("[SIGNUP MAIL ERROR]:", mailErr?.message || mailErr);
+      return res.status(502).json({
+        success: false,
+        message: "Could not send verification email. Please check SMTP configuration or try again.",
+      });
+    }
 
     return res.status(200).json({
       success: true,

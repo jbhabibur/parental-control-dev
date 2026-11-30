@@ -11,9 +11,15 @@ let redisClient = null;
 let redisReady = false;
 
 const initRedis = async () => {
+  const redisUrl = (process.env.REDIS_URL || "").trim();
+  if (!redisUrl) {
+    redisReady = false;
+    return;
+  }
+
   try {
     const client = createClient({
-      url: process.env.REDIS_URL || "redis://localhost:6379",
+      url: redisUrl,
       socket: {
         reconnectStrategy: (retries) => {
           if (retries > 3) return false;

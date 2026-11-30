@@ -15,13 +15,12 @@ const app = express();
 app.use(helmet());
 
 // CORS middleware
-const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:3000")
-  .split(",")
-  .map((o) => o.trim())
+const allowedOrigins = [
+  ...(process.env.CLIENT_ORIGINS || "").split(","),
+  ...(process.env.FRONTEND_URL || "").split(","),
+]
+  .map((o) => o.trim().replace(/\/+$/, ""))
   .filter(Boolean);
-if (!allowedOrigins.includes("http://localhost:3001")) {
-  allowedOrigins.push("http://localhost:3001");
-}
 
 app.use(
   cors({

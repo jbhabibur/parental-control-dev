@@ -26,7 +26,7 @@ export const env = {
   DATABASE_URL: process.env.DATABASE_URL,
   DIRECT_URL: process.env.DIRECT_URL,
 
-  REDIS_URL: process.env.REDIS_URL || "redis://localhost:6379",
+  REDIS_URL: (process.env.REDIS_URL || "").trim(),
 
   JWT_SECRET: process.env.JWT_SECRET,
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || "15m",
@@ -55,11 +55,11 @@ export const env = {
   CLOUDINARY_API_KEY: process.env.CLOUDINARY_API_KEY,
   CLOUDINARY_API_SECRET: process.env.CLOUDINARY_API_SECRET,
 
-  CLIENT_ORIGINS: (process.env.CLIENT_ORIGINS || "http://localhost:3000")
+  CLIENT_ORIGINS: (process.env.CLIENT_ORIGINS || "")
     .split(",")
     .map((origin) => origin.trim())
     .filter(Boolean),
-  FRONTEND_URL: process.env.FRONTEND_URL || "http://localhost:3000",
+  FRONTEND_URL: (process.env.FRONTEND_URL || "").trim(),
 };
 
 export default env;
