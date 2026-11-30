@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import * as Keychain from 'react-native-keychain';
-import { APP_THEMES } from '../../shared/theme';
-import type { AppThemeMode, AppThemeTokens } from '../../shared/theme';
+import { APP_THEMES } from '../../../shared/theme';
+import type { AppThemeMode, AppThemeTokens } from '../../../shared/theme';
 
 export type { AppThemeMode, AppThemeTokens };
 

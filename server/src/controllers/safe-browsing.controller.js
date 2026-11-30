@@ -1,6 +1,71 @@
 import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
 
+export const normalizeDomain = (rawInput = "") => {
+  try {
+    let val = String(rawInput || "").trim().toLowerCase();
+    if (!val) return "";
+    if (!val.startsWith("http://") && !val.startsWith("https://")) {
+      val = `https://${val}`;
+    }
+    const parsed = new URL(val);
+    return parsed.hostname.replace(/^www\./, "").replace(/\.$/, "");
+  } catch {
+    return String(rawInput || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, "")
+      .replace(/^www\./, "")
+      .split("/")[0]
+      .split(":")[0]
+      .replace(/\.$/, "");
+  }
+};
+
+// Always extract the main/registrable domain so DB rules stay consistent
+export const getMainDomain = (rawInput = "") => {
+  const host = normalizeDomain(rawInput);
+  if (!host) return "";
+  const parts = host.split(".").filter(Boolean);
+  if (parts.length <= 2) return host;
+
+  const lastTwo = parts.slice(-2).join(".");
+  const twoPartTlds = new Set([
+    "co.uk",
+    "org.uk",
+    "gov.uk",
+    "ac.uk",
+    "com.bd",
+    "org.bd",
+    "gov.bd",
+    "edu.bd",
+    "com.au",
+    "co.in",
+  ]);
+  if (twoPartTlds.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join(".");
+  }
+  return lastTwo;
+};
+
+export const isBlockedByParentPolicy = (domain, blockedDomains = []) => {
+  const target = normalizeDomain(domain);
+  if (!target || !Array.isArray(blockedDomains) || blockedDomains.length === 0) {
+    return false;
+  }
+  const targetMain = getMainDomain(target);
+
+  return blockedDomains.some((rawBlocked) => {
+    const blocked = getMainDomain(rawBlocked);
+    if (!blocked) return false;
+    return (
+      target === blocked ||
+      target.endsWith(`.${blocked}`) ||
+      targetMain === blocked
+    );
+  });
+};
+
 const buildDnsWireQuery = (domain) => {
   const header = Buffer.from("000101000001000000000000", "hex");
   const labelBuffers = [];
@@ -60,7 +125,7 @@ const isSinkholeValue = (value = "") => {
 const isWireDnsBlocked = (buf) => {
   if (!Buffer.isBuffer(buf) || buf.length < 12) return false;
   const rcode = buf.readUInt16BE(2) & 0x0f;
-  if (rcode === 3 || rcode === 5) return true; // NXDOMAIN or REFUSED
+  if (rcode === 3 || rcode === 5) return true;
 
   const qdCount = buf.readUInt16BE(4);
   const anCount = buf.readUInt16BE(6);
@@ -68,7 +133,7 @@ const isWireDnsBlocked = (buf) => {
 
   for (let i = 0; i < qdCount && offset < buf.length; i += 1) {
     const q = parseDnsName(buf, offset);
-    offset = q.nextOffset + 4; // QTYPE (2) + QCLASS (2)
+    offset = q.nextOffset + 4;
   }
 
   for (let i = 0; i < anCount && offset + 10 <= buf.length; i += 1) {
@@ -122,7 +187,6 @@ const queryDohBlockStatus = async (dohEndpoint, domain) => {
       }
     }
 
-    // Fallback to RFC 8484 DNS wireformat if server rejects application/dns-json
     if (!dohRes.ok && (dohRes.status === 400 || dohRes.status === 415)) {
       const wireQuery = buildDnsWireQuery(domain);
       dohRes = await fetch(dohEndpoint, {
@@ -142,30 +206,9 @@ const queryDohBlockStatus = async (dohEndpoint, domain) => {
 
     return false;
   } catch {
-    // Graceful fallback if local/ISP DoH endpoint is unreachable
     return false;
   } finally {
     clearTimeout(timeout);
-  }
-};
-
-export const normalizeDomain = (rawInput = "") => {
-  try {
-    let val = String(rawInput || "").trim().toLowerCase();
-    if (!val) return "";
-    if (!val.startsWith("http://") && !val.startsWith("https://")) {
-      val = `https://${val}`;
-    }
-    const parsed = new URL(val);
-    return parsed.hostname.replace(/^www\./, "");
-  } catch {
-    return String(rawInput || "")
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, "")
-      .replace(/^www\./, "")
-      .split("/")[0]
-      .split(":")[0];
   }
 };
 
@@ -184,19 +227,33 @@ export const buildSafeBrowsingPolicyPayload = async (childDeviceId) => {
     where: { childDeviceId, isActive: true },
     orderBy: { createdAt: "desc" },
   });
-  const rules = allActiveRules.filter(
+  const activeRules = allActiveRules.filter(
     (r) => !r.expiresAt || new Date(r.expiresAt) > now,
   );
 
-  const blockedDomains = rules
-    .filter((r) => r.ruleType === "BLOCK")
-    .map((r) => r.domain);
-  const allowedDomains = rules
-    .filter((r) => r.ruleType === "ALLOW")
-    .map((r) => r.domain);
-  const flaggedDomains = rules
-    .filter((r) => r.ruleType === "BLOCK" && r.category === "FLAGGED")
-    .map((r) => r.domain);
+  const normalizedRules = activeRules.map((r) => ({
+    ...r,
+    domain: getMainDomain(r.domain) || normalizeDomain(r.domain),
+    ruleType: r.ruleType === "ALLOW" ? "ALLOW" : "BLOCK",
+  }));
+
+  const blockedDomains = Array.from(
+    new Set(
+      normalizedRules
+        .filter((r) => r.ruleType === "BLOCK")
+        .map((r) => r.domain)
+        .filter(Boolean),
+    ),
+  );
+
+  const allowedDomains = Array.from(
+    new Set(
+      normalizedRules
+        .filter((r) => r.ruleType === "ALLOW")
+        .map((r) => r.domain)
+        .filter((d) => d && !isBlockedByParentPolicy(d, blockedDomains)),
+    ),
+  );
 
   const pendingWebRequests = await prisma.permissionRequest.findMany({
     where: {
@@ -215,18 +272,14 @@ export const buildSafeBrowsingPolicyPayload = async (childDeviceId) => {
     orderBy: { createdAt: "desc" },
   });
 
-  // Only custom domain rules + PowerDNS are active; keep empty array for client compatibility
-  const activeCategoryKeywords = [];
-
   return {
     config,
-    rules,
+    rules: normalizedRules,
     blockedDomains,
     allowedDomains,
-    flaggedDomains,
-    activeCategoryKeywords,
+    activeCategoryKeywords: [],
     pendingDomains: pendingWebRequests
-      .map((r) => r.packageName)
+      .map((r) => getMainDomain(r.packageName || r.appName || ""))
       .filter(Boolean),
     pendingRequests: pendingWebRequests,
   };
@@ -241,6 +294,7 @@ export const broadcastSafeBrowsingPolicy = async (req, childDevice) => {
       hardwareId: childDevice.hardwareId,
       ...policy,
     };
+
     io.to(`child:${childDevice.hardwareId}`).emit(
       "safe_browsing:policy_updated",
       payload,
@@ -258,25 +312,38 @@ export const broadcastSafeBrowsingPolicy = async (req, childDevice) => {
       const parentSummary = {
         deviceId: childDevice.id,
         safeSearchEnabled: Boolean(policy.config?.safeSearchEnabled ?? true),
-        externalBrowserProtection: Boolean(policy.config?.externalBrowserProtection ?? true),
-        blockExternalBrowsers: Boolean(policy.config?.blockExternalBrowsers ?? false),
-        blockIncognitoAndDoh: Boolean(policy.config?.blockIncognitoAndDoh ?? true),
-        blockVpnsAndProxies: Boolean(policy.config?.blockVpnsAndProxies ?? true),
+        externalBrowserProtection: Boolean(
+          policy.config?.externalBrowserProtection ?? true,
+        ),
+        blockExternalBrowsers: Boolean(
+          policy.config?.blockExternalBrowsers ?? false,
+        ),
+        blockIncognitoAndDoh: Boolean(
+          policy.config?.blockIncognitoAndDoh ?? true,
+        ),
+        blockVpnsAndProxies: Boolean(
+          policy.config?.blockVpnsAndProxies ?? true,
+        ),
         dohConfigured: Boolean(policy.config?.dohEndpoint),
         dotConfigured: Boolean(policy.config?.dotHostname),
         blockedDomainsCount: policy.blockedDomains.length,
         allowedDomainsCount: policy.allowedDomains.length,
         pendingRequestsCount: policy.pendingDomains.length,
       };
-      io.to(`parent:${childDevice.parentId}`).emit("parent:safe_browsing_updated", parentSummary);
-      io.to(`parent_${childDevice.parentId}`).emit("parent:safe_browsing_updated", parentSummary);
+      io.to(`parent:${childDevice.parentId}`).emit(
+        "parent:safe_browsing_updated",
+        parentSummary,
+      );
+      io.to(`parent_${childDevice.parentId}`).emit(
+        "parent:safe_browsing_updated",
+        parentSummary,
+      );
     }
   } catch (err) {
     console.warn("[SAFE BROWSING SOCKET WARN]:", err.message);
   }
 };
 
-// GET /api/safe-browsing/child-policy/:hardwareId
 export const getChildSafeBrowsingPolicy = async (req, res, next) => {
   try {
     const { hardwareId } = req.params;
@@ -307,7 +374,6 @@ export const getChildSafeBrowsingPolicy = async (req, res, next) => {
   }
 };
 
-// GET /api/safe-browsing/:deviceId/policy (Parent Auth)
 export const getParentSafeBrowsingPolicy = async (req, res, next) => {
   try {
     const { deviceId } = req.params;
@@ -325,21 +391,11 @@ export const getParentSafeBrowsingPolicy = async (req, res, next) => {
     }
 
     const policy = await buildSafeBrowsingPolicyPayload(device.id);
-    const pendingRequests = await prisma.permissionRequest.findMany({
-      where: {
-        childDeviceId: device.id,
-        type: "WEBSITE_ACCESS",
-        status: "PENDING",
-      },
-      orderBy: { createdAt: "desc" },
-    });
-
     return res.status(200).json({
       success: true,
       data: {
         device,
         ...policy,
-        pendingRequests,
       },
     });
   } catch (error) {
@@ -347,7 +403,6 @@ export const getParentSafeBrowsingPolicy = async (req, res, next) => {
   }
 };
 
-// PATCH /api/safe-browsing/:deviceId/config (Parent Auth)
 export const updateSafeBrowsingConfig = async (req, res, next) => {
   try {
     const { deviceId } = req.params;
@@ -441,40 +496,23 @@ export const updateSafeBrowsingConfig = async (req, res, next) => {
   }
 };
 
-export const syncBrowsingHistoryForDomain = async (
-  dbClient,
-  childDeviceId,
-  cleanDomain,
-  action,
-  category = "CUSTOM",
-) => {
-  if (!cleanDomain) return;
-  await dbClient.browsingHistory.updateMany({
-    where: {
-      childDeviceId,
-      OR: [
-        { domain: cleanDomain },
-        { domain: { endsWith: `.${cleanDomain}` } },
-      ],
-    },
-    data: { action, category },
-  });
-};
-
-// POST /api/safe-browsing/:deviceId/rules (Parent Auth)
+// Always persists MAIN DOMAIN in DB
 export const upsertWebsiteRule = async (req, res, next) => {
   try {
     const { deviceId } = req.params;
     const parentId = req.parent?.id || req.user?.id;
-    const { domain, ruleType = "BLOCK", category = "CUSTOM", historyId } = req.body;
+    const { domain, url, ruleType = "BLOCK", historyId } = req.body;
 
-    const cleanDomain = normalizeDomain(domain);
-    if (!cleanDomain || !cleanDomain.includes(".")) {
+    const mainDomain = getMainDomain(domain || url);
+    if (!mainDomain || !mainDomain.includes(".")) {
       return res.status(400).json({
         success: false,
         message: "Please provide a valid domain (e.g., example.com).",
       });
     }
+
+    const normalizedRuleType = ruleType === "ALLOW" ? "ALLOW" : "BLOCK";
+    const normalizedCategory = "CUSTOM";
 
     const device = await prisma.childDevice.findFirst({
       where: { id: deviceId, parentId },
@@ -486,75 +524,72 @@ export const upsertWebsiteRule = async (req, res, next) => {
       });
     }
 
-    const resolvedRuleType = ruleType === "ALLOW" ? "ALLOW" : "BLOCK";
+    const existingRules = await prisma.websiteRule.findMany({
+      where: { childDeviceId: device.id },
+    });
+    const duplicateIds = existingRules
+      .filter((r) => {
+        const norm = normalizeDomain(r.domain);
+        return (
+          norm !== mainDomain &&
+          (getMainDomain(norm) === mainDomain || norm.endsWith(`.${mainDomain}`))
+        );
+      })
+      .map((r) => r.id);
+
+    if (duplicateIds.length > 0) {
+      await prisma.websiteRule.deleteMany({
+        where: { id: { in: duplicateIds }, childDeviceId: device.id },
+      });
+    }
 
     const rule = await prisma.websiteRule.upsert({
       where: {
         childDeviceId_domain: {
           childDeviceId: device.id,
-          domain: cleanDomain,
+          domain: mainDomain,
         },
       },
       update: {
-        ruleType: resolvedRuleType,
-        category,
+        ruleType: normalizedRuleType,
+        category: normalizedCategory,
         isActive: true,
-        expiresAt: null,
       },
       create: {
         childDeviceId: device.id,
-        domain: cleanDomain,
-        ruleType: resolvedRuleType,
-        category,
+        domain: mainDomain,
+        ruleType: normalizedRuleType,
+        category: normalizedCategory,
         isActive: true,
       },
     });
 
     const nextHistoryAction =
-      category === "FLAGGED"
-        ? "FLAGGED"
-        : resolvedRuleType === "ALLOW"
-          ? "ALLOWED"
-          : "BLOCKED";
-
-    // Synchronize ALL browsing history entries for this domain & its subdomains
-    await syncBrowsingHistoryForDomain(
-      prisma,
-      device.id,
-      cleanDomain,
-      nextHistoryAction,
-      category,
-    );
+      normalizedRuleType === "ALLOW" ? "ALLOWED" : "BLOCKED";
 
     if (historyId) {
       await prisma.browsingHistory.updateMany({
         where: { id: String(historyId), childDeviceId: device.id },
-        data: { action: nextHistoryAction, category },
+        data: { action: nextHistoryAction, category: normalizedCategory },
       });
-    } else if (category === "FLAGGED") {
-      const existingFlagged = await prisma.browsingHistory.findFirst({
-        where: { childDeviceId: device.id, domain: cleanDomain },
-      });
-      if (!existingFlagged) {
-        await prisma.browsingHistory.create({
-          data: {
-            childDeviceId: device.id,
-            url: `https://${cleanDomain}`,
-            domain: cleanDomain,
-            title: cleanDomain,
-            browserApp: "com.safebrowser",
-            action: "FLAGGED",
-            category: "FLAGGED",
-          },
-        });
-      }
     }
+
+    await prisma.browsingHistory.updateMany({
+      where: {
+        childDeviceId: device.id,
+        OR: [
+          { domain: mainDomain },
+          { domain: { endsWith: `.${mainDomain}` } },
+        ],
+      },
+      data: { action: nextHistoryAction, category: normalizedCategory },
+    });
 
     await broadcastSafeBrowsingPolicy(req, device);
 
     return res.status(200).json({
       success: true,
-      message: `${cleanDomain} marked as ${rule.ruleType}.`,
+      message: `${mainDomain} marked as ${rule.ruleType}.`,
       data: rule,
     });
   } catch (error) {
@@ -562,7 +597,6 @@ export const upsertWebsiteRule = async (req, res, next) => {
   }
 };
 
-// DELETE /api/safe-browsing/:deviceId/rules/:ruleId (Parent Auth)
 export const deleteWebsiteRule = async (req, res, next) => {
   try {
     const { deviceId, ruleId } = req.params;
@@ -578,36 +612,21 @@ export const deleteWebsiteRule = async (req, res, next) => {
       });
     }
 
-    const existingRule = await prisma.websiteRule.findFirst({
-      where: { id: ruleId, childDeviceId: device.id },
-    });
-
     await prisma.websiteRule.deleteMany({
       where: { id: ruleId, childDeviceId: device.id },
     });
-
-    if (existingRule?.domain) {
-      await syncBrowsingHistoryForDomain(
-        prisma,
-        device.id,
-        existingRule.domain,
-        "ALLOWED",
-        "CUSTOM",
-      );
-    }
 
     await broadcastSafeBrowsingPolicy(req, device);
 
     return res.status(200).json({
       success: true,
-      message: "Website rule removed and domain unblocked.",
+      message: "Website rule removed.",
     });
   } catch (error) {
     next(error);
   }
 };
 
-// POST /api/safe-browsing/history (Child / SafeBrowser)
 export const logBrowsingHistory = async (req, res, next) => {
   try {
     const {
@@ -617,7 +636,6 @@ export const logBrowsingHistory = async (req, res, next) => {
       title,
       browserApp = "com.safebrowser",
       action = "ALLOWED",
-      category,
     } = req.body;
 
     if (!url || (!hardwareId && !childDeviceId)) {
@@ -638,11 +656,8 @@ export const logBrowsingHistory = async (req, res, next) => {
       });
     }
 
-    const domain = normalizeDomain(url) || "unknown";
-    const resolvedCategory = category || "GENERAL";
-    const validAction = ["ALLOWED", "BLOCKED", "FLAGGED"].includes(action)
-      ? action
-      : "ALLOWED";
+    const domain = getMainDomain(url) || normalizeDomain(url) || "unknown";
+    const validAction = action === "BLOCKED" ? "BLOCKED" : "ALLOWED";
 
     const entry = await prisma.browsingHistory.create({
       data: {
@@ -652,7 +667,7 @@ export const logBrowsingHistory = async (req, res, next) => {
         title: title ? String(title).slice(0, 200) : domain,
         browserApp,
         action: validAction,
-        category: resolvedCategory,
+        category: "CUSTOM",
       },
     });
 
@@ -672,7 +687,7 @@ export const logBrowsingHistory = async (req, res, next) => {
         eventPayload,
       );
 
-      if (validAction === "BLOCKED" || validAction === "FLAGGED") {
+      if (validAction === "BLOCKED") {
         io.to(`parent:${child.parentId}`).emit(
           "safe_browsing:website_alert",
           eventPayload,
@@ -693,7 +708,6 @@ export const logBrowsingHistory = async (req, res, next) => {
   }
 };
 
-// GET /api/safe-browsing/:deviceId/history (Parent Auth)
 export const getBrowsingHistory = async (req, res, next) => {
   try {
     const { deviceId } = req.params;
@@ -712,7 +726,7 @@ export const getBrowsingHistory = async (req, res, next) => {
     }
 
     const where = { childDeviceId: device.id };
-    if (action && ["ALLOWED", "BLOCKED", "FLAGGED"].includes(String(action))) {
+    if (action && ["ALLOWED", "BLOCKED"].includes(String(action))) {
       where.action = String(action);
     }
     if (search && String(search).trim()) {
@@ -739,7 +753,7 @@ export const getBrowsingHistory = async (req, res, next) => {
   }
 };
 
-// POST /api/safe-browsing/dns-check (Child / SafeBrowser PowerDNS + Policy Evaluation)
+// Parent block first -> explicit allow -> DNS last
 export const checkDnsAndUrlPolicy = async (req, res, next) => {
   try {
     const { hardwareId, url } = req.body;
@@ -765,28 +779,21 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
     const policy = await buildSafeBrowsingPolicyPayload(child.id);
     const { config, blockedDomains, allowedDomains } = policy;
 
-    // ─── BLOCK CHECK MUST RUN FIRST ───
-    // A specific block rule must always override a broader allow rule.
-    // e.g., if "example.com" is ALLOWED but "bad.example.com" is BLOCKED,
-    // the block must win. Check blocked BEFORE allowed.
-    const isExplicitlyBlocked = blockedDomains.some(
-      (d) => domain === d || domain.endsWith(`.${d}`),
-    );
-    if (isExplicitlyBlocked) {
+    if (isBlockedByParentPolicy(domain, blockedDomains)) {
       return res.status(200).json({
         success: true,
         allowed: false,
-        domain,
+        domain: getMainDomain(domain) || domain,
         category: "CUSTOM_BLOCK",
         reason: "Blocked by Parent Website Restrictions",
         dnsProvider: config.dnsProvider,
       });
     }
 
-    // ─── ALLOW CHECK AFTER BLOCK ───
-    const isExplicitlyAllowed = allowedDomains.some(
-      (d) => domain === d || domain.endsWith(`.${d}`),
-    );
+    const isExplicitlyAllowed = allowedDomains.some((d) => {
+      const mainD = getMainDomain(d);
+      return domain === mainD || domain.endsWith(`.${mainD}`);
+    });
     if (isExplicitlyAllowed) {
       return res.status(200).json({
         success: true,
@@ -797,11 +804,9 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
       });
     }
 
-    // ISP PowerDNS DoH query if dohEndpoint is configured
     if (config.dohEndpoint) {
       const isBlocked = await queryDohBlockStatus(config.dohEndpoint, domain);
       if (isBlocked) {
-        console.log(`[DoH] Blocked domain=${domain} endpoint=${config.dohEndpoint}`);
         return res.status(200).json({
           success: true,
           allowed: false,
@@ -825,7 +830,6 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
   }
 };
 
-// POST /api/safe-browsing/:deviceId/test-dns (Parent Auth)
 export const testPowerDnsConnection = async (req, res, next) => {
   try {
     const { deviceId } = req.params;
@@ -861,9 +865,7 @@ export const testPowerDnsConnection = async (req, res, next) => {
         signal: controller.signal,
       });
 
-      // Fallback to RFC 8484 DNS wireformat if server rejects application/dns-json
       if (!dohRes.ok && (dohRes.status === 400 || dohRes.status === 415)) {
-        // Minimal DNS query for example.com (type A, class IN)
         const wireQuery = Buffer.from(
           "000101000001000000000000076578616d706c6503636f6d0000010001",
           "hex",

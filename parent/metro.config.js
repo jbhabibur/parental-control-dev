@@ -40,14 +40,49 @@ syncServerConfigFromRootEnv();
 // ── Shared folder for global theme tokens ──
 const sharedRoot = path.resolve(__dirname, '../shared');
 
+
 const config = {
+  projectRoot: __dirname,
+
   watchFolders: [sharedRoot],
+
   resolver: {
-    extraNodeModules: {
-      '@shared': sharedRoot,
+    resolveRequest: (context, moduleName, platform) => {
+      if (
+        moduleName === '@shared' ||
+        moduleName.startsWith('@shared/')
+      ) {
+        const relativePath =
+          moduleName === '@shared'
+            ? ''
+            : moduleName.slice('@shared/'.length);
+
+        const absolutePath = path.resolve(
+          sharedRoot,
+          relativePath
+        );
+
+        return context.resolveRequest(
+          context,
+          absolutePath,
+          platform
+        );
+      }
+
+      return context.resolveRequest(
+        context,
+        moduleName,
+        platform
+      );
     },
+
     sourceExts: ['tsx', 'ts', 'jsx', 'js', 'json'],
   },
 };
 
-module.exports = mergeConfig(getDefaultConfig(__dirname), config);
+module.exports = mergeConfig(
+  getDefaultConfig(__dirname),
+  config
+);
+
+

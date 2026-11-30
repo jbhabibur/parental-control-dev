@@ -24,10 +24,54 @@ interface HistoryEntry {
   domain: string;
   title?: string;
   browserApp: string;
-  action: 'ALLOWED' | 'BLOCKED' | 'FLAGGED';
-  category?: string;
+  action: 'ALLOWED' | 'BLOCKED';
   visitedAt: string;
 }
+
+const normalizeHost = (raw = ''): string => {
+  try {
+    let val = String(raw || '').trim().toLowerCase();
+    if (!val) return '';
+    if (!val.startsWith('http://') && !val.startsWith('https://')) {
+      val = `https://${val}`;
+    }
+    return new URL(val).hostname.replace(/^www\./, '').replace(/\.$/, '');
+  } catch {
+    return String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/^www\./, '')
+      .split('/')[0]
+      .split(':')[0]
+      .replace(/\.$/, '');
+  }
+};
+
+const toMainDomain = (raw = ''): string => {
+  const host = normalizeHost(raw);
+  if (!host) return '';
+  const parts = host.split('.').filter(Boolean);
+  if (parts.length <= 2) return host;
+
+  const lastTwo = parts.slice(-2).join('.');
+  const twoPartTlds = new Set([
+    'co.uk',
+    'org.uk',
+    'gov.uk',
+    'ac.uk',
+    'com.bd',
+    'org.bd',
+    'gov.bd',
+    'edu.bd',
+    'com.au',
+    'co.in',
+  ]);
+  if (twoPartTlds.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return lastTwo;
+};
 
 export default function BrowsingHistoryScreen({
   navigation,
@@ -38,8 +82,9 @@ export default function BrowsingHistoryScreen({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
-  const [filter, setFilter] = useState<'ALL' | 'ALLOWED' | 'BLOCKED' | 'FLAGGED'>('ALL');
+  const [filter, setFilter] = useState<'ALL' | 'ALLOWED' | 'BLOCKED'>('ALL');
   const [search, setSearch] = useState('');
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const fetchHistory = useCallback(async () => {
     try {
@@ -60,66 +105,80 @@ export default function BrowsingHistoryScreen({
 
   useEffect(() => {
     fetchHistory();
+
     const handleNewHistory = (payload: any) => {
       if (payload?.deviceId === device.id && payload?.entry) {
-        setEntries(prev => [payload.entry, ...prev]);
+        setEntries(prev => {
+          const withoutDup = prev.filter(item => item.id !== payload.entry.id);
+          return [payload.entry, ...withoutDup];
+        });
       }
     };
-    const handlePolicyUpdated = (payload: any) => {
+
+    const handlePolicySync = (payload: any) => {
       if (payload?.deviceId === device.id) {
         fetchHistory();
       }
     };
+
     socket.on('safe_browsing:history_logged', handleNewHistory);
-    socket.on('parent:safe_browsing_updated', handlePolicyUpdated);
+    socket.on('safe_browsing:website_alert', handleNewHistory);
+    socket.on('parent:safe_browsing_updated', handlePolicySync);
+
     return () => {
       socket.off('safe_browsing:history_logged', handleNewHistory);
-      socket.off('parent:safe_browsing_updated', handlePolicyUpdated);
+      socket.off('safe_browsing:website_alert', handleNewHistory);
+      socket.off('parent:safe_browsing_updated', handlePolicySync);
     };
   }, [device.id, fetchHistory]);
 
   const handleToggleRule = async (
-    domain: string,
-    action: 'ALLOW' | 'BLOCK' | 'FLAG',
+    rawDomain: string,
+    action: 'ALLOW' | 'BLOCK',
     historyId?: string,
+    rawUrl?: string,
   ) => {
-    const ruleType = action === 'ALLOW' ? 'ALLOW' : 'BLOCK';
-    const category = action === 'FLAG' ? 'FLAGGED' : 'CUSTOM';
-    const cleanTarget = domain.trim().toLowerCase().replace(/^www\./, '');
+    const mainDomain = toMainDomain(rawDomain || rawUrl || '');
+    if (!mainDomain || !mainDomain.includes('.')) {
+      Alert.alert('Invalid Domain', 'Could not determine a valid main domain.');
+      return;
+    }
+
+    const nextAction: 'ALLOWED' | 'BLOCKED' =
+      action === 'ALLOW' ? 'ALLOWED' : 'BLOCKED';
+    const actionKey = `${historyId || mainDomain}:${action}`;
+    setBusyKey(actionKey);
+
     try {
       await apiClient.post(`/safe-browsing/${device.id}/rules`, {
-        domain,
-        ruleType,
-        category,
+        domain: mainDomain,
+        ruleType: action,
+        category: 'CUSTOM',
         historyId,
       });
-      const nextAction =
-        action === 'FLAG'
-          ? 'FLAGGED'
-          : action === 'ALLOW'
-            ? 'ALLOWED'
-            : 'BLOCKED';
+
       setEntries(prev =>
         prev.map(e => {
-          const entryDomain = e.domain.trim().toLowerCase().replace(/^www\./, '');
-          const isMatch =
-            e.id === historyId ||
-            entryDomain === cleanTarget ||
-            entryDomain.endsWith(`.${cleanTarget}`);
-          return isMatch ? { ...e, action: nextAction, category } : e;
+          const entryMain = toMainDomain(e.domain || e.url);
+          const entryHost = normalizeHost(e.domain || e.url);
+          const matchesDomain =
+            entryMain === mainDomain || entryHost.endsWith(`.${mainDomain}`);
+          return matchesDomain ? { ...e, action: nextAction } : e;
         }),
       );
+
       Alert.alert(
         'Updated ✅',
-        `${domain} is now ${
-          action === 'FLAG' ? 'FLAGGED' : action === 'BLOCK' ? 'BLOCKED' : 'ALLOWED'
-        }.`,
+        `${mainDomain} is now ${action === 'BLOCK' ? 'BLOCKED' : 'ALLOWED'}.`,
       );
     } catch (err: any) {
+      await fetchHistory();
       Alert.alert(
         'Error',
         err?.response?.data?.message || 'Could not update domain rule.',
       );
+    } finally {
+      setBusyKey(null);
     }
   };
 
@@ -172,7 +231,7 @@ export default function BrowsingHistoryScreen({
         />
 
         <View style={styles.tabRow}>
-          {(['ALL', 'BLOCKED', 'ALLOWED', 'FLAGGED'] as const).map(tab => (
+          {(['ALL', 'BLOCKED', 'ALLOWED'] as const).map(tab => (
             <TouchableOpacity
               key={tab}
               style={[styles.tabBtn, filter === tab && styles.tabBtnActive]}
@@ -206,44 +265,30 @@ export default function BrowsingHistoryScreen({
         }
         renderItem={({ item }) => {
           const isBlocked = item.action === 'BLOCKED';
-          const isFlagged = item.action === 'FLAGGED';
+          const mainDomain =
+            toMainDomain(item.domain || item.url) || item.domain;
+          const isRowBusy = Boolean(busyKey?.startsWith(`${item.id}:`));
+
           return (
             <View style={styles.card}>
               <View style={styles.cardTop}>
                 <Text style={styles.domainText} numberOfLines={1}>
-                  {item.domain}
+                  {mainDomain}
                 </Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  {item.category === 'POWERDNS_RPZ' && (
-                    <View style={[styles.badge, { backgroundColor: '#EFF6FF' }]}>
-                      <Text style={[styles.badgeText, { color: '#1D4ED8' }]}>
-                        PowerDNS
-                      </Text>
-                    </View>
-                  )}
-                  <View
+                <View
+                  style={[
+                    styles.badge,
+                    isBlocked ? styles.badgeBlocked : styles.badgeAllowed,
+                  ]}
+                >
+                  <Text
                     style={[
-                      styles.badge,
-                      isBlocked
-                        ? styles.badgeBlocked
-                        : isFlagged
-                        ? styles.badgeFlagged
-                        : styles.badgeAllowed,
+                      styles.badgeText,
+                      { color: isBlocked ? '#B91C1C' : '#047857' },
                     ]}
                   >
-                    <Text
-                      style={[
-                        styles.badgeText,
-                        isBlocked
-                          ? { color: '#B91C1C' }
-                          : isFlagged
-                          ? { color: '#B45309' }
-                          : { color: '#047857' },
-                      ]}
-                    >
-                      {item.action}
-                    </Text>
-                  </View>
+                    {item.action}
+                  </Text>
                 </View>
               </View>
 
@@ -256,12 +301,15 @@ export default function BrowsingHistoryScreen({
                   {item.browserApp === 'com.safebrowser'
                     ? '🛡️ SafeBrowser'
                     : `🌐 ${item.browserApp}`}{' '}
-                  • {new Date(item.visitedAt).toLocaleTimeString()}
+                  - {new Date(item.visitedAt).toLocaleTimeString()}
                 </Text>
                 <View style={styles.quickActionsRow}>
                   <TouchableOpacity
                     style={[styles.quickBtn, { backgroundColor: '#ECFDF5' }]}
-                    onPress={() => handleToggleRule(item.domain, 'ALLOW', item.id)}
+                    disabled={isRowBusy}
+                    onPress={() =>
+                      handleToggleRule(item.domain, 'ALLOW', item.id, item.url)
+                    }
                   >
                     <Text style={[styles.quickBtnText, { color: '#059669' }]}>
                       Allow
@@ -269,18 +317,13 @@ export default function BrowsingHistoryScreen({
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.quickBtn, { backgroundColor: '#FEF2F2' }]}
-                    onPress={() => handleToggleRule(item.domain, 'BLOCK', item.id)}
+                    disabled={isRowBusy}
+                    onPress={() =>
+                      handleToggleRule(item.domain, 'BLOCK', item.id, item.url)
+                    }
                   >
                     <Text style={[styles.quickBtnText, { color: '#DC2626' }]}>
                       Block
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.quickBtn, { backgroundColor: '#FEF3C7' }]}
-                    onPress={() => handleToggleRule(item.domain, 'FLAG', item.id)}
-                  >
-                    <Text style={[styles.quickBtnText, { color: '#B45309' }]}>
-                      Flag
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -361,7 +404,6 @@ const styles = StyleSheet.create({
   domainText: { fontSize: 15, fontWeight: '800', color: '#0F172A', flex: 1 },
   badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
   badgeBlocked: { backgroundColor: '#FEE2E2' },
-  badgeFlagged: { backgroundColor: '#FEF3C7' },
   badgeAllowed: { backgroundColor: '#D1FAE5' },
   badgeText: { fontSize: 10.5, fontWeight: '800' },
   urlText: { fontSize: 12, color: '#64748B', marginBottom: 8 },
@@ -372,6 +414,6 @@ const styles = StyleSheet.create({
   },
   metaText: { fontSize: 11.5, color: '#475569', fontWeight: '600', flex: 1 },
   quickActionsRow: { flexDirection: 'row', gap: 6 },
-  quickBtn: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: 7 },
+  quickBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7 },
   quickBtnText: { fontSize: 11.5, fontWeight: '800' },
 });

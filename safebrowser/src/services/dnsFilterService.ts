@@ -40,7 +40,7 @@ export const normalizeDomain = (rawInput: string): string => {
       val = `https://${val}`;
     }
     const parsed = new URL(val);
-    return parsed.hostname.replace(/^www\./, '');
+    return parsed.hostname.replace(/^www\./, '').replace(/\.$/, '');
   } catch {
     return rawInput
       .trim()
@@ -48,14 +48,56 @@ export const normalizeDomain = (rawInput: string): string => {
       .replace(/^https?:\/\//, '')
       .replace(/^www\./, '')
       .split('/')[0]
-      .split(':')[0];
+      .split(':')[0]
+      .replace(/\.$/, '');
   }
 };
 
-/**
- * Browser Engine + Network Protection:
- * Converts raw user input (search query or URL) into a SafeSearch-enforced HTTPS URL.
- */
+export const getMainDomain = (rawInput: string): string => {
+  const host = normalizeDomain(rawInput);
+  if (!host) return '';
+  const parts = host.split('.').filter(Boolean);
+  if (parts.length <= 2) return host;
+
+  const lastTwo = parts.slice(-2).join('.');
+  const twoPartTlds = new Set([
+    'co.uk',
+    'org.uk',
+    'gov.uk',
+    'ac.uk',
+    'com.bd',
+    'org.bd',
+    'gov.bd',
+    'edu.bd',
+    'com.au',
+    'co.in',
+  ]);
+  if (twoPartTlds.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return lastTwo;
+};
+
+export const isParentBlocked = (
+  domain: string,
+  blockedDomains: string[] = [],
+): boolean => {
+  const target = normalizeDomain(domain);
+  if (!target || !Array.isArray(blockedDomains) || blockedDomains.length === 0) {
+    return false;
+  }
+  const targetMain = getMainDomain(target);
+  return blockedDomains.some(rawBlocked => {
+    const blocked = getMainDomain(rawBlocked);
+    if (!blocked) return false;
+    return (
+      target === blocked ||
+      target.endsWith(`.${blocked}`) ||
+      targetMain === blocked
+    );
+  });
+};
+
 export const buildSafeUrlFromInput = (
   rawInput: string,
   safeSearchEnabled: boolean,
@@ -70,7 +112,7 @@ export const buildSafeUrlFromInput = (
 
   let targetUrl = looksLikeUrl
     ? trimmed.startsWith('http://') || trimmed.startsWith('https://')
-      ? trimmed.replace(/^http:\/\//i, 'https://') // HTTPS-first Network Protection
+      ? trimmed.replace(/^http:\/\//i, 'https://')
       : `https://${trimmed}`
     : `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
 
@@ -117,9 +159,6 @@ const BYPASS_PROXY_DOMAINS = [
   'proxify.com',
 ];
 
-/**
- * Layer 1 (Local Instant URL Filter) + Layer 2 (Network Protection IP/Scheme/Proxy/AMP Guard)
- */
 export const evaluateUrlLocally = (
   url: string,
   policy: SafeBrowsingPolicyData | null,
@@ -145,11 +184,20 @@ export const evaluateUrlLocally = (
 
   const domain = normalizeDomain(url);
   if (!domain) return { allowed: true, domain: '' };
+  const mainDomain = getMainDomain(domain) || domain;
+
+  // 1. HIGHEST PRIORITY: Parent blocked main domain / subdomain
+  if (policy && isParentBlocked(domain, policy.blockedDomains)) {
+    return {
+      allowed: false,
+      domain: mainDomain,
+      category: 'CUSTOM_BLOCK',
+      reason: `${mainDomain} is blocked by Parent Website Restrictions.`,
+    };
+  }
 
   const blockProxies = policy?.config?.blockVpnsAndProxies !== false;
-
   if (blockProxies) {
-    // Block raw IPv4 & IPv6 literal browsing
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(domain) || domain.startsWith('[')) {
       return {
         allowed: false,
@@ -159,7 +207,6 @@ export const evaluateUrlLocally = (
       };
     }
 
-    // Block web proxies, translation proxies & cache bypasses
     if (
       BYPASS_PROXY_DOMAINS.some(
         p => domain === p || domain.endsWith(`.${p}`),
@@ -172,79 +219,24 @@ export const evaluateUrlLocally = (
         reason: `Proxy / Cache bypass site (${domain}) is blocked by Parent.`,
       };
     }
-
-    // Inspect Google AMP / ampproject embedded target domain
-    const ampMatch = url.match(
-      /(?:\/amp\/s\/|cdn\.ampproject\.org\/c\/s\/)([^/?#\s]+)/i,
-    );
-    if (ampMatch && ampMatch[1]) {
-      const innerDomain = normalizeDomain(ampMatch[1]);
-      if (innerDomain && innerDomain !== domain) {
-        const innerCheck = evaluateUrlLocally(`https://${innerDomain}`, policy);
-        if (!innerCheck.allowed) {
-          return innerCheck;
-        }
-      }
-    }
   }
 
   if (!policy) return { allowed: true, domain };
 
-  // ─── BLOCK CHECK MUST RUN FIRST ───
-  // A specific block rule must always override a broader allow rule.
-  // e.g., if "example.com" is ALLOWED but "bad.example.com" is BLOCKED,
-  // the block must win. Check blocked BEFORE allowed.
+  // 2. Parent allowed main domain
   if (
-    policy.blockedDomains.some(d => domain === d || domain.endsWith(`.${d}`))
-  ) {
-    return {
-      allowed: false,
-      domain,
-      category: 'CUSTOM_BLOCK',
-      reason: `${domain} is blocked by Parent Website Restrictions.`,
-    };
-  }
-
-  // ─── ALLOW CHECK AFTER BLOCK ───
-  const isYouTubeAllowed = policy.allowedDomains.some(
-    d => d === 'youtube.com' || d.endsWith('.youtube.com'),
-  );
-  const youtubeCompanionDomains = [
-    'youtu.be',
-    'youtube-nocookie.com',
-    'googlevideo.com',
-    'ytimg.com',
-    'ggpht.com',
-  ];
-
-  if (
-    policy.allowedDomains.some(d => domain === d || domain.endsWith(`.${d}`)) ||
-    (isYouTubeAllowed &&
-      youtubeCompanionDomains.some(
-        d => domain === d || domain.endsWith(`.${d}`),
-      ))
+    policy.allowedDomains.some(d => {
+      const allowedMain = getMainDomain(d);
+      return domain === allowedMain || domain.endsWith(`.${allowedMain}`);
+    })
   ) {
     return { allowed: true, domain };
-  }
-
-  const matchedKw = policy.activeCategoryKeywords.find(
-    kw => domain.includes(kw) || lower.includes(kw),
-  );
-  if (matchedKw) {
-    return {
-      allowed: false,
-      domain,
-      category: 'PROHIBITED_CATEGORY',
-      reason: `Blocked prohibited content category (${domain}).`,
-    };
   }
 
   return { allowed: true, domain };
 };
 
-/**
- * Layer 3: PowerDNS / DoH Backend Verification
- */
+// 3. DNS / PowerDNS runs strictly LAST
 export const verifyWithPowerDnsBackend = async (
   hardwareId: string,
   url: string,
@@ -263,8 +255,6 @@ export const verifyWithPowerDnsBackend = async (
         reason: res.data.reason,
       };
     }
-  } catch {
-    // Graceful offline fallback handled by evaluateUrlLocally
-  }
+  } catch { }
   return { allowed: true, domain };
 };

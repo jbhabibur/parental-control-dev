@@ -4,7 +4,6 @@ import {
   Text,
   ScrollView,
   TouchableOpacity,
-  Switch,
   TextInput,
   ActivityIndicator,
   Alert,
@@ -63,6 +62,51 @@ interface WebsiteRequestItem {
   reason?: string;
   createdAt: string;
 }
+
+const normalizeHost = (raw = ''): string => {
+  try {
+    let val = String(raw || '').trim().toLowerCase();
+    if (!val) return '';
+    if (!val.startsWith('http://') && !val.startsWith('https://')) {
+      val = `https://${val}`;
+    }
+    return new URL(val).hostname.replace(/^www\./, '').replace(/\.$/, '');
+  } catch {
+    return String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/^www\./, '')
+      .split('/')[0]
+      .split(':')[0]
+      .replace(/\.$/, '');
+  }
+};
+
+const toMainDomain = (raw = ''): string => {
+  const host = normalizeHost(raw);
+  if (!host) return '';
+  const parts = host.split('.').filter(Boolean);
+  if (parts.length <= 2) return host;
+
+  const lastTwo = parts.slice(-2).join('.');
+  const twoPartTlds = new Set([
+    'co.uk',
+    'org.uk',
+    'gov.uk',
+    'ac.uk',
+    'com.bd',
+    'org.bd',
+    'gov.bd',
+    'edu.bd',
+    'com.au',
+    'co.in',
+  ]);
+  if (twoPartTlds.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return lastTwo;
+};
 
 function AnimatedSectionCard({
   children,
@@ -132,6 +176,7 @@ function AnimatedRuleRow({
   }, [anim, index]);
 
   const isAllow = rule.ruleType === 'ALLOW';
+  const displayDomain = toMainDomain(rule.domain) || rule.domain;
 
   return (
     <Animated.View
@@ -153,50 +198,28 @@ function AnimatedRuleRow({
       <View
         style={[
           styles.ruleDot,
-          {
-            backgroundColor: isAllow
-              ? '#10B981'
-              : rule.category === 'FLAGGED'
-                ? '#F59E0B'
-                : '#EF4444',
-          },
+          { backgroundColor: isAllow ? '#10B981' : '#EF4444' },
         ]}
       />
       <View style={{ flex: 1 }}>
-        <Text style={styles.ruleDomain}>{rule.domain}</Text>
+        <Text style={styles.ruleDomain}>{displayDomain}</Text>
         <View style={styles.badgeRow}>
           <View
             style={[
               styles.rulePill,
-              {
-                backgroundColor: isAllow
-                  ? '#ECFDF5'
-                  : rule.category === 'FLAGGED'
-                    ? '#FEF3C7'
-                    : '#FEF2F2',
-              },
+              { backgroundColor: isAllow ? '#ECFDF5' : '#FEF2F2' },
             ]}
           >
             <Text
               style={[
                 styles.ruleBadge,
-                {
-                  color: isAllow
-                    ? '#059669'
-                    : rule.category === 'FLAGGED'
-                      ? '#B45309'
-                      : '#DC2626',
-                },
+                { color: isAllow ? '#059669' : '#DC2626' },
               ]}
             >
-              {isAllow
-                ? 'ALLOWED'
-                : rule.category === 'FLAGGED'
-                  ? 'FLAGGED'
-                  : 'BLOCKED'}
+              {isAllow ? 'ALLOWED' : 'BLOCKED'}
             </Text>
           </View>
-          <Text style={styles.ruleCategory}>{rule.category || 'CUSTOM'}</Text>
+          <Text style={styles.ruleCategory}>MAIN DOMAIN</Text>
         </View>
       </View>
       <TouchableOpacity
@@ -269,7 +292,6 @@ export default function WebsiteRestrictionsScreen({
     () => cachedPolicy?.config?.dotHostname || '',
   );
   const [respondingId, setRespondingId] = useState<string | null>(null);
-  const [modeTrackWidth, setModeTrackWidth] = useState(0);
   const [dnsTestResult, setDnsTestResult] = useState<{
     ok: boolean;
     message: string;
@@ -278,7 +300,6 @@ export default function WebsiteRestrictionsScreen({
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const scrollViewRef = useRef<any>(null);
-  const dnsCardYRef = useRef<number>(0);
   const isFetchingRef = useRef<boolean>(false);
   const isFocusedRef = useRef<boolean>(false);
   const hasConnectedOnceRef = useRef<boolean>(socket.connected);
@@ -346,7 +367,7 @@ export default function WebsiteRestrictionsScreen({
           Alert.alert(
             'Load Failed',
             err?.response?.data?.message ||
-              'Could not load Safe Browsing policy.',
+            'Could not load Safe Browsing policy.',
           );
         }
       } finally {
@@ -383,7 +404,6 @@ export default function WebsiteRestrictionsScreen({
     return () => sub.remove();
   }, [fetchPolicy]);
 
-  // Fallback polling ONLY when socket is disconnected
   useEffect(() => {
     if (isSocketConnected) return;
     const timer = setInterval(() => {
@@ -416,11 +436,17 @@ export default function WebsiteRestrictionsScreen({
     };
 
     const handleNewReq = (payload: any) => {
-      if (
-        payload?.request?.type === 'WEBSITE_ACCESS' &&
-        (payload?.device?.id === device.id ||
-          payload?.request?.childDeviceId === device.id)
-      ) {
+      const incomingReq = payload?.request || payload;
+      const reqDeviceId =
+        payload?.device?.id ||
+        payload?.deviceId ||
+        incomingReq?.childDeviceId;
+
+      if (reqDeviceId === device.id && incomingReq?.id) {
+        setPendingRequests(prev => {
+          if (prev.some(r => r.id === incomingReq.id)) return prev;
+          return [incomingReq, ...prev];
+        });
         fetchPolicy({ silent: true });
       }
     };
@@ -444,30 +470,19 @@ export default function WebsiteRestrictionsScreen({
     socket.on('connect', handleSocketConnect);
     socket.on('disconnect', handleSocketDisconnect);
     socket.on('parent:permission_request', handleNewReq);
+    socket.on('WEBSITE_ACCESS_REQUESTED', handleNewReq);
     socket.on('parent:permission_request_updated', handleReqUpdated);
     socket.on('parent:safe_browsing_updated', handleSafeBrowsingUpdated);
+
     return () => {
       socket.off('connect', handleSocketConnect);
       socket.off('disconnect', handleSocketDisconnect);
       socket.off('parent:permission_request', handleNewReq);
+      socket.off('WEBSITE_ACCESS_REQUESTED', handleNewReq);
       socket.off('parent:permission_request_updated', handleReqUpdated);
       socket.off('parent:safe_browsing_updated', handleSafeBrowsingUpdated);
     };
   }, [device.id, fetchPolicy]);
-
-  const updateConfigField = async (patch: Partial<SafeBrowsingConfig>) => {
-    const prev = { ...config };
-    setConfig({ ...config, ...patch });
-    try {
-      await apiClient.patch(`/safe-browsing/${device.id}/config`, patch);
-    } catch (err: any) {
-      setConfig(prev);
-      Alert.alert(
-        'Update Failed',
-        err?.response?.data?.message || 'Could not update setting.',
-      );
-    }
-  };
 
   const extractHostname = (urlStr: string): string => {
     const trimmed = urlStr.trim();
@@ -553,7 +568,7 @@ export default function WebsiteRestrictionsScreen({
               Alert.alert(
                 'Error',
                 err?.response?.data?.message ||
-                  'Failed to disconnect PowerDNS.',
+                'Failed to disconnect PowerDNS.',
               );
             } finally {
               setSaving(false);
@@ -591,7 +606,8 @@ export default function WebsiteRestrictionsScreen({
       const normalizedDot = rawDot || null;
 
       const res = await apiClient.patch(`/safe-browsing/${device.id}/config`, {
-        dnsProvider: normalizedDoh || normalizedDot ? 'POWERDNS_DOH' : 'SYSTEM_DEFAULT',
+        dnsProvider:
+          normalizedDoh || normalizedDot ? 'POWERDNS_DOH' : 'SYSTEM_DEFAULT',
         dohEndpoint: normalizedDoh,
         dotHostname: normalizedDot,
       });
@@ -621,25 +637,25 @@ export default function WebsiteRestrictionsScreen({
     }
   };
 
-  const handleAddRule = async (
-    ruleType: 'BLOCK' | 'ALLOW',
-    category: string = 'CUSTOM',
-  ) => {
-    const clean = domainInput.trim();
-    if (!clean) {
-      Alert.alert('Enter Domain', 'Please enter a website domain (e.g. tiktok.com).');
+  const handleAddRule = async (ruleType: 'BLOCK' | 'ALLOW') => {
+    const mainDomain = toMainDomain(domainInput);
+    if (!mainDomain || !mainDomain.includes('.')) {
+      Alert.alert(
+        'Enter Main Domain',
+        'Please enter a valid domain (e.g. youtube.com or facebook.com).',
+      );
       return;
     }
     setSaving(true);
     try {
       const res = await apiClient.post(`/safe-browsing/${device.id}/rules`, {
-        domain: clean,
+        domain: mainDomain,
         ruleType,
-        category,
+        category: 'CUSTOM',
       });
       if (res.data?.success) {
         setDomainInput('');
-        await fetchPolicy();
+        await fetchPolicy({ silent: true });
       }
     } catch (err: any) {
       Alert.alert(
@@ -675,18 +691,30 @@ export default function WebsiteRestrictionsScreen({
   };
 
   const handleRespondRequest = async (
-    reqId: string,
-    action: 'ALLOW' | 'BLOCK' | 'FLAG',
+    reqItem: WebsiteRequestItem,
+    action: 'ALLOW' | 'BLOCK',
   ) => {
-    setRespondingId(reqId);
+    setRespondingId(reqItem.id);
+    const mainDomain = toMainDomain(reqItem.packageName || reqItem.appName || '');
     try {
       const status = action === 'ALLOW' ? 'APPROVED' : 'REJECTED';
-      await apiClient.post(`/device/permission-request/${reqId}/respond`, {
-        status,
-        action,
-        approvalType: 'PERMANENT',
-      });
-      await fetchPolicy();
+      await apiClient.post(
+        `/device/permission-request/${reqItem.id}/respond`,
+        {
+          status,
+          action,
+          approvalType: 'PERMANENT',
+        },
+      );
+      if (mainDomain) {
+        await apiClient.post(`/safe-browsing/${device.id}/rules`, {
+          domain: mainDomain,
+          ruleType: action === 'ALLOW' ? 'ALLOW' : 'BLOCK',
+          category: 'CUSTOM',
+        });
+      }
+      setPendingRequests(prev => prev.filter(r => r.id !== reqItem.id));
+      await fetchPolicy({ silent: true });
     } catch (err: any) {
       Alert.alert(
         'Action Failed',
@@ -706,11 +734,8 @@ export default function WebsiteRestrictionsScreen({
     );
   }
 
-  const sliderThumbWidth = modeTrackWidth > 8 ? (modeTrackWidth - 8) / 2 : 0;
-
   return (
     <SafeAreaView style={styles.container}>
-      {/* Modern Header */}
       <View style={styles.header}>
         <TouchableOpacity
           onPress={() => navigation.goBack()}
@@ -770,131 +795,127 @@ export default function WebsiteRestrictionsScreen({
             />
           }
         >
-        {/* Pending Website Access Requests */}
-        {pendingRequests.length > 0 && (
-          <Animated.View
-            style={[styles.card, { transform: [{ scale: pulseAnim }] }]}
-          >
+          {pendingRequests.length > 0 && (
+            <Animated.View
+              style={[styles.card, { transform: [{ scale: pulseAnim }] }]}
+            >
+              <View style={styles.sectionHeader}>
+                <View style={[styles.iconBadge, { backgroundColor: '#FEF3C7' }]}>
+                  <Text style={styles.iconBadgeText}>🔔</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sectionTitle}>
+                    Website Access Requests ({pendingRequests.length})
+                  </Text>
+                  <Text style={styles.sectionCaption}>
+                    Allow or block main domains requested by child in real time
+                  </Text>
+                </View>
+              </View>
+
+              {pendingRequests.map(reqItem => {
+                const mainDomain =
+                  toMainDomain(reqItem.packageName || reqItem.appName || '') ||
+                  reqItem.packageName ||
+                  reqItem.appName ||
+                  'Unknown site';
+                const isBusy = respondingId === reqItem.id;
+                return (
+                  <View key={reqItem.id} style={styles.requestRow}>
+                    <Text style={styles.requestDomain} numberOfLines={1}>
+                      {mainDomain}
+                    </Text>
+                    {!!reqItem.reason && (
+                      <Text style={styles.requestReason} numberOfLines={2}>
+                        {reqItem.reason}
+                      </Text>
+                    )}
+                    <View style={styles.requestActionRow}>
+                      <TouchableOpacity
+                        style={[
+                          styles.reqActionBtn,
+                          { backgroundColor: '#059669' },
+                        ]}
+                        onPress={() => handleRespondRequest(reqItem, 'ALLOW')}
+                        disabled={isBusy}
+                        activeOpacity={0.85}
+                      >
+                        {isBusy ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <Text style={styles.reqActionBtnText}>Allow</Text>
+                        )}
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.reqActionBtn,
+                          { backgroundColor: '#DC2626' },
+                        ]}
+                        onPress={() => handleRespondRequest(reqItem, 'BLOCK')}
+                        disabled={isBusy}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.reqActionBtnText}>Block</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              })}
+            </Animated.View>
+          )}
+
+          <AnimatedSectionCard index={0} style={styles.card}>
             <View style={styles.sectionHeader}>
-              <View style={[styles.iconBadge, { backgroundColor: '#FEF3C7' }]}>
-                <Text style={styles.iconBadgeText}>🔔</Text>
+              <View style={[styles.iconBadge, { backgroundColor: '#ECFDF5' }]}>
+                <Text style={styles.iconBadgeText}>🌐</Text>
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.sectionTitle}>
-                  Website Access Requests ({pendingRequests.length})
-                </Text>
+                <Text style={styles.sectionTitle}>Main Domain Rules</Text>
                 <Text style={styles.sectionCaption}>
-                  Allow, block, or flag websites requested from SafeBrowser
+                  Block or allow main domains first (checked before DNS)
                 </Text>
               </View>
             </View>
 
-            {pendingRequests.map(req => {
-              const domainLabel = req.packageName || req.appName || 'Unknown site';
-              const isBusy = respondingId === req.id;
-              return (
-                <View key={req.id} style={styles.requestRow}>
-                  <Text style={styles.requestDomain} numberOfLines={1}>
-                    {domainLabel}
-                  </Text>
-                  {!!req.reason && (
-                    <Text style={styles.requestReason} numberOfLines={2}>
-                      {req.reason}
-                    </Text>
-                  )}
-                  <View style={styles.requestActionRow}>
-                    <TouchableOpacity
-                      style={[
-                        styles.reqActionBtn,
-                        { backgroundColor: '#059669' },
-                      ]}
-                      onPress={() => handleRespondRequest(req.id, 'ALLOW')}
-                      disabled={isBusy}
-                      activeOpacity={0.85}
-                    >
-                      {isBusy ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : (
-                        <Text style={styles.reqActionBtnText}>Allow</Text>
-                      )}
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={[
-                        styles.reqActionBtn,
-                        { backgroundColor: '#DC2626' },
-                      ]}
-                      onPress={() => handleRespondRequest(req.id, 'BLOCK')}
-                      disabled={isBusy}
-                      activeOpacity={0.85}
-                    >
-                      <Text style={styles.reqActionBtnText}>Block</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={[
-                        styles.reqActionBtn,
-                        { backgroundColor: '#D97706' },
-                      ]}
-                      onPress={() => handleRespondRequest(req.id, 'FLAG')}
-                      disabled={isBusy}
-                      activeOpacity={0.85}
-                    >
-                      <Text style={styles.reqActionBtnText}>Flag</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              );
-            })}
-          </Animated.View>
-        )}
-
-        {/* Custom Rules */}
-        <AnimatedSectionCard index={0} style={styles.card}>
-          <View style={styles.sectionHeader}>
-            <View style={[styles.iconBadge, { backgroundColor: '#ECFDF5' }]}>
-              <Text style={styles.iconBadgeText}>🌐</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Enter main domain (e.g. youtube.com or facebook.com)"
+              placeholderTextColor="#94A3B8"
+              value={domainInput}
+              onChangeText={setDomainInput}
+              autoCapitalize="none"
+              onFocus={() => {
+                setTimeout(() => {
+                  scrollViewRef.current?.scrollTo({ y: 120, animated: true });
+                }, 150);
+              }}
+            />
+            <View style={styles.ruleBtnRow}>
+              <TouchableOpacity
+                style={[styles.ruleActionBtn, { backgroundColor: '#DC2626' }]}
+                onPress={() => handleAddRule('BLOCK')}
+                disabled={saving}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.ruleActionText}>🚫 Block Main Domain</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.ruleActionBtn, { backgroundColor: '#059669' }]}
+                onPress={() => handleAddRule('ALLOW')}
+                disabled={saving}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.ruleActionText}>✅ Allow Main Domain</Text>
+              </TouchableOpacity>
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sectionTitle}>Custom Domain Rules</Text>
-              <Text style={styles.sectionCaption}>
-                Block specific domains in real time. Remove to unblock &amp; allow.
-              </Text>
-            </View>
-          </View>
 
-          <TextInput
-            style={styles.input}
-            placeholder="Enter domain (e.g. youtube.com or 1xbet.com)"
-            placeholderTextColor="#94A3B8"
-            value={domainInput}
-            onChangeText={setDomainInput}
-            autoCapitalize="none"
-            onFocus={() => {
-              setTimeout(() => {
-                scrollViewRef.current?.scrollTo({ y: 120, animated: true });
-              }, 150);
-            }}
-          />
-          <View style={styles.ruleBtnRow}>
-            <TouchableOpacity
-              style={[styles.ruleActionBtn, { backgroundColor: '#DC2626' }]}
-              onPress={() => handleAddRule('BLOCK')}
-              disabled={saving}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.ruleActionText}>🚫 Block Domain</Text>
-            </TouchableOpacity>
-          </View>
-
-          {rules.filter(r => r.ruleType === 'BLOCK').length === 0 ? (
-            <View style={styles.emptyBox}>
-              <Text style={styles.emptyText}>No blocked domains yet.</Text>
-            </View>
-          ) : (
-            rules
-              .filter(r => r.ruleType === 'BLOCK')
-              .map((rule, idx) => (
+            {rules.length === 0 ? (
+              <View style={styles.emptyBox}>
+                <Text style={styles.emptyText}>No domain rules yet.</Text>
+              </View>
+            ) : (
+              rules.map((rule, idx) => (
                 <AnimatedRuleRow
                   key={rule.id}
                   rule={rule}
@@ -902,239 +923,214 @@ export default function WebsiteRestrictionsScreen({
                   onDelete={handleDeleteRule}
                 />
               ))
-          )}
-        </AnimatedSectionCard>
+            )}
+          </AnimatedSectionCard>
 
-        {/* ISP PowerDNS Connect Section */}
-        <View
-          onLayout={e => {
-            dnsCardYRef.current = e.nativeEvent.layout.y;
-          }}
-        >
-        <AnimatedSectionCard index={1} style={styles.card}>
-          <View style={styles.sectionHeader}>
-            <View style={[styles.iconBadge, { backgroundColor: '#EFF6FF' }]}>
-              <Zap size={18} color="#2563EB" strokeWidth={2.2} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sectionTitle}>ISP PowerDNS Connect</Text>
-              <Text style={styles.sectionCaption}>
-                Network-level DNS filtering via your ISP PowerDNS resolver
-              </Text>
-            </View>
-            <View
-              style={[
-                styles.dnsStatusBadge,
-                {
-                  backgroundColor:
-                    config.dohEndpoint || config.dotHostname
-                      ? '#DCFCE7'
-                      : '#F1F5F9',
-                },
-              ]}
-            >
+          <AnimatedSectionCard index={1} style={styles.card}>
+            <View style={styles.sectionHeader}>
+              <View style={[styles.iconBadge, { backgroundColor: '#EFF6FF' }]}>
+                <Zap size={18} color="#2563EB" strokeWidth={2.2} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sectionTitle}>ISP PowerDNS Connect</Text>
+                <Text style={styles.sectionCaption}>
+                  Checked after parent main domain rules
+                </Text>
+              </View>
               <View
                 style={[
-                  styles.dnsStatusDot,
+                  styles.dnsStatusBadge,
                   {
                     backgroundColor:
                       config.dohEndpoint || config.dotHostname
-                        ? '#16A34A'
-                        : '#94A3B8',
-                  },
-                ]}
-              />
-              <Text
-                style={[
-                  styles.dnsStatusText,
-                  {
-                    color:
-                      config.dohEndpoint || config.dotHostname
-                        ? '#15803D'
-                        : '#64748B',
+                        ? '#DCFCE7'
+                        : '#F1F5F9',
                   },
                 ]}
               >
-                {config.dohEndpoint || config.dotHostname
-                  ? 'CONNECTED'
-                  : 'OPTIONAL'}
-              </Text>
+                <View
+                  style={[
+                    styles.dnsStatusDot,
+                    {
+                      backgroundColor:
+                        config.dohEndpoint || config.dotHostname
+                          ? '#16A34A'
+                          : '#94A3B8',
+                    },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.dnsStatusText,
+                    {
+                      color:
+                        config.dohEndpoint || config.dotHostname
+                          ? '#15803D'
+                          : '#64748B',
+                    },
+                  ]}
+                >
+                  {config.dohEndpoint || config.dotHostname
+                    ? 'CONNECTED'
+                    : 'OPTIONAL'}
+                </Text>
+              </View>
             </View>
-          </View>
 
-          {(config.dohEndpoint || config.dotHostname) && (
-            <View style={styles.activeDnsBox}>
-              <View style={styles.activeDnsHeader}>
-                <Text style={styles.activeDnsTitle}>Active Configuration</Text>
+            {(config.dohEndpoint || config.dotHostname) && (
+              <View style={styles.activeDnsBox}>
+                <View style={styles.activeDnsHeader}>
+                  <Text style={styles.activeDnsTitle}>Active Configuration</Text>
+                  <TouchableOpacity
+                    onPress={handleDisconnectDns}
+                    disabled={saving || testingDns}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Text style={styles.disconnectLink}>Disconnect</Text>
+                  </TouchableOpacity>
+                </View>
+                {!!config.dohEndpoint && (
+                  <Text style={styles.activeDnsItem} numberOfLines={1}>
+                    DoH: {config.dohEndpoint}
+                  </Text>
+                )}
+                {!!config.dotHostname && (
+                  <Text style={styles.activeDnsItem} numberOfLines={1}>
+                    DoT: {config.dotHostname}
+                  </Text>
+                )}
+              </View>
+            )}
+
+            <View style={styles.dnsLabelRow}>
+              <View style={styles.dnsLabelLeft}>
+                <Server size={13} color="#475569" />
+                <Text style={styles.dnsFieldLabel}>DoH Endpoint</Text>
+              </View>
+              <View style={styles.dnsTagPill}>
+                <Text style={styles.dnsTagText}>SafeBrowser</Text>
+              </View>
+            </View>
+            <View style={styles.inputWrapper}>
+              <TextInput
+                style={styles.inputInner}
+                placeholder="https://dns.your-isp.net/dns-query"
+                placeholderTextColor="#94A3B8"
+                value={dohInput}
+                onChangeText={val => {
+                  setDohInput(val);
+                  if (dnsTestResult) setDnsTestResult(null);
+                }}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+              />
+              {!!dohInput && (
                 <TouchableOpacity
-                  onPress={handleDisconnectDns}
-                  disabled={saving || testingDns}
+                  onPress={() => {
+                    setDohInput('');
+                    setDnsTestResult(null);
+                  }}
+                  style={styles.clearInputBtn}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
-                  <Text style={styles.disconnectLink}>Disconnect</Text>
+                  <X size={15} color="#64748B" />
                 </TouchableOpacity>
+              )}
+            </View>
+
+            <View style={styles.dnsLabelRow}>
+              <View style={styles.dnsLabelLeft}>
+                <Lock size={13} color="#475569" />
+                <Text style={styles.dnsFieldLabel}>
+                  Private DNS (DoT Hostname)
+                </Text>
               </View>
-              {!!config.dohEndpoint && (
-                <Text style={styles.activeDnsItem} numberOfLines={1}>
-                  DoH: {config.dohEndpoint}
-                </Text>
+              {!!extractHostname(dohInput) && !dotInput.trim() && (
+                <TouchableOpacity
+                  onPress={() => setDotInput(extractHostname(dohInput))}
+                  style={[styles.dnsTagPill, { backgroundColor: '#EFF6FF' }]}
+                >
+                  <Text style={[styles.dnsTagText, { color: '#2563EB' }]}>
+                    Use DoH host
+                  </Text>
+                </TouchableOpacity>
               )}
-              {!!config.dotHostname && (
-                <Text style={styles.activeDnsItem} numberOfLines={1}>
-                  DoT: {config.dotHostname}
-                </Text>
+            </View>
+            <View style={styles.inputWrapper}>
+              <TextInput
+                style={styles.inputInner}
+                placeholder="dns.your-isp.net"
+                placeholderTextColor="#94A3B8"
+                value={dotInput}
+                onChangeText={setDotInput}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              {!!dotInput && (
+                <TouchableOpacity
+                  onPress={() => setDotInput('')}
+                  style={styles.clearInputBtn}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <X size={15} color="#64748B" />
+                </TouchableOpacity>
               )}
             </View>
-          )}
 
-          <View style={styles.dnsLabelRow}>
-            <View style={styles.dnsLabelLeft}>
-              <Server size={13} color="#475569" />
-              <Text style={styles.dnsFieldLabel}>DoH Endpoint</Text>
-            </View>
-            <View style={styles.dnsTagPill}>
-              <Text style={styles.dnsTagText}>SafeBrowser</Text>
-            </View>
-          </View>
-          <View style={styles.inputWrapper}>
-            <TextInput
-              style={styles.inputInner}
-              placeholder="https://dns.your-isp.net/dns-query"
-              placeholderTextColor="#94A3B8"
-              value={dohInput}
-              onChangeText={val => {
-                setDohInput(val);
-                if (dnsTestResult) setDnsTestResult(null);
-              }}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              onFocus={() => {
-                setTimeout(() => {
-                  scrollViewRef.current?.scrollToEnd({ animated: true });
-                }, 140);
-              }}
-            />
-            {!!dohInput && (
-              <TouchableOpacity
-                onPress={() => {
-                  setDohInput('');
-                  setDnsTestResult(null);
-                }}
-                style={styles.clearInputBtn}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              >
-                <X size={15} color="#64748B" />
-              </TouchableOpacity>
-            )}
-          </View>
-          <Text style={styles.dnsHelperText}>
-            Filters domains inside SafeBrowser using your ISP&apos;s DNS-over-HTTPS.
-          </Text>
-
-          <View style={styles.dnsLabelRow}>
-            <View style={styles.dnsLabelLeft}>
-              <Lock size={13} color="#475569" />
-              <Text style={styles.dnsFieldLabel}>Private DNS (DoT Hostname)</Text>
-            </View>
-            {!!extractHostname(dohInput) && !dotInput.trim() ? (
-              <TouchableOpacity
-                onPress={() => setDotInput(extractHostname(dohInput))}
-                style={[styles.dnsTagPill, { backgroundColor: '#EFF6FF' }]}
-              >
-                <Text style={[styles.dnsTagText, { color: '#2563EB' }]}>
-                  Use DoH host
-                </Text>
-              </TouchableOpacity>
-            ) : (
-              <View style={styles.dnsTagPill}>
-                <Text style={styles.dnsTagText}>System-wide</Text>
-              </View>
-            )}
-          </View>
-          <View style={styles.inputWrapper}>
-            <TextInput
-              style={styles.inputInner}
-              placeholder="dns.your-isp.net"
-              placeholderTextColor="#94A3B8"
-              value={dotInput}
-              onChangeText={setDotInput}
-              autoCapitalize="none"
-              autoCorrect={false}
-              onFocus={() => {
-                setTimeout(() => {
-                  scrollViewRef.current?.scrollToEnd({ animated: true });
-                }, 140);
-              }}
-            />
-            {!!dotInput && (
-              <TouchableOpacity
-                onPress={() => setDotInput('')}
-                style={styles.clearInputBtn}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              >
-                <X size={15} color="#64748B" />
-              </TouchableOpacity>
-            )}
-          </View>
-          <Text style={styles.dnsHelperText}>
-            Applies Android Private DNS across all apps &amp; external browsers.
-          </Text>
-
-          {dnsTestResult && (
-            <View
-              style={[
-                styles.dnsTestBanner,
-                dnsTestResult.ok
-                  ? styles.dnsTestBannerOk
-                  : styles.dnsTestBannerErr,
-              ]}
-            >
-              {dnsTestResult.ok ? (
-                <CheckCircle2 size={16} color="#15803D" />
-              ) : (
-                <AlertCircle size={16} color="#DC2626" />
-              )}
-              <Text
+            {dnsTestResult && (
+              <View
                 style={[
-                  styles.dnsTestBannerText,
-                  { color: dnsTestResult.ok ? '#166534' : '#991B1B' },
+                  styles.dnsTestBanner,
+                  dnsTestResult.ok
+                    ? styles.dnsTestBannerOk
+                    : styles.dnsTestBannerErr,
                 ]}
               >
-                {dnsTestResult.message}
-              </Text>
-            </View>
-          )}
+                {dnsTestResult.ok ? (
+                  <CheckCircle2 size={16} color="#15803D" />
+                ) : (
+                  <AlertCircle size={16} color="#DC2626" />
+                )}
+                <Text
+                  style={[
+                    styles.dnsTestBannerText,
+                    { color: dnsTestResult.ok ? '#166534' : '#991B1B' },
+                  ]}
+                >
+                  {dnsTestResult.message}
+                </Text>
+              </View>
+            )}
 
-          <View style={styles.dnsBtnRow}>
-            <TouchableOpacity
-              style={styles.testDnsBtn}
-              onPress={handleTestDns}
-              disabled={testingDns || saving}
-              activeOpacity={0.85}
-            >
-              {testingDns ? (
-                <ActivityIndicator size="small" color="#1D4ED8" />
-              ) : (
-                <Text style={styles.testDnsBtnText}>Test DoH</Text>
-              )}
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.saveDnsPrimaryBtn}
-              onPress={handleSaveDns}
-              disabled={saving || testingDns}
-              activeOpacity={0.85}
-            >
-              {saving ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <Text style={styles.saveDnsBtnText}>Save &amp; Connect</Text>
-              )}
-            </TouchableOpacity>
-          </View>
-        </AnimatedSectionCard>
-        </View>
-      </ScrollView>
+            <View style={styles.dnsBtnRow}>
+              <TouchableOpacity
+                style={styles.testDnsBtn}
+                onPress={handleTestDns}
+                disabled={testingDns || saving}
+                activeOpacity={0.85}
+              >
+                {testingDns ? (
+                  <ActivityIndicator size="small" color="#1D4ED8" />
+                ) : (
+                  <Text style={styles.testDnsBtnText}>Test DoH</Text>
+                )}
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.saveDnsPrimaryBtn}
+                onPress={handleSaveDns}
+                disabled={saving || testingDns}
+                activeOpacity={0.85}
+              >
+                {saving ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.saveDnsBtnText}>Save &amp; Connect</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </AnimatedSectionCard>
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -1149,11 +1145,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#F1F5F9',
     gap: 10,
   },
-  loadingText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#64748B',
-  },
+  loadingText: { fontSize: 13, fontWeight: '600', color: '#64748B' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1163,11 +1155,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
     gap: 12,
-    elevation: 2,
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
   },
   backBtn: {
     width: 36,
@@ -1180,7 +1167,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   backText: { fontSize: 19, fontWeight: '700', color: '#0F172A', marginTop: -2 },
-  headerTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A', letterSpacing: -0.3 },
+  headerTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
   headerSub: { fontSize: 12.5, color: '#64748B', fontWeight: '600', marginTop: 1 },
   livePill: {
     flexDirection: 'row',
@@ -1193,30 +1180,15 @@ const styles = StyleSheet.create({
     borderColor: '#A7F3D0',
     gap: 5,
   },
-  liveDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#10B981',
-  },
-  liveText: {
-    fontSize: 10.5,
-    fontWeight: '800',
-    color: '#047857',
-    letterSpacing: 0.6,
-  },
-  scrollContent: { padding: 16, gap: 16, paddingBottom: 36 },
+  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#10B981' },
+  liveText: { fontSize: 10.5, fontWeight: '800', color: '#047857' },
+  scrollContent: { padding: 16, gap: 16 },
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
     padding: 18,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.05,
-    shadowRadius: 14,
-    elevation: 2,
   },
   sectionHeader: {
     flexDirection: 'row',
@@ -1232,91 +1204,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   iconBadgeText: { fontSize: 18 },
-  sectionCaption: {
-    fontSize: 12,
-    color: '#64748B',
-    fontWeight: '500',
-    marginTop: 1,
-  },
-  alertCard: {
-    borderColor: '#FCA5A5',
-    backgroundColor: '#FEF2F2',
-  },
-  alertHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  alertTitle: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: '#B91C1C',
-  },
-  countBadge: {
-    backgroundColor: '#DC2626',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  countBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  reqRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    padding: 12,
-    borderRadius: 14,
-    marginBottom: 8,
-    gap: 10,
-    borderWidth: 1,
-    borderColor: '#FEE2E2',
-  },
-  reqDomain: { fontSize: 14.5, fontWeight: '800', color: '#0F172A' },
-  reqReason: { fontSize: 12, color: '#64748B', marginTop: 2 },
-  reqActions: { flexDirection: 'row', gap: 6 },
-  reqBtn: { paddingHorizontal: 11, paddingVertical: 8, borderRadius: 10 },
-  approveBtn: { backgroundColor: '#059669' },
-  rejectBtn: { backgroundColor: '#DC2626' },
-  reqBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
-  sectionTitle: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: '#0F172A',
-    letterSpacing: -0.2,
-  },
-  switchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 11,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
-  },
-  switchRowLast: {
-    borderBottomWidth: 0,
-    paddingBottom: 4,
-  },
-  catLabelWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
-    paddingRight: 10,
-  },
-  catEmoji: { fontSize: 16 },
-  rowTitle: { fontSize: 14, fontWeight: '700', color: '#1E293B' },
-  rowSub: { fontSize: 12, color: '#64748B', marginTop: 2, lineHeight: 16 },
-  inputLabel: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#334155',
-    marginTop: 14,
-    marginBottom: 6,
-  },
+  sectionTitle: { fontSize: 15.5, fontWeight: '800', color: '#0F172A' },
+  sectionCaption: { fontSize: 12, color: '#64748B', fontWeight: '500', marginTop: 1 },
   input: {
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
@@ -1327,19 +1216,69 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     color: '#0F172A',
   },
-  saveDnsBtn: {
-    marginTop: 14,
-    backgroundColor: '#2563EB',
+  ruleBtnRow: { flexDirection: 'row', gap: 10, marginTop: 12, marginBottom: 14 },
+  ruleActionBtn: {
+    flex: 1,
+    paddingVertical: 12,
     borderRadius: 12,
-    paddingVertical: 12.5,
     alignItems: 'center',
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.22,
-    shadowRadius: 8,
-    elevation: 3,
   },
-  saveDnsBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+  ruleActionText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
+  emptyBox: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    paddingVertical: 14,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: '#CBD5E1',
+  },
+  emptyText: {
+    fontSize: 13,
+    color: '#64748B',
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  ruleItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 11,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    gap: 10,
+  },
+  ruleDot: { width: 8, height: 8, borderRadius: 4 },
+  ruleDomain: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
+  rulePill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
+  ruleBadge: { fontSize: 10.5, fontWeight: '800' },
+  ruleCategory: { fontSize: 11, fontWeight: '700', color: '#94A3B8' },
+  deleteBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  deleteBtnText: { fontSize: 12, fontWeight: '700', color: '#475569' },
+  requestRow: {
+    paddingTop: 12,
+    marginTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    gap: 6,
+  },
+  requestDomain: { fontSize: 15, fontWeight: '800', color: '#0F172A' },
+  requestReason: { fontSize: 12.5, color: '#64748B', lineHeight: 17 },
+  requestActionRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  reqActionBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reqActionBtnText: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '700' },
   dnsStatusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1349,7 +1288,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   dnsStatusDot: { width: 6, height: 6, borderRadius: 3 },
-  dnsStatusText: { fontSize: 10.5, fontWeight: '800', letterSpacing: 0.3 },
+  dnsStatusText: { fontSize: 10.5, fontWeight: '800' },
   activeDnsBox: {
     marginTop: 12,
     backgroundColor: '#F0FDF4',
@@ -1364,7 +1303,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 2,
   },
   activeDnsTitle: { fontSize: 11.5, fontWeight: '800', color: '#166534' },
   disconnectLink: { fontSize: 11.5, fontWeight: '700', color: '#DC2626' },
@@ -1394,22 +1332,8 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 12,
   },
-  inputInner: {
-    flex: 1,
-    paddingVertical: 11,
-    fontSize: 13.5,
-    color: '#0F172A',
-  },
-  clearInputBtn: {
-    padding: 4,
-    marginLeft: 4,
-  },
-  dnsHelperText: {
-    fontSize: 11.5,
-    color: '#64748B',
-    marginTop: 5,
-    lineHeight: 16,
-  },
+  inputInner: { flex: 1, paddingVertical: 11, fontSize: 13.5, color: '#0F172A' },
+  clearInputBtn: { padding: 4, marginLeft: 4 },
   dnsTestBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1420,25 +1344,10 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
   },
-  dnsTestBannerOk: {
-    backgroundColor: '#F0FDF4',
-    borderColor: '#BBF7D0',
-  },
-  dnsTestBannerErr: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
-  },
-  dnsTestBannerText: {
-    flex: 1,
-    fontSize: 12.5,
-    fontWeight: '600',
-    lineHeight: 17,
-  },
-  dnsBtnRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 16,
-  },
+  dnsTestBannerOk: { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' },
+  dnsTestBannerErr: { backgroundColor: '#FEF2F2', borderColor: '#FECACA' },
+  dnsTestBannerText: { flex: 1, fontSize: 12.5, fontWeight: '600' },
+  dnsBtnRow: { flexDirection: 'row', gap: 10, marginTop: 16 },
   testDnsBtn: {
     flex: 1,
     minHeight: 46,
@@ -1457,139 +1366,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#2563EB',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.22,
-    shadowRadius: 8,
-    elevation: 3,
   },
-  modeTrack: {
-    flexDirection: 'row',
-    backgroundColor: '#F1F5F9',
-    borderRadius: 14,
-    padding: 4,
-    position: 'relative',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  modeSliderThumb: {
-    position: 'absolute',
-    top: 4,
-    bottom: 4,
-    left: 4,
-    backgroundColor: '#2563EB',
-    borderRadius: 11,
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    elevation: 2,
-  },
-  modeBtn: {
-    flex: 1,
-    paddingVertical: 10.5,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 1,
-  },
-  modeBtnText: { fontSize: 13, fontWeight: '700', color: '#475569' },
-  modeBtnTextActive: { color: '#FFFFFF' },
-  ruleBtnRow: { flexDirection: 'row', gap: 10, marginTop: 12, marginBottom: 14 },
-  ruleActionBtn: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 12,
-    alignItems: 'center',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.12,
-    shadowRadius: 6,
-    elevation: 2,
-  },
-  ruleActionText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
-  emptyBox: {
-    backgroundColor: '#F8FAFC',
-    borderRadius: 12,
-    paddingVertical: 14,
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: '#CBD5E1',
-  },
-  emptyText: {
-    fontSize: 13,
-    color: '#64748B',
-    fontWeight: '600',
-    textAlign: 'center',
-  },
-  ruleItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 11,
-    borderTopWidth: 1,
-    borderTopColor: '#F1F5F9',
-    gap: 10,
-  },
-  ruleDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  ruleDomain: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
-  badgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 4,
-  },
-  rulePill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  ruleBadge: { fontSize: 10.5, fontWeight: '800', letterSpacing: 0.3 },
-  ruleCategory: { fontSize: 11, fontWeight: '700', color: '#94A3B8' },
-  deleteBtn: {
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 10,
-    backgroundColor: '#F1F5F9',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  deleteBtnText: { fontSize: 12, fontWeight: '700', color: '#475569' },
-  requestRow: {
-    paddingTop: 12,
-    marginTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: '#F1F5F9',
-    gap: 6,
-  },
-  requestDomain: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  requestReason: {
-    fontSize: 12.5,
-    color: '#64748B',
-    lineHeight: 17,
-  },
-  requestActionRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 4,
-  },
-  reqActionBtn: {
-    flex: 1,
-    paddingVertical: 9,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  reqActionBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12.5,
-    fontWeight: '700',
-  },
+  saveDnsBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
 });
