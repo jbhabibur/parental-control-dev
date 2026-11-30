@@ -190,6 +190,22 @@ export const evaluateUrlLocally = (
 
   if (!policy) return { allowed: true, domain };
 
+  // ─── BLOCK CHECK MUST RUN FIRST ───
+  // A specific block rule must always override a broader allow rule.
+  // e.g., if "example.com" is ALLOWED but "bad.example.com" is BLOCKED,
+  // the block must win. Check blocked BEFORE allowed.
+  if (
+    policy.blockedDomains.some(d => domain === d || domain.endsWith(`.${d}`))
+  ) {
+    return {
+      allowed: false,
+      domain,
+      category: 'CUSTOM_BLOCK',
+      reason: `${domain} is blocked by Parent Website Restrictions.`,
+    };
+  }
+
+  // ─── ALLOW CHECK AFTER BLOCK ───
   const isYouTubeAllowed = policy.allowedDomains.some(
     d => d === 'youtube.com' || d.endsWith('.youtube.com'),
   );
@@ -209,17 +225,6 @@ export const evaluateUrlLocally = (
       ))
   ) {
     return { allowed: true, domain };
-  }
-
-  if (
-    policy.blockedDomains.some(d => domain === d || domain.endsWith(`.${d}`))
-  ) {
-    return {
-      allowed: false,
-      domain,
-      category: 'CUSTOM_BLOCK',
-      reason: `${domain} is blocked by Parent Website Restrictions.`,
-    };
   }
 
   const matchedKw = policy.activeCategoryKeywords.find(

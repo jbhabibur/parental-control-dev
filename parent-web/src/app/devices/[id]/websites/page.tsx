@@ -67,7 +67,7 @@ export default function WebsiteRestrictionsPage() {
     };
   }, [id, fetchPolicy]);
 
-  const handleAddRule = async (ruleType: 'BLOCK' | 'ALLOW') => {
+  const handleAddRule = async (ruleType: 'BLOCK' | 'ALLOW', category: string = 'CUSTOM') => {
     if (!domainInput.trim()) return;
     setSaving(true);
     setErrorMsg(null);
@@ -75,7 +75,7 @@ export default function WebsiteRestrictionsPage() {
       await apiClient.post(`/safe-browsing/${id}/rules`, {
         domain: domainInput.trim(),
         ruleType,
-        category: 'CUSTOM',
+        category,
       });
       setDomainInput('');
       await fetchPolicy(true);
@@ -179,6 +179,14 @@ export default function WebsiteRestrictionsPage() {
             >
               ✅ Allow Domain
             </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => handleAddRule('BLOCK', 'FLAGGED')}
+              className="rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white cursor-pointer"
+            >
+              🚩 Flag Domain
+            </button>
           </div>
 
           <div className="divide-y" style={{ borderColor: theme.border }}>
@@ -187,10 +195,14 @@ export default function WebsiteRestrictionsPage() {
                 <div className="flex items-center gap-2">
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
-                      r.ruleType === 'BLOCK' ? 'bg-red-50 text-red-600' : 'bg-emerald-50 text-emerald-600'
+                      r.ruleType === 'BLOCK'
+                        ? r.category === 'FLAGGED'
+                          ? 'bg-amber-50 text-amber-600'
+                          : 'bg-red-50 text-red-600'
+                        : 'bg-emerald-50 text-emerald-600'
                     }`}
                   >
-                    {r.ruleType}
+                    {r.ruleType === 'BLOCK' && r.category === 'FLAGGED' ? 'FLAGGED' : r.ruleType}
                   </span>
                   <span className="text-sm font-semibold" style={{ color: theme.textPrimary }}>
                     {r.domain}
