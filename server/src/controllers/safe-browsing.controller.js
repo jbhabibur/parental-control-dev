@@ -715,6 +715,7 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
     if (config.dohEndpoint) {
       const isBlocked = await queryDohBlockStatus(config.dohEndpoint, domain);
       if (isBlocked) {
+        console.log(`[DoH] Blocked domain=${domain} endpoint=${config.dohEndpoint}`);
         return res.status(200).json({
           success: true,
           allowed: false,
