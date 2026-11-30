@@ -1,62 +1,6 @@
 import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
 
-const CATEGORY_PATTERNS = {
-  ADULT: [
-    "porn",
-    "xxx",
-    "xvideos",
-    "xnxx",
-    "pornhub",
-    "redtube",
-    "onlyfans",
-    "brazzers",
-    "hentai",
-    "nsfw",
-    "adult",
-  ],
-  GAMBLING: [
-    "bet365",
-    "1xbet",
-    "melbet",
-    "mostbet",
-    "betway",
-    "casino",
-    "poker",
-    "gambling",
-    "slot",
-    "jackpot",
-    "baji",
-    "jeebuzz",
-  ],
-  MALWARE: [
-    "malware",
-    "crack-apk",
-    "modapk",
-    "keygen",
-    "ransomware",
-    "trojan",
-    "exploit",
-  ],
-  PHISHING: [
-    "phish",
-    "login-verify",
-    "account-suspended",
-    "free-robux",
-    "free-diamonds",
-    "prize-claim",
-  ],
-  SOCIAL: [
-    "facebook.com",
-    "instagram.com",
-    "tiktok.com",
-    "snapchat.com",
-    "twitter.com",
-    "x.com",
-    "reddit.com",
-  ],
-};
-
 export const normalizeDomain = (rawInput = "") => {
   try {
     let val = String(rawInput || "").trim().toLowerCase();
@@ -75,16 +19,6 @@ export const normalizeDomain = (rawInput = "") => {
       .split("/")[0]
       .split(":")[0];
   }
-};
-
-export const detectDomainCategory = (domain, fullUrl = "") => {
-  const hay = `${domain} ${fullUrl}`.toLowerCase();
-  for (const [cat, patterns] of Object.entries(CATEGORY_PATTERNS)) {
-    if (patterns.some((kw) => hay.includes(kw))) {
-      return cat;
-    }
-  }
-  return "GENERAL";
 };
 
 export const buildSafeBrowsingPolicyPayload = async (childDeviceId) => {
@@ -118,15 +52,8 @@ export const buildSafeBrowsingPolicyPayload = async (childDeviceId) => {
     select: { packageName: true },
   });
 
-  // Default prohibited categories are ALWAYS blocked by default (cannot be bypassed)
-  const activeCategoryKeywords = [
-    ...CATEGORY_PATTERNS.ADULT,
-    ...CATEGORY_PATTERNS.GAMBLING,
-    ...CATEGORY_PATTERNS.MALWARE,
-    ...CATEGORY_PATTERNS.PHISHING,
-  ];
-  if (config.blockSocialMedia)
-    activeCategoryKeywords.push(...CATEGORY_PATTERNS.SOCIAL);
+  // Only custom domain rules + PowerDNS are active; keep empty array for client compatibility
+  const activeCategoryKeywords = [];
 
   return {
     config,
@@ -470,7 +397,7 @@ export const logBrowsingHistory = async (req, res, next) => {
     }
 
     const domain = normalizeDomain(url) || "unknown";
-    const resolvedCategory = category || detectDomainCategory(domain, url);
+    const resolvedCategory = category || "GENERAL";
     const validAction = ["ALLOWED", "BLOCKED", "FLAGGED"].includes(action)
       ? action
       : "ALLOWED";
@@ -594,8 +521,7 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
     }
 
     const policy = await buildSafeBrowsingPolicyPayload(child.id);
-    const { config, blockedDomains, allowedDomains, activeCategoryKeywords } =
-      policy;
+    const { config, blockedDomains, allowedDomains } = policy;
 
     const isExplicitlyAllowed = allowedDomains.some(
       (d) => domain === d || domain.endsWith(`.${d}`),
@@ -624,23 +550,7 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
       });
     }
 
-    const detectedCat = detectDomainCategory(domain, url);
-    const matchedKeyword = activeCategoryKeywords.some(
-      (kw) => domain.includes(kw) || String(url).toLowerCase().includes(kw),
-    );
-
-    if (matchedKeyword) {
-      return res.status(200).json({
-        success: true,
-        allowed: false,
-        domain,
-        category: detectedCat,
-        reason: `Blocked category: ${detectedCat}`,
-        dnsProvider: config.dnsProvider,
-      });
-    }
-
-    // Optional ISP PowerDNS DoH query if dohEndpoint is configured
+    // ISP PowerDNS DoH query if dohEndpoint is configured
     if (config.dohEndpoint) {
       try {
         const dohUrl = `${config.dohEndpoint}?name=${encodeURIComponent(domain)}&type=A`;
@@ -678,7 +588,7 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
       success: true,
       allowed: true,
       domain,
-      category: detectedCat,
+      category: "GENERAL",
       dnsProvider: config.dnsProvider,
     });
   } catch (error) {

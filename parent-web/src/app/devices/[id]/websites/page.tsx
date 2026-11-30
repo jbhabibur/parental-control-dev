@@ -13,7 +13,6 @@ export default function WebsiteRestrictionsPage() {
   const { theme } = useAppTheme();
 
   const [rules, setRules] = useState<any[]>([]);
-  const [pendingRequests, setPendingRequests] = useState<any[]>([]);
   const [config, setConfig] = useState<any>({});
   const [domainInput, setDomainInput] = useState('');
   const [dohInput, setDohInput] = useState('');
@@ -21,6 +20,7 @@ export default function WebsiteRestrictionsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testingDns, setTestingDns] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSocketConnected, setIsSocketConnected] = useState(false);
 
   const fetchPolicy = useCallback(async (silent = false) => {
@@ -36,8 +36,10 @@ export default function WebsiteRestrictionsPage() {
           setDotInput(d.config.dotHostname || '');
         }
         setRules(Array.isArray(d.rules) ? d.rules : []);
-        setPendingRequests(Array.isArray(d.pendingRequests) ? d.pendingRequests : []);
+        setErrorMsg(null);
       }
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.message || 'Failed to load website restrictions.');
     } finally {
       setLoading(false);
     }
@@ -68,6 +70,7 @@ export default function WebsiteRestrictionsPage() {
   const handleAddRule = async (ruleType: 'BLOCK' | 'ALLOW') => {
     if (!domainInput.trim()) return;
     setSaving(true);
+    setErrorMsg(null);
     try {
       await apiClient.post(`/safe-browsing/${id}/rules`, {
         domain: domainInput.trim(),
@@ -76,29 +79,34 @@ export default function WebsiteRestrictionsPage() {
       });
       setDomainInput('');
       await fetchPolicy(true);
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.message || 'Could not save domain rule.');
     } finally {
       setSaving(false);
     }
   };
 
   const handleDeleteRule = async (ruleId: string) => {
-    await apiClient.delete(`/safe-browsing/${id}/rules/${ruleId}`);
-    await fetchPolicy(true);
-  };
-
-  const handleRespondReq = async (reqId: string, status: 'APPROVED' | 'REJECTED') => {
-    await apiClient.post(`/device/permission-request/${reqId}/respond`, { status });
-    await fetchPolicy(true);
+    setErrorMsg(null);
+    try {
+      await apiClient.delete(`/safe-browsing/${id}/rules/${ruleId}`);
+      await fetchPolicy(true);
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.message || 'Could not remove domain rule.');
+    }
   };
 
   const handleTestDns = async () => {
     if (!dohInput.trim()) return;
     setTestingDns(true);
+    setErrorMsg(null);
     try {
       const res = await apiClient.post(`/safe-browsing/${id}/test-dns`, {
         dohEndpoint: dohInput.trim(),
       });
       alert(res.data?.message || 'Test complete');
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.message || 'PowerDNS test failed.');
     } finally {
       setTestingDns(false);
     }
@@ -110,6 +118,7 @@ export default function WebsiteRestrictionsPage() {
       return;
     }
     setSaving(true);
+    setErrorMsg(null);
     try {
       await apiClient.patch(`/safe-browsing/${id}/config`, {
         dnsProvider: dohInput.trim() || dotInput.trim() ? 'POWERDNS_DOH' : 'SYSTEM_DEFAULT',
@@ -118,6 +127,8 @@ export default function WebsiteRestrictionsPage() {
       });
       await fetchPolicy(true);
       alert('PowerDNS settings saved & synced!');
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.message || 'Failed to save PowerDNS settings.');
     } finally {
       setSaving(false);
     }
@@ -133,49 +144,11 @@ export default function WebsiteRestrictionsPage() {
         onRefresh={() => fetchPolicy(false)}
       />
       <main className="mx-auto max-w-4xl px-4 py-6 sm:px-6 space-y-5">
-        {pendingRequests.length > 0 && (
-          <div className="rounded-2xl border border-red-300 bg-red-50/60 p-5 space-y-3">
-            <h2 className="text-sm font-extrabold text-red-700">
-              🌐 Website Access Requests ({pendingRequests.length})
-            </h2>
-            {pendingRequests.map(req => (
-              <div key={req.id} className="flex items-center justify-between gap-3 rounded-xl bg-white p-3 border border-red-100">
-                <div>
-                  <div className="text-sm font-bold text-slate-900">{req.packageName || req.appName}</div>
-                  <div className="text-xs text-slate-500">{req.reason}</div>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleRespondReq(req.id, 'APPROVED')}
-                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
-                  >
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleRespondReq(req.id, 'REJECTED')}
-                    className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
-                  >
-                    Reject
-                  </button>
-                </div>
-              </div>
-            ))}
+        {errorMsg && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">
+            {errorMsg}
           </div>
         )}
-
-        <div className="rounded-2xl border border-red-200 bg-red-50/40 p-4 flex items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-extrabold text-slate-900">🛡️ Default Prohibited Protection</h3>
-            <p className="text-xs text-slate-600 mt-0.5">
-              Adult, Gambling, Malware &amp; Phishing domains are permanently blocked by default (requests disabled).
-            </p>
-          </div>
-          <span className="rounded-full bg-emerald-100 px-3 py-1 text-[11px] font-extrabold text-emerald-700 shrink-0">
-            ALWAYS ON
-          </span>
-        </div>
 
         <div className="rounded-2xl border p-5 space-y-4" style={{ backgroundColor: theme.cardBg, borderColor: theme.border }}>
           <h2 className="text-base font-extrabold" style={{ color: theme.textPrimary }}>

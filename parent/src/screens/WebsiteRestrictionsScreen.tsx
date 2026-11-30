@@ -629,9 +629,23 @@ export default function WebsiteRestrictionsScreen({
   const handleDeleteRule = async (ruleId: string) => {
     try {
       await apiClient.delete(`/safe-browsing/${device.id}/rules/${ruleId}`);
-      setRules(prev => prev.filter(r => r.id !== ruleId));
-    } catch {
-      Alert.alert('Error', 'Could not delete rule.');
+      setRules(prev => {
+        const nextRules = prev.filter(r => r.id !== ruleId);
+        const existingCache = GLOBAL_SAFE_BROWSING_CACHE.get(device.id);
+        if (existingCache) {
+          GLOBAL_SAFE_BROWSING_CACHE.set(device.id, {
+            ...existingCache,
+            rules: nextRules,
+            cachedAtMs: Date.now(),
+          });
+        }
+        return nextRules;
+      });
+    } catch (err: any) {
+      Alert.alert(
+        'Error',
+        err?.response?.data?.message || 'Could not delete rule.',
+      );
     }
   };
 
@@ -729,76 +743,8 @@ export default function WebsiteRestrictionsScreen({
             />
           }
         >
-        {/* Pending Website Access Requests */}
-        {pendingRequests.length > 0 && (
-          <Animated.View
-            style={[
-              styles.card,
-              styles.alertCard,
-              { transform: [{ scale: pulseAnim }] },
-            ]}
-          >
-            <View style={styles.alertHeaderRow}>
-              <Text style={styles.alertTitle}>
-                🌐 Website Access Requests
-              </Text>
-              <View style={styles.countBadge}>
-                <Text style={styles.countBadgeText}>{pendingRequests.length}</Text>
-              </View>
-            </View>
-            {pendingRequests.map(reqItem => (
-              <View key={reqItem.id} style={styles.reqRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.reqDomain}>
-                    {reqItem.packageName || reqItem.appName}
-                  </Text>
-                  <Text style={styles.reqReason} numberOfLines={2}>
-                    {reqItem.reason || 'Child requested access to this website.'}
-                  </Text>
-                </View>
-                <View style={styles.reqActions}>
-                  <TouchableOpacity
-                    style={[styles.reqBtn, styles.approveBtn]}
-                    disabled={respondingId === reqItem.id}
-                    onPress={() => handleRespondRequest(reqItem.id, 'APPROVED')}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.reqBtnText}>Approve</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.reqBtn, styles.rejectBtn]}
-                    disabled={respondingId === reqItem.id}
-                    onPress={() => handleRespondRequest(reqItem.id, 'REJECTED')}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.reqBtnText}>Reject</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ))}
-          </Animated.View>
-        )}
-
-        {/* Default Prohibited Domains (Always Protected) */}
-        <AnimatedSectionCard index={0} style={[styles.card, { borderColor: '#FECACA', backgroundColor: '#FFFBFB' }]}>
-          <View style={styles.sectionHeader}>
-            <View style={[styles.iconBadge, { backgroundColor: '#FEE2E2' }]}>
-              <Text style={styles.iconBadgeText}>🛡️</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sectionTitle}>Default Prohibited Protection</Text>
-              <Text style={styles.sectionCaption}>
-                Adult, Gambling, Malware &amp; Phishing domains are always blocked by default. Child cannot request access to prohibited sites.
-              </Text>
-            </View>
-            <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999 }}>
-              <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#15803D' }}>ALWAYS ON</Text>
-            </View>
-          </View>
-        </AnimatedSectionCard>
-
         {/* Custom Rules */}
-        <AnimatedSectionCard index={1} style={styles.card}>
+        <AnimatedSectionCard index={0} style={styles.card}>
           <View style={styles.sectionHeader}>
             <View style={[styles.iconBadge, { backgroundColor: '#ECFDF5' }]}>
               <Text style={styles.iconBadgeText}>🌐</Text>
@@ -865,7 +811,7 @@ export default function WebsiteRestrictionsScreen({
             dnsCardYRef.current = e.nativeEvent.layout.y;
           }}
         >
-        <AnimatedSectionCard index={2} style={styles.card}>
+        <AnimatedSectionCard index={1} style={styles.card}>
           <View style={styles.sectionHeader}>
             <View style={[styles.iconBadge, { backgroundColor: '#EFF6FF' }]}>
               <Zap size={18} color="#2563EB" strokeWidth={2.2} />
