@@ -179,10 +179,14 @@ export const buildSafeBrowsingPolicyPayload = async (childDeviceId) => {
     });
   }
 
-  const rules = await prisma.websiteRule.findMany({
+  const now = new Date();
+  const allActiveRules = await prisma.websiteRule.findMany({
     where: { childDeviceId, isActive: true },
     orderBy: { createdAt: "desc" },
   });
+  const rules = allActiveRules.filter(
+    (r) => !r.expiresAt || new Date(r.expiresAt) > now,
+  );
 
   const blockedDomains = rules
     .filter((r) => r.ruleType === "BLOCK")
@@ -197,7 +201,15 @@ export const buildSafeBrowsingPolicyPayload = async (childDeviceId) => {
       type: "WEBSITE_ACCESS",
       status: "PENDING",
     },
-    select: { packageName: true },
+    select: {
+      id: true,
+      packageName: true,
+      appName: true,
+      reason: true,
+      status: true,
+      createdAt: true,
+    },
+    orderBy: { createdAt: "desc" },
   });
 
   // Only custom domain rules + PowerDNS are active; keep empty array for client compatibility
@@ -212,6 +224,7 @@ export const buildSafeBrowsingPolicyPayload = async (childDeviceId) => {
     pendingDomains: pendingWebRequests
       .map((r) => r.packageName)
       .filter(Boolean),
+    pendingRequests: pendingWebRequests,
   };
 };
 

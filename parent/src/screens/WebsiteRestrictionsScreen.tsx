@@ -153,7 +153,13 @@ function AnimatedRuleRow({
       <View
         style={[
           styles.ruleDot,
-          { backgroundColor: isAllow ? '#10B981' : '#EF4444' },
+          {
+            backgroundColor: isAllow
+              ? '#10B981'
+              : rule.category === 'FLAGGED'
+                ? '#F59E0B'
+                : '#EF4444',
+          },
         ]}
       />
       <View style={{ flex: 1 }}>
@@ -162,16 +168,32 @@ function AnimatedRuleRow({
           <View
             style={[
               styles.rulePill,
-              { backgroundColor: isAllow ? '#ECFDF5' : '#FEF2F2' },
+              {
+                backgroundColor: isAllow
+                  ? '#ECFDF5'
+                  : rule.category === 'FLAGGED'
+                    ? '#FEF3C7'
+                    : '#FEF2F2',
+              },
             ]}
           >
             <Text
               style={[
                 styles.ruleBadge,
-                { color: isAllow ? '#059669' : '#DC2626' },
+                {
+                  color: isAllow
+                    ? '#059669'
+                    : rule.category === 'FLAGGED'
+                      ? '#B45309'
+                      : '#DC2626',
+                },
               ]}
             >
-              {isAllow ? 'ALLOWED' : 'BLOCKED'}
+              {isAllow
+                ? 'ALLOWED'
+                : rule.category === 'FLAGGED'
+                  ? 'FLAGGED'
+                  : 'BLOCKED'}
             </Text>
           </View>
           <Text style={styles.ruleCategory}>{rule.category || 'CUSTOM'}</Text>
@@ -651,12 +673,14 @@ export default function WebsiteRestrictionsScreen({
 
   const handleRespondRequest = async (
     reqId: string,
-    status: 'APPROVED' | 'REJECTED',
+    action: 'ALLOW' | 'BLOCK' | 'FLAG',
   ) => {
     setRespondingId(reqId);
     try {
+      const status = action === 'ALLOW' ? 'APPROVED' : 'REJECTED';
       await apiClient.post(`/device/permission-request/${reqId}/respond`, {
         status,
+        action,
         approvalType: 'PERMANENT',
       });
       await fetchPolicy();
@@ -743,6 +767,85 @@ export default function WebsiteRestrictionsScreen({
             />
           }
         >
+        {/* Pending Website Access Requests */}
+        {pendingRequests.length > 0 && (
+          <Animated.View
+            style={[styles.card, { transform: [{ scale: pulseAnim }] }]}
+          >
+            <View style={styles.sectionHeader}>
+              <View style={[styles.iconBadge, { backgroundColor: '#FEF3C7' }]}>
+                <Text style={styles.iconBadgeText}>🔔</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sectionTitle}>
+                  Website Access Requests ({pendingRequests.length})
+                </Text>
+                <Text style={styles.sectionCaption}>
+                  Allow, block, or flag websites requested from SafeBrowser
+                </Text>
+              </View>
+            </View>
+
+            {pendingRequests.map(req => {
+              const domainLabel = req.packageName || req.appName || 'Unknown site';
+              const isBusy = respondingId === req.id;
+              return (
+                <View key={req.id} style={styles.requestRow}>
+                  <Text style={styles.requestDomain} numberOfLines={1}>
+                    {domainLabel}
+                  </Text>
+                  {!!req.reason && (
+                    <Text style={styles.requestReason} numberOfLines={2}>
+                      {req.reason}
+                    </Text>
+                  )}
+                  <View style={styles.requestActionRow}>
+                    <TouchableOpacity
+                      style={[
+                        styles.reqActionBtn,
+                        { backgroundColor: '#059669' },
+                      ]}
+                      onPress={() => handleRespondRequest(req.id, 'ALLOW')}
+                      disabled={isBusy}
+                      activeOpacity={0.85}
+                    >
+                      {isBusy ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <Text style={styles.reqActionBtnText}>Allow</Text>
+                      )}
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.reqActionBtn,
+                        { backgroundColor: '#DC2626' },
+                      ]}
+                      onPress={() => handleRespondRequest(req.id, 'BLOCK')}
+                      disabled={isBusy}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={styles.reqActionBtnText}>Block</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.reqActionBtn,
+                        { backgroundColor: '#D97706' },
+                      ]}
+                      onPress={() => handleRespondRequest(req.id, 'FLAG')}
+                      disabled={isBusy}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={styles.reqActionBtnText}>Flag</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })}
+          </Animated.View>
+        )}
+
         {/* Custom Rules */}
         <AnimatedSectionCard index={0} style={styles.card}>
           <View style={styles.sectionHeader}>
@@ -1458,4 +1561,38 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
   },
   deleteBtnText: { fontSize: 12, fontWeight: '700', color: '#475569' },
+  requestRow: {
+    paddingTop: 12,
+    marginTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    gap: 6,
+  },
+  requestDomain: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  requestReason: {
+    fontSize: 12.5,
+    color: '#64748B',
+    lineHeight: 17,
+  },
+  requestActionRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 4,
+  },
+  reqActionBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reqActionBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
 });

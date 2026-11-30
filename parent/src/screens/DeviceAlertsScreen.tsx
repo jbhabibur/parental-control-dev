@@ -450,6 +450,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
     status: 'APPROVED' | 'REJECTED',
     approvalType: 'TEMPORARY' | 'PERMANENT' = 'TEMPORARY',
     durationMinutes: number = 15,
+    action?: 'ALLOW' | 'BLOCK' | 'FLAG',
   ) => {
     try {
       setRespondingId(requestId);
@@ -460,6 +461,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
         `/device/permission-request/${requestId}/respond`,
         {
           status,
+          action,
           approvalType: status === 'APPROVED' ? approvalType : undefined,
           durationMinutes:
             status === 'APPROVED' && approvalType === 'TEMPORARY'
@@ -847,8 +849,115 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
             {item.deviceName} • {item.timestamp}
           </Text>
 
-          {/* Approve / Reject */}
+          {/* Approve / Reject (or Allow / Block / Flag for WEBSITE_ACCESS) */}
           {isPendingPermission && item.requestId && (
+            item.requestType === 'WEBSITE_ACCESS' ? (
+              <View
+                style={[
+                  styles.decisionRow,
+                  isSmallScreen && styles.decisionRowSmall,
+                ]}
+              >
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  disabled={isBusy}
+                  onPress={() =>
+                    handleRespondToRequest(
+                      item.requestId!,
+                      'REJECTED',
+                      'PERMANENT',
+                      15,
+                      'BLOCK',
+                    )
+                  }
+                  style={[
+                    styles.rejectButton,
+                    {
+                      paddingHorizontal: rScale(11, screenWidth),
+                      paddingVertical: rScale(7, screenWidth),
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.rejectButtonText,
+                      { fontSize: rFont(12, screenWidth) },
+                    ]}
+                  >
+                    Block
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  disabled={isBusy}
+                  onPress={() =>
+                    handleRespondToRequest(
+                      item.requestId!,
+                      'REJECTED',
+                      'PERMANENT',
+                      15,
+                      'FLAG',
+                    )
+                  }
+                  style={[
+                    styles.rejectButton,
+                    {
+                      backgroundColor: '#FEF3C7',
+                      borderColor: '#FDE68A',
+                      paddingHorizontal: rScale(11, screenWidth),
+                      paddingVertical: rScale(7, screenWidth),
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.rejectButtonText,
+                      {
+                        color: '#B45309',
+                        fontSize: rFont(12, screenWidth),
+                      },
+                    ]}
+                  >
+                    Flag
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  disabled={isBusy}
+                  onPress={() =>
+                    handleRespondToRequest(
+                      item.requestId!,
+                      'APPROVED',
+                      'PERMANENT',
+                      15,
+                      'ALLOW',
+                    )
+                  }
+                  style={[
+                    styles.approveButton,
+                    {
+                      paddingHorizontal: rScale(12, screenWidth),
+                      paddingVertical: rScale(7, screenWidth),
+                    },
+                  ]}
+                >
+                  {isBusy ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.approveButtonText,
+                        { fontSize: rFont(12, screenWidth) },
+                      ]}
+                    >
+                      Allow
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            ) : (
             <View
               style={[
                 styles.decisionRow,
@@ -919,6 +1028,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
                 )}
               </TouchableOpacity>
             </View>
+            )
           )}
         </View>
       </View>

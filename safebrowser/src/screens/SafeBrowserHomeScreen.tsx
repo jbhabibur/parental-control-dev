@@ -28,6 +28,8 @@ import {
   ShieldAlert,
   Clock,
   XCircle,
+  Search,
+  Send,
 } from 'lucide-react-native';
 
 const SafeWebView = WebView as unknown as React.ComponentType<any>;
@@ -61,10 +63,48 @@ interface LocalHistoryItem {
 const DEFAULT_HOME_URL = 'https://www.google.com/?safe=active';
 
 const SAFE_BOOKMARKS = [
-  { label: 'Google Safe', url: 'https://www.google.com/?safe=active' },
-  { label: 'Wikipedia', url: 'https://en.wikipedia.org' },
-  { label: 'Khan Academy', url: 'https://www.khanacademy.org' },
-  { label: 'NatGeo Kids', url: 'https://kids.nationalgeographic.com' },
+  {
+    label: 'Google Safe',
+    subtitle: 'Safe web search',
+    emoji: '🔍',
+    accent: '#2563EB',
+    url: 'https://www.google.com/?safe=active',
+  },
+  {
+    label: 'Wikipedia',
+    subtitle: 'Encyclopedia',
+    emoji: '📚',
+    accent: '#0F766E',
+    url: 'https://en.wikipedia.org',
+  },
+  {
+    label: 'Khan Academy',
+    subtitle: 'Free learning',
+    emoji: '🎓',
+    accent: '#16A34A',
+    url: 'https://www.khanacademy.org',
+  },
+  {
+    label: 'NatGeo Kids',
+    subtitle: 'Science & nature',
+    emoji: '🌍',
+    accent: '#D97706',
+    url: 'https://kids.nationalgeographic.com',
+  },
+  {
+    label: 'YouTube Kids',
+    subtitle: 'Kid-safe videos',
+    emoji: '▶️',
+    accent: '#DC2626',
+    url: 'https://www.youtubekids.com',
+  },
+  {
+    label: 'BBC Bitesize',
+    subtitle: 'Study & revision',
+    emoji: '✏️',
+    accent: '#7C3AED',
+    url: 'https://www.bbc.co.uk/bitesize',
+  },
 ];
 
 export default function SafeBrowserHomeScreen({
@@ -77,7 +117,9 @@ export default function SafeBrowserHomeScreen({
   const [policy, setPolicy] = useState<SafeBrowsingPolicyData | null>(
     initialPolicy,
   );
-  const [urlInput, setUrlInput] = useState<string>(DEFAULT_HOME_URL);
+  const [isHomeView, setIsHomeView] = useState<boolean>(true);
+  const [homeSearchInput, setHomeSearchInput] = useState<string>('');
+  const [urlInput, setUrlInput] = useState<string>('');
   const [currentUrl, setCurrentUrl] = useState<string>(DEFAULT_HOME_URL);
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
@@ -230,6 +272,7 @@ export default function SafeBrowserHomeScreen({
 
     const safeSearch = policy?.config?.safeSearchEnabled ?? true;
     const targetUrl = buildSafeUrlFromInput(trimmed, safeSearch);
+    setIsHomeView(false);
     setUrlInput(targetUrl);
 
     // Layer 1 + 2: Instant Local URL & Network Filter
@@ -341,8 +384,19 @@ export default function SafeBrowserHomeScreen({
     }
   };
 
+  const goHome = () => {
+    setBlockedState(null);
+    setIsHomeView(true);
+    setUrlInput('');
+    setHomeSearchInput('');
+    setPageLoading(false);
+  };
+
   const currentReqStatus = blockedState
-    ? requestStatusByDomain[blockedState.domain]
+    ? requestStatusByDomain[blockedState.domain] ||
+      (policy?.pendingDomains?.includes(blockedState.domain)
+        ? 'PENDING'
+        : undefined)
     : undefined;
 
   const { themeMode, theme, setThemeMode } = useTheme();
@@ -416,26 +470,30 @@ export default function SafeBrowserHomeScreen({
         <View
           style={[
             styles.omnibox,
-            isInputFocused && styles.omniboxFocused,
+            { backgroundColor: theme.surfaceMuted },
+            isInputFocused && {
+              backgroundColor: theme.surface,
+              borderColor: theme.primary,
+            },
           ]}
         >
           <View style={styles.omniboxLeadingIcon}>
             {isHttps ? (
-              <Lock size={14} color="#10B981" strokeWidth={2.2} />
+              <Lock size={14} color={theme.success} strokeWidth={2.2} />
             ) : (
-              <Globe size={14} color="#64748B" strokeWidth={2} />
+              <Globe size={14} color={theme.textSecondary} strokeWidth={2} />
             )}
           </View>
 
           <TextInput
-            style={styles.addressInput}
+            style={[styles.addressInput, { color: theme.textPrimary }]}
             value={urlInput}
             onChangeText={setUrlInput}
             onFocus={() => setIsInputFocused(true)}
             onBlur={() => setIsInputFocused(false)}
             onSubmitEditing={() => navigateToUrl(urlInput)}
-            placeholder="Search or enter website..."
-            placeholderTextColor="#94A3B8"
+            placeholder={t('searchOrEnterUrl')}
+            placeholderTextColor={theme.textSecondary}
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
@@ -451,7 +509,7 @@ export default function SafeBrowserHomeScreen({
             >
               <X size={12} color="#FFFFFF" strokeWidth={2.6} />
             </TouchableOpacity>
-          ) : (
+          ) : !isHomeView ? (
             <TouchableOpacity
               onPress={() =>
                 blockedState
@@ -464,92 +522,183 @@ export default function SafeBrowserHomeScreen({
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
               {pageLoading ? (
-                <X size={16} color="#475569" strokeWidth={2.2} />
+                <X size={16} color={theme.textSecondary} strokeWidth={2.2} />
               ) : (
-                <RotateCw size={15} color="#475569" strokeWidth={2.2} />
+                <RotateCw size={15} color={theme.textSecondary} strokeWidth={2.2} />
               )}
             </TouchableOpacity>
-          )}
+          ) : null}
         </View>
 
-        {/* Horizontal Scrollable Quick Bookmarks */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.bookmarksContent}
-        >
-          {SAFE_BOOKMARKS.map(bm => {
-            const isActive = currentUrl.includes(normalizeDomain(bm.url));
-            return (
-              <TouchableOpacity
-                key={bm.label}
-                style={[
-                  styles.bookmarkChip,
-                  isActive && styles.bookmarkChipActive,
-                ]}
-                onPress={() => navigateToUrl(bm.url)}
-                activeOpacity={0.7}
-              >
-                <Text
+        {/* Horizontal Scrollable Quick Bookmarks when browsing */}
+        {!isHomeView && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.bookmarksContent}
+          >
+            {SAFE_BOOKMARKS.map(bm => {
+              const isActive =
+                !blockedState && currentUrl.includes(normalizeDomain(bm.url));
+              return (
+                <TouchableOpacity
+                  key={bm.label}
                   style={[
-                    styles.bookmarkText,
-                    isActive && styles.bookmarkTextActive,
+                    styles.bookmarkChip,
+                    {
+                      backgroundColor: theme.surfaceMuted,
+                      borderColor: theme.border,
+                    },
+                    isActive && {
+                      backgroundColor: theme.primary,
+                      borderColor: theme.primary,
+                    },
                   ]}
+                  onPress={() => navigateToUrl(bm.url)}
+                  activeOpacity={0.7}
                 >
-                  {bm.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+                  <Text
+                    style={[
+                      styles.bookmarkText,
+                      { color: theme.textSecondary },
+                      isActive && styles.bookmarkTextActive,
+                    ]}
+                  >
+                    {bm.emoji} {bm.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        )}
 
         {/* Subtle Top Loading Line */}
-        {pageLoading && <View style={styles.loadingBar} />}
+        {pageLoading && (
+          <View style={[styles.loadingBar, { backgroundColor: theme.primary }]} />
+        )}
       </View>
 
       {/* Main Content Area */}
-      <View style={styles.contentArea}>
+      <View style={[styles.contentArea, { backgroundColor: theme.bg }]}>
         {blockedState ? (
-          <View style={styles.blockedContainer}>
-            <View style={styles.blockedCard}>
-              <View style={styles.blockedIconWrapper}>
-                <ShieldAlert size={28} color="#DC2626" strokeWidth={2} />
+          <ScrollView
+            contentContainerStyle={styles.blockedContainer}
+            showsVerticalScrollIndicator={false}
+          >
+            <View
+              style={[
+                styles.blockedCard,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
+                },
+              ]}
+            >
+              <View
+                style={[
+                  styles.blockedIconWrapper,
+                  { backgroundColor: theme.dangerSoft },
+                ]}
+              >
+                <ShieldAlert size={30} color={theme.danger} strokeWidth={2} />
               </View>
 
-              <Text style={styles.blockedTitle}>Access Restricted</Text>
-              <View style={styles.domainBadge}>
-                <Text style={styles.blockedDomain} numberOfLines={1}>
+              <Text style={[styles.blockedTitle, { color: theme.textPrimary }]}>
+                {t('blockedTitle')}
+              </Text>
+
+              <View
+                style={[
+                  styles.domainBadge,
+                  {
+                    backgroundColor: theme.surfaceMuted,
+                    borderColor: theme.border,
+                  },
+                ]}
+              >
+                <Globe size={13} color={theme.textSecondary} />
+                <Text
+                  style={[styles.blockedDomain, { color: theme.textPrimary }]}
+                  numberOfLines={1}
+                >
                   {blockedState.domain}
                 </Text>
               </View>
 
-              <Text style={styles.blockedReason}>{blockedState.reason}</Text>
+              <Text
+                style={[styles.blockedReason, { color: theme.textSecondary }]}
+              >
+                {blockedState.reason}
+              </Text>
 
-              {blockedState.category !== 'CUSTOM_BLOCK' &&
-                blockedState.category !== 'WHITELIST_ONLY' ? (
-                <View style={styles.statusBannerRejected}>
-                  <XCircle size={16} color="#B91C1C" strokeWidth={2.2} />
-                  <Text style={styles.statusBannerRejectedText}>
-                    Permanently blocked by Default Safety Policy
-                  </Text>
-                </View>
-              ) : currentReqStatus === 'PENDING' ? (
-                <View style={styles.statusBannerPending}>
-                  <Clock size={16} color="#B45309" strokeWidth={2.2} />
-                  <Text style={styles.statusBannerPendingText}>
+              {currentReqStatus === 'PENDING' ? (
+                <View
+                  style={[
+                    styles.statusBannerPending,
+                    {
+                      backgroundColor: theme.warningSoft,
+                      borderColor: theme.warning,
+                    },
+                  ]}
+                >
+                  <Clock size={16} color={theme.warning} strokeWidth={2.2} />
+                  <Text
+                    style={[
+                      styles.statusBannerPendingText,
+                      { color: theme.warning },
+                    ]}
+                  >
                     Request sent • Waiting for parent approval
                   </Text>
                 </View>
               ) : currentReqStatus === 'REJECTED' ? (
-                <View style={styles.statusBannerRejected}>
-                  <XCircle size={16} color="#B91C1C" strokeWidth={2.2} />
-                  <Text style={styles.statusBannerRejectedText}>
-                    Parent declined access to this site
-                  </Text>
+                <View style={{ width: '100%', gap: 10 }}>
+                  <View
+                    style={[
+                      styles.statusBannerRejected,
+                      {
+                        backgroundColor: theme.dangerSoft,
+                        borderColor: theme.danger,
+                      },
+                    ]}
+                  >
+                    <XCircle size={16} color={theme.danger} strokeWidth={2.2} />
+                    <Text
+                      style={[
+                        styles.statusBannerRejectedText,
+                        { color: theme.danger },
+                      ]}
+                    >
+                      Parent declined access to this site
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={[
+                      styles.primaryButton,
+                      { backgroundColor: theme.primary },
+                    ]}
+                    onPress={handleRequestWebsiteAccess}
+                    disabled={submittingRequest}
+                    activeOpacity={0.85}
+                  >
+                    {submittingRequest ? (
+                      <ActivityIndicator color="#FFFFFF" size="small" />
+                    ) : (
+                      <View style={styles.btnIconRow}>
+                        <Send size={15} color="#FFFFFF" />
+                        <Text style={styles.primaryButtonText}>
+                          {t('requestAccess')}
+                        </Text>
+                      </View>
+                    )}
+                  </TouchableOpacity>
                 </View>
               ) : (
                 <TouchableOpacity
-                  style={styles.primaryButton}
+                  style={[
+                    styles.primaryButton,
+                    { backgroundColor: theme.primary },
+                  ]}
                   onPress={handleRequestWebsiteAccess}
                   disabled={submittingRequest}
                   activeOpacity={0.85}
@@ -557,24 +706,232 @@ export default function SafeBrowserHomeScreen({
                   {submittingRequest ? (
                     <ActivityIndicator color="#FFFFFF" size="small" />
                   ) : (
-                    <Text style={styles.primaryButtonText}>
-                      Request Parent Permission
-                    </Text>
+                    <View style={styles.btnIconRow}>
+                      <Send size={15} color="#FFFFFF" />
+                      <Text style={styles.primaryButtonText}>
+                        {t('requestAccess')}
+                      </Text>
+                    </View>
                   )}
                 </TouchableOpacity>
               )}
 
               <TouchableOpacity
-                style={styles.secondaryButton}
-                onPress={() => navigateToUrl(DEFAULT_HOME_URL)}
-                activeOpacity={0.7}
+                style={[
+                  styles.secondaryButton,
+                  {
+                    backgroundColor: theme.surfaceMuted,
+                    borderColor: theme.border,
+                  },
+                ]}
+                onPress={goHome}
+                activeOpacity={0.75}
               >
-                <Text style={styles.secondaryButtonText}>
-                  Return to Safe Search
+                <Home size={15} color={theme.textPrimary} />
+                <Text
+                  style={[
+                    styles.secondaryButtonText,
+                    { color: theme.textPrimary },
+                  ]}
+                >
+                  {t('goBackSafe')}
                 </Text>
               </TouchableOpacity>
             </View>
-          </View>
+          </ScrollView>
+        ) : isHomeView ? (
+          <ScrollView
+            contentContainerStyle={styles.homeScrollContent}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
+            {/* Friendly Hero Card */}
+            <View
+              style={[
+                styles.homeHeroCard,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
+                },
+              ]}
+            >
+              <View style={styles.homeHeroTop}>
+                <View
+                  style={[
+                    styles.homeHeroIcon,
+                    { backgroundColor: theme.primarySoft },
+                  ]}
+                >
+                  <ShieldCheck size={26} color={theme.primary} strokeWidth={2.2} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.homeHeroTitle, { color: theme.textPrimary }]}>
+                    {t('safeBrowserTitle')}
+                  </Text>
+                  <Text
+                    style={[styles.homeHeroSubtitle, { color: theme.textSecondary }]}
+                  >
+                    {policy?.deviceName
+                      ? `Protected browsing for ${policy.deviceName}`
+                      : 'Kid-safe browsing protected by Parent'}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.homeStatusRow}>
+                {isSafeSearchOn && (
+                  <View
+                    style={[
+                      styles.homeStatusPill,
+                      { backgroundColor: theme.successSoft },
+                    ]}
+                  >
+                    <ShieldCheck size={12} color={theme.success} />
+                    <Text
+                      style={[styles.homeStatusPillText, { color: theme.success }]}
+                    >
+                      {t('safeSearchActive')}
+                    </Text>
+                  </View>
+                )}
+                {!!policy?.config?.dohEndpoint && (
+                  <View
+                    style={[
+                      styles.homeStatusPill,
+                      { backgroundColor: theme.primarySoft },
+                    ]}
+                  >
+                    <Lock size={12} color={theme.primary} />
+                    <Text
+                      style={[styles.homeStatusPillText, { color: theme.primary }]}
+                    >
+                      ISP DNS Active
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              {/* Prominent Home Search Input */}
+              <View
+                style={[
+                  styles.homeSearchBox,
+                  {
+                    backgroundColor: theme.surfaceMuted,
+                    borderColor: theme.border,
+                  },
+                ]}
+              >
+                <Search size={18} color={theme.textSecondary} />
+                <TextInput
+                  style={[styles.homeSearchInput, { color: theme.textPrimary }]}
+                  value={homeSearchInput}
+                  onChangeText={setHomeSearchInput}
+                  onSubmitEditing={() => navigateToUrl(homeSearchInput)}
+                  placeholder={t('searchOrEnterUrl')}
+                  placeholderTextColor={theme.textSecondary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  returnKeyType="search"
+                />
+                {homeSearchInput.trim().length > 0 && (
+                  <TouchableOpacity
+                    onPress={() => navigateToUrl(homeSearchInput)}
+                    style={[
+                      styles.homeSearchGoBtn,
+                      { backgroundColor: theme.primary },
+                    ]}
+                  >
+                    <Text style={styles.homeSearchGoText}>Go</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+
+            {/* Quick Access Grid */}
+            <Text style={[styles.homeSectionTitle, { color: theme.textPrimary }]}>
+              Quick Access
+            </Text>
+            <View style={styles.quickGrid}>
+              {SAFE_BOOKMARKS.map(bm => (
+                <TouchableOpacity
+                  key={bm.label}
+                  style={[
+                    styles.quickCard,
+                    {
+                      backgroundColor: theme.surface,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                  onPress={() => navigateToUrl(bm.url)}
+                  activeOpacity={0.78}
+                >
+                  <View
+                    style={[
+                      styles.quickEmojiBox,
+                      { backgroundColor: `${bm.accent}18` },
+                    ]}
+                  >
+                    <Text style={styles.quickEmoji}>{bm.emoji}</Text>
+                  </View>
+                  <Text
+                    style={[styles.quickCardTitle, { color: theme.textPrimary }]}
+                    numberOfLines={1}
+                  >
+                    {bm.label}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.quickCardSub,
+                      { color: theme.textSecondary },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {bm.subtitle}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* Recent Allowed Visits */}
+            {localHistory.filter(h => h.action === 'ALLOWED').length > 0 && (
+              <View style={{ marginTop: 18 }}>
+                <Text
+                  style={[styles.homeSectionTitle, { color: theme.textPrimary }]}
+                >
+                  Recent Visits
+                </Text>
+                <View style={styles.recentChipsWrap}>
+                  {localHistory
+                    .filter(h => h.action === 'ALLOWED')
+                    .slice(0, 4)
+                    .map(item => (
+                      <TouchableOpacity
+                        key={item.id}
+                        style={[
+                          styles.recentChip,
+                          {
+                            backgroundColor: theme.surface,
+                            borderColor: theme.border,
+                          },
+                        ]}
+                        onPress={() => navigateToUrl(item.url)}
+                      >
+                        <Globe size={12} color={theme.primary} />
+                        <Text
+                          style={[
+                            styles.recentChipText,
+                            { color: theme.textPrimary },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {item.domain}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                </View>
+              </View>
+            )}
+          </ScrollView>
         ) : (
           <SafeWebView
             ref={webViewRef}
@@ -594,39 +951,59 @@ export default function SafeBrowserHomeScreen({
       </View>
 
       {/* Bottom Browser Navigation Toolbar */}
-      <View style={styles.bottomToolbar}>
+      <View
+        style={[
+          styles.bottomToolbar,
+          {
+            backgroundColor: theme.surface,
+            borderTopColor: theme.border,
+          },
+        ]}
+      >
         <TouchableOpacity
-          disabled={!canGoBack || !!blockedState}
+          disabled={!canGoBack || !!blockedState || isHomeView}
           onPress={() => webViewRef.current?.goBack()}
           style={styles.toolbarBtn}
           activeOpacity={0.6}
         >
           <ChevronLeft
             size={22}
-            color={!canGoBack || !!blockedState ? '#CBD5E1' : '#0F172A'}
+            color={
+              !canGoBack || !!blockedState || isHomeView
+                ? theme.border
+                : theme.textPrimary
+            }
             strokeWidth={2}
           />
         </TouchableOpacity>
 
         <TouchableOpacity
-          disabled={!canGoForward || !!blockedState}
+          disabled={!canGoForward || !!blockedState || isHomeView}
           onPress={() => webViewRef.current?.goForward()}
           style={styles.toolbarBtn}
           activeOpacity={0.6}
         >
           <ChevronRight
             size={22}
-            color={!canGoForward || !!blockedState ? '#CBD5E1' : '#0F172A'}
+            color={
+              !canGoForward || !!blockedState || isHomeView
+                ? theme.border
+                : theme.textPrimary
+            }
             strokeWidth={2}
           />
         </TouchableOpacity>
 
         <TouchableOpacity
-          onPress={() => navigateToUrl(DEFAULT_HOME_URL)}
+          onPress={goHome}
           style={styles.toolbarBtn}
           activeOpacity={0.6}
         >
-          <Home size={20} color="#0F172A" strokeWidth={2} />
+          <Home
+            size={20}
+            color={isHomeView ? theme.primary : theme.textPrimary}
+            strokeWidth={2.2}
+          />
         </TouchableOpacity>
 
         <TouchableOpacity
@@ -634,7 +1011,7 @@ export default function SafeBrowserHomeScreen({
           style={styles.toolbarBtn}
           activeOpacity={0.6}
         >
-          <History size={20} color="#0F172A" strokeWidth={2} />
+          <History size={20} color={theme.textPrimary} strokeWidth={2} />
         </TouchableOpacity>
       </View>
 
@@ -846,7 +1223,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
   },
   blockedContainer: {
-    flex: 1,
+    flexGrow: 1,
     justifyContent: 'center',
     padding: 20,
   },
@@ -886,10 +1263,15 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   domainBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 8,
+    paddingVertical: 6,
+    borderRadius: 999,
     marginBottom: 14,
     maxWidth: '100%',
   },
@@ -909,10 +1291,15 @@ const styles = StyleSheet.create({
     backgroundColor: '#0F172A',
     paddingVertical: 14,
     paddingHorizontal: 20,
-    borderRadius: 12,
+    borderRadius: 14,
     width: '100%',
     alignItems: 'center',
     marginBottom: 10,
+  },
+  btnIconRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   primaryButtonText: {
     color: '#FFFFFF',
@@ -920,13 +1307,151 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   secondaryButton: {
-    paddingVertical: 12,
-    width: '100%',
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 13,
+    paddingHorizontal: 18,
+    borderRadius: 14,
+    borderWidth: 1,
+    width: '100%',
+    marginTop: 4,
   },
   secondaryButtonText: {
     color: '#475569',
     fontSize: 14,
+    fontWeight: '600',
+  },
+
+  /* Home Landing UI */
+  homeScrollContent: {
+    padding: 16,
+    paddingBottom: 28,
+  },
+  homeHeroCard: {
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    marginBottom: 20,
+    gap: 14,
+  },
+  homeHeroTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  homeHeroIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  homeHeroTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
+  homeHeroSubtitle: {
+    fontSize: 12.5,
+    marginTop: 2,
+  },
+  homeStatusRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  homeStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  homeStatusPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  homeSearchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingLeft: 12,
+    paddingRight: 6,
+    height: 46,
+    gap: 8,
+  },
+  homeSearchInput: {
+    flex: 1,
+    fontSize: 14,
+    paddingVertical: 0,
+  },
+  homeSearchGoBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  homeSearchGoText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  homeSectionTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    marginBottom: 10,
+    letterSpacing: -0.2,
+  },
+  quickGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  quickCard: {
+    width: '48.2%',
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    gap: 6,
+  },
+  quickEmojiBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
+  },
+  quickEmoji: {
+    fontSize: 18,
+  },
+  quickCardTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  quickCardSub: {
+    fontSize: 11.5,
+  },
+  recentChipsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  recentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    maxWidth: '48%',
+  },
+  recentChipText: {
+    fontSize: 12,
     fontWeight: '600',
   },
   statusBannerPending: {

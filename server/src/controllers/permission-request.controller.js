@@ -826,6 +826,7 @@ export const respondToPermissionRequest = async (req, res, next) => {
                 ruleType: "ALLOW",
                 category: "PARENT_APPROVED",
                 isActive: true,
+                expiresAt: approvalType === "TEMPORARY" ? expiresAt : null,
               },
               create: {
                 childDeviceId: childDevice.id,
@@ -833,6 +834,7 @@ export const respondToPermissionRequest = async (req, res, next) => {
                 ruleType: "ALLOW",
                 category: "PARENT_APPROVED",
                 isActive: true,
+                expiresAt: approvalType === "TEMPORARY" ? expiresAt : null,
               },
             });
           }
@@ -860,6 +862,51 @@ export const respondToPermissionRequest = async (req, res, next) => {
               installUnlockUntil: unlockUntil,
             },
           });
+        }
+      } else if (
+        status === "REJECTED" &&
+        existingRequest.type === "WEBSITE_ACCESS" &&
+        existingRequest.packageName
+      ) {
+        const cleanDomain = normalizeDomain(existingRequest.packageName);
+        const isFlagged = String(req.body?.action || "").toUpperCase() === "FLAG";
+        if (cleanDomain) {
+          await tx.websiteRule.upsert({
+            where: {
+              childDeviceId_domain: {
+                childDeviceId: childDevice.id,
+                domain: cleanDomain,
+              },
+            },
+            update: {
+              ruleType: "BLOCK",
+              category: isFlagged ? "FLAGGED" : "PARENT_BLOCKED",
+              isActive: true,
+              expiresAt: null,
+            },
+            create: {
+              childDeviceId: childDevice.id,
+              domain: cleanDomain,
+              ruleType: "BLOCK",
+              category: isFlagged ? "FLAGGED" : "PARENT_BLOCKED",
+              isActive: true,
+              expiresAt: null,
+            },
+          });
+
+          if (isFlagged) {
+            await tx.browsingHistory.create({
+              data: {
+                childDeviceId: childDevice.id,
+                url: `https://${cleanDomain}`,
+                domain: cleanDomain,
+                title: cleanDomain,
+                browserApp: "com.safebrowser",
+                action: "FLAGGED",
+                category: "FLAGGED",
+              },
+            });
+          }
         }
       } else if (status === "REJECTED" && isUninstallReq && existingRequest.packageName) {
         // Ensure uninstall restriction stays locked on rejection
