@@ -151,9 +151,14 @@ export default function WebsiteRestrictionsPage() {
         )}
 
         <div className="rounded-2xl border p-5 space-y-4" style={{ backgroundColor: theme.cardBg, borderColor: theme.border }}>
-          <h2 className="text-base font-extrabold" style={{ color: theme.textPrimary }}>
-            Custom Domain Rules
-          </h2>
+          <div>
+            <h2 className="text-base font-extrabold" style={{ color: theme.textPrimary }}>
+              Custom Domain Rules
+            </h2>
+            <p className="text-xs" style={{ color: theme.textSecondary }}>
+              Block specific domains in real time. Remove to unblock &amp; allow.
+            </p>
+          </div>
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               type="text"
@@ -171,52 +176,43 @@ export default function WebsiteRestrictionsPage() {
             >
               🚫 Block Domain
             </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => handleAddRule('ALLOW')}
-              className="rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white cursor-pointer"
-            >
-              ✅ Allow Domain
-            </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => handleAddRule('BLOCK', 'FLAGGED')}
-              className="rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white cursor-pointer"
-            >
-              🚩 Flag Domain
-            </button>
           </div>
 
           <div className="divide-y" style={{ borderColor: theme.border }}>
-            {rules.map(r => (
-              <div key={r.id} className="flex items-center justify-between py-2.5">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
-                      r.ruleType === 'BLOCK'
-                        ? r.category === 'FLAGGED'
-                          ? 'bg-amber-50 text-amber-600'
-                          : 'bg-red-50 text-red-600'
-                        : 'bg-emerald-50 text-emerald-600'
-                    }`}
-                  >
-                    {r.ruleType === 'BLOCK' && r.category === 'FLAGGED' ? 'FLAGGED' : r.ruleType}
-                  </span>
-                  <span className="text-sm font-semibold" style={{ color: theme.textPrimary }}>
-                    {r.domain}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteRule(r.id)}
-                  className="text-red-500 hover:text-red-700 cursor-pointer"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+            {rules.filter(r => r.ruleType === 'BLOCK').length === 0 ? (
+              <div className="py-4 text-center text-xs" style={{ color: theme.textSecondary }}>
+                No blocked domains yet.
               </div>
-            ))}
+            ) : (
+              rules
+                .filter(r => r.ruleType === 'BLOCK')
+                .map(r => (
+                  <div key={r.id} className="flex items-center justify-between py-2.5">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                          r.category === 'FLAGGED'
+                            ? 'bg-amber-50 text-amber-600'
+                            : 'bg-red-50 text-red-600'
+                        }`}
+                      >
+                        {r.category === 'FLAGGED' ? 'FLAGGED' : 'BLOCKED'}
+                      </span>
+                      <span className="text-sm font-semibold" style={{ color: theme.textPrimary }}>
+                        {r.domain}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteRule(r.id)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1 text-xs font-bold text-red-600 hover:bg-red-100 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Remove
+                    </button>
+                  </div>
+                ))
+            )}
           </div>
         </div>
 

@@ -858,7 +858,7 @@ export default function WebsiteRestrictionsScreen({
             <View style={{ flex: 1 }}>
               <Text style={styles.sectionTitle}>Custom Domain Rules</Text>
               <Text style={styles.sectionCaption}>
-                Allow or block specific domains in real time
+                Block specific domains in real time. Remove to unblock &amp; allow.
               </Text>
             </View>
           </View>
@@ -883,39 +883,25 @@ export default function WebsiteRestrictionsScreen({
               disabled={saving}
               activeOpacity={0.85}
             >
-              <Text style={styles.ruleActionText}>🚫 Block</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.ruleActionBtn, { backgroundColor: '#059669' }]}
-              onPress={() => handleAddRule('ALLOW')}
-              disabled={saving}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.ruleActionText}>✅ Allow</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.ruleActionBtn, { backgroundColor: '#D97706' }]}
-              onPress={() => handleAddRule('BLOCK', 'FLAGGED')}
-              disabled={saving}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.ruleActionText}>🚩 Flag</Text>
+              <Text style={styles.ruleActionText}>🚫 Block Domain</Text>
             </TouchableOpacity>
           </View>
 
-          {rules.length === 0 ? (
+          {rules.filter(r => r.ruleType === 'BLOCK').length === 0 ? (
             <View style={styles.emptyBox}>
-              <Text style={styles.emptyText}>No custom domain rules yet.</Text>
+              <Text style={styles.emptyText}>No blocked domains yet.</Text>
             </View>
           ) : (
-            rules.map((rule, idx) => (
-              <AnimatedRuleRow
-                key={rule.id}
-                rule={rule}
-                index={idx}
-                onDelete={handleDeleteRule}
-              />
-            ))
+            rules
+              .filter(r => r.ruleType === 'BLOCK')
+              .map((rule, idx) => (
+                <AnimatedRuleRow
+                  key={rule.id}
+                  rule={rule}
+                  index={idx}
+                  onDelete={handleDeleteRule}
+                />
+              ))
           )}
         </AnimatedSectionCard>
 

@@ -65,9 +65,16 @@ export default function BrowsingHistoryScreen({
         setEntries(prev => [payload.entry, ...prev]);
       }
     };
+    const handlePolicyUpdated = (payload: any) => {
+      if (payload?.deviceId === device.id) {
+        fetchHistory();
+      }
+    };
     socket.on('safe_browsing:history_logged', handleNewHistory);
+    socket.on('parent:safe_browsing_updated', handlePolicyUpdated);
     return () => {
       socket.off('safe_browsing:history_logged', handleNewHistory);
+      socket.off('parent:safe_browsing_updated', handlePolicyUpdated);
     };
   }, [device.id, fetchHistory]);
 
@@ -78,6 +85,7 @@ export default function BrowsingHistoryScreen({
   ) => {
     const ruleType = action === 'ALLOW' ? 'ALLOW' : 'BLOCK';
     const category = action === 'FLAG' ? 'FLAGGED' : 'CUSTOM';
+    const cleanTarget = domain.trim().toLowerCase().replace(/^www\./, '');
     try {
       await apiClient.post(`/safe-browsing/${device.id}/rules`, {
         domain,
@@ -85,19 +93,22 @@ export default function BrowsingHistoryScreen({
         category,
         historyId,
       });
-      if (historyId) {
-        const nextAction =
-          action === 'FLAG'
-            ? 'FLAGGED'
-            : action === 'ALLOW'
-              ? 'ALLOWED'
-              : 'BLOCKED';
-        setEntries(prev =>
-          prev.map(e =>
-            e.id === historyId ? { ...e, action: nextAction, category } : e,
-          ),
-        );
-      }
+      const nextAction =
+        action === 'FLAG'
+          ? 'FLAGGED'
+          : action === 'ALLOW'
+            ? 'ALLOWED'
+            : 'BLOCKED';
+      setEntries(prev =>
+        prev.map(e => {
+          const entryDomain = e.domain.trim().toLowerCase().replace(/^www\./, '');
+          const isMatch =
+            e.id === historyId ||
+            entryDomain === cleanTarget ||
+            entryDomain.endsWith(`.${cleanTarget}`);
+          return isMatch ? { ...e, action: nextAction, category } : e;
+        }),
+      );
       Alert.alert(
         'Updated ✅',
         `${domain} is now ${
@@ -202,28 +213,37 @@ export default function BrowsingHistoryScreen({
                 <Text style={styles.domainText} numberOfLines={1}>
                   {item.domain}
                 </Text>
-                <View
-                  style={[
-                    styles.badge,
-                    isBlocked
-                      ? styles.badgeBlocked
-                      : isFlagged
-                      ? styles.badgeFlagged
-                      : styles.badgeAllowed,
-                  ]}
-                >
-                  <Text
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  {item.category === 'POWERDNS_RPZ' && (
+                    <View style={[styles.badge, { backgroundColor: '#EFF6FF' }]}>
+                      <Text style={[styles.badgeText, { color: '#1D4ED8' }]}>
+                        PowerDNS
+                      </Text>
+                    </View>
+                  )}
+                  <View
                     style={[
-                      styles.badgeText,
+                      styles.badge,
                       isBlocked
-                        ? { color: '#B91C1C' }
+                        ? styles.badgeBlocked
                         : isFlagged
-                        ? { color: '#B45309' }
-                        : { color: '#047857' },
+                        ? styles.badgeFlagged
+                        : styles.badgeAllowed,
                     ]}
                   >
-                    {item.action}
-                  </Text>
+                    <Text
+                      style={[
+                        styles.badgeText,
+                        isBlocked
+                          ? { color: '#B91C1C' }
+                          : isFlagged
+                          ? { color: '#B45309' }
+                          : { color: '#047857' },
+                      ]}
+                    >
+                      {item.action}
+                    </Text>
+                  </View>
                 </View>
               </View>
 

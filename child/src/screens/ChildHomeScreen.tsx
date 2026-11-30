@@ -1016,9 +1016,33 @@ export default function ChildHomeScreen({
       );
     };
 
-    const handleSafeBrowsingUpdated = () => {
+    const syncSafeBrowsingToNative = async (payload?: any) => {
+      try {
+        if (payload && (payload.config || Array.isArray(payload.blockedDomains))) {
+          await InstalledAppsModule?.applySafeBrowsingPolicy?.(JSON.stringify(payload));
+          return;
+        }
+        const res = await apiClient.get(
+          `/safe-browsing/child-policy/${encodeURIComponent(boundChild.hardwareId)}`,
+        );
+        if (res.data?.success && res.data?.data) {
+          await InstalledAppsModule?.applySafeBrowsingPolicy?.(
+            JSON.stringify(res.data.data),
+          );
+        }
+      } catch {}
+    };
+
+    const handleSafeBrowsingUpdated = (payload?: any) => {
+      syncSafeBrowsingToNative(payload);
       showParentStateToast('Parent updated Safe Browsing rules', '🌐');
     };
+
+    const handleWebsiteAccessDecision = () => {
+      syncSafeBrowsingToNative();
+    };
+
+    syncSafeBrowsingToNative();
 
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
@@ -1028,6 +1052,8 @@ export default function ChildHomeScreen({
     socket.on('child:remote_media_stop', handleRemoteMediaStop);
     socket.on('child:remote_camera_switch', handleRemoteCameraSwitch);
     socket.on('safe_browsing:policy_updated', handleSafeBrowsingUpdated);
+    socket.on('WEBSITE_ACCESS_APPROVED', handleWebsiteAccessDecision);
+    socket.on('WEBSITE_ACCESS_REJECTED', handleWebsiteAccessDecision);
     socket.on('child:request_gallery_highres', handleGalleryHighResRequest);
     socket.on('child:delete_gallery_photos', handleDeleteGalleryPhotos);
     socket.on('child:rules_updated', handleRulesUpdated);
@@ -1048,6 +1074,8 @@ export default function ChildHomeScreen({
       socket.off('child:remote_media_stop', handleRemoteMediaStop);
       socket.off('child:remote_camera_switch', handleRemoteCameraSwitch);
       socket.off('safe_browsing:policy_updated', handleSafeBrowsingUpdated);
+      socket.off('WEBSITE_ACCESS_APPROVED', handleWebsiteAccessDecision);
+      socket.off('WEBSITE_ACCESS_REJECTED', handleWebsiteAccessDecision);
       socket.off('child:request_gallery_highres', handleGalleryHighResRequest);
       socket.off('child:delete_gallery_photos', handleDeleteGalleryPhotos);
       socket.off('child:rules_updated', handleRulesUpdated);

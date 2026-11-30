@@ -176,6 +176,21 @@ export default function SafeBrowserHomeScreen({
   const lastLoggedUrlRef = useRef<string>('');
   const verifiedDomainsRef = useRef<Set<string>>(new Set(WELL_KNOWN_SAFE_DOMAINS));
   const navigatingRef = useRef<boolean>(false);
+  const policyRef = useRef<SafeBrowsingPolicyData | null>(initialPolicy);
+  const blockedStateRef = useRef<{
+    url: string;
+    domain: string;
+    reason: string;
+    category?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    policyRef.current = policy;
+  }, [policy]);
+
+  useEffect(() => {
+    blockedStateRef.current = blockedState;
+  }, [blockedState]);
 
   const refreshPolicy = useCallback(async () => {
     try {
@@ -196,12 +211,44 @@ export default function SafeBrowserHomeScreen({
     refreshPolicy();
     connectSafeBrowserSocket(hardwareId);
 
-    const onPolicyUpdated = (payload: any) => {
+    const onPolicyUpdated = async (payload: any) => {
       if (payload?.hardwareId === hardwareId || !payload?.hardwareId) {
-        setPolicy(prev => ({ ...(prev || {}), ...payload }));
-        // Policy changed (parent may have blocked/allowed new domains)
+        const nextPolicy: SafeBrowsingPolicyData = {
+          ...(policyRef.current || {}),
+          ...payload,
+        };
+        policyRef.current = nextPolicy;
+        setPolicy(nextPolicy);
+        // Policy changed (parent may have blocked/allowed/removed domains)
         // Clear verified cache so every domain gets re-checked
         verifiedDomainsRef.current = new Set(WELL_KNOWN_SAFE_DOMAINS);
+
+        const curBlocked = blockedStateRef.current;
+        if (curBlocked) {
+          const localCheck = evaluateUrlLocally(curBlocked.url, nextPolicy);
+          if (localCheck.allowed) {
+            const isExplicitlyAllowed = nextPolicy.allowedDomains?.some(
+              d => curBlocked.domain === d || curBlocked.domain.endsWith(`.${d}`),
+            );
+            let canUnblock = isExplicitlyAllowed || curBlocked.category !== 'POWERDNS_RPZ';
+            if (!canUnblock) {
+              const dnsCheck = await verifyWithPowerDnsBackend(hardwareId, curBlocked.url);
+              canUnblock = dnsCheck.allowed;
+            }
+            if (canUnblock) {
+              verifiedDomainsRef.current.add(curBlocked.domain);
+              setRequestStatusByDomain(prev => {
+                const copy = { ...prev };
+                delete copy[curBlocked.domain];
+                return copy;
+              });
+              setBlockedState(null);
+              setCurrentUrl(curBlocked.url);
+              setUrlInput(curBlocked.url);
+              setIsHomeView(false);
+            }
+          }
+        }
       }
     };
 
@@ -210,18 +257,26 @@ export default function SafeBrowserHomeScreen({
         payload?.packageName || payload?.appName || '',
       );
       if (domain) {
-        setRequestStatusByDomain(prev => ({ ...prev, [domain]: 'APPROVED' }));
+        setRequestStatusByDomain(prev => {
+          const copy = { ...prev };
+          delete copy[domain];
+          return copy;
+        });
+        verifiedDomainsRef.current.add(domain);
       }
       refreshPolicy();
-      setBlockedState(prev => {
-        if (prev && prev.domain === domain) {
-          const target = prev.url;
-          setCurrentUrl(target);
-          setUrlInput(target);
-          return null;
-        }
-        return prev;
-      });
+      const curBlocked = blockedStateRef.current;
+      if (
+        curBlocked &&
+        domain &&
+        (curBlocked.domain === domain || curBlocked.domain.endsWith(`.${domain}`))
+      ) {
+        const target = curBlocked.url;
+        setBlockedState(null);
+        setCurrentUrl(target);
+        setUrlInput(target);
+        setIsHomeView(false);
+      }
       Alert.alert(
         'Website Approved',
         `Parent approved access to ${domain || 'this website'}.`,
@@ -233,15 +288,20 @@ export default function SafeBrowserHomeScreen({
         payload?.packageName || payload?.appName || '',
       );
       if (domain) {
-        setRequestStatusByDomain(prev => ({ ...prev, [domain]: 'REJECTED' }));
+        // Reset request button back to its initial state so child can request again later
+        setRequestStatusByDomain(prev => {
+          const copy = { ...prev };
+          delete copy[domain];
+          return copy;
+        });
       }
-      // Refresh policy so blockedDomains is up-to-date
+      // Refresh policy so blockedDomains & pendingDomains are up-to-date
       refreshPolicy();
       // Clear DNS cache so blocked domain gets re-checked
       verifiedDomainsRef.current = new Set(WELL_KNOWN_SAFE_DOMAINS);
       Alert.alert(
-        'Access Rejected',
-        `Parent rejected your request for ${domain || 'this website'}.`,
+        'Access Declined',
+        `Parent declined your request for ${domain || 'this website'}.`,
       );
     };
 
@@ -365,7 +425,10 @@ export default function SafeBrowserHomeScreen({
         return;
       }
 
-      // All checks passed — set URL first, THEN switch out of home view
+      // All checks passed — cache verified domain, set URL first, THEN switch out of home view
+      if (targetDomain) {
+        verifiedDomainsRef.current.add(targetDomain);
+      }
       setBlockedState(null);
       setCurrentUrl(targetUrl);
       setIsHomeView(false);
@@ -434,7 +497,7 @@ export default function SafeBrowserHomeScreen({
       if (
         targetDomain &&
         !isExplicitlyAllowed &&
-        !WELL_KNOWN_SAFE_DOMAINS.has(targetDomain)
+        !verifiedDomainsRef.current.has(targetDomain)
       ) {
         navigateToUrl(reqUrl);
         return false;
@@ -753,8 +816,28 @@ export default function SafeBrowserHomeScreen({
               </View>
 
               <Text style={[styles.blockedTitle, { color: theme.textPrimary }]}>
-                {t('blockedTitle')}
+                {blockedState.category === 'POWERDNS_RPZ'
+                  ? 'Blocked by PowerDNS'
+                  : t('blockedTitle')}
               </Text>
+
+              {blockedState.category === 'POWERDNS_RPZ' && (
+                <View
+                  style={{
+                    backgroundColor: '#EFF6FF',
+                    borderColor: '#BFDBFE',
+                    borderWidth: 1,
+                    borderRadius: 999,
+                    paddingHorizontal: 10,
+                    paddingVertical: 4,
+                    marginBottom: 8,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#1D4ED8' }}>
+                    🌐 DNS-Level Block (ISP PowerDNS)
+                  </Text>
+                </View>
+              )}
 
               <View
                 style={[

@@ -441,6 +441,26 @@ export const updateSafeBrowsingConfig = async (req, res, next) => {
   }
 };
 
+export const syncBrowsingHistoryForDomain = async (
+  dbClient,
+  childDeviceId,
+  cleanDomain,
+  action,
+  category = "CUSTOM",
+) => {
+  if (!cleanDomain) return;
+  await dbClient.browsingHistory.updateMany({
+    where: {
+      childDeviceId,
+      OR: [
+        { domain: cleanDomain },
+        { domain: { endsWith: `.${cleanDomain}` } },
+      ],
+    },
+    data: { action, category },
+  });
+};
+
 // POST /api/safe-browsing/:deviceId/rules (Parent Auth)
 export const upsertWebsiteRule = async (req, res, next) => {
   try {
@@ -466,6 +486,8 @@ export const upsertWebsiteRule = async (req, res, next) => {
       });
     }
 
+    const resolvedRuleType = ruleType === "ALLOW" ? "ALLOW" : "BLOCK";
+
     const rule = await prisma.websiteRule.upsert({
       where: {
         childDeviceId_domain: {
@@ -474,42 +496,58 @@ export const upsertWebsiteRule = async (req, res, next) => {
         },
       },
       update: {
-        ruleType: ruleType === "ALLOW" ? "ALLOW" : "BLOCK",
+        ruleType: resolvedRuleType,
         category,
         isActive: true,
+        expiresAt: null,
       },
       create: {
         childDeviceId: device.id,
         domain: cleanDomain,
-        ruleType: ruleType === "ALLOW" ? "ALLOW" : "BLOCK",
+        ruleType: resolvedRuleType,
         category,
         isActive: true,
       },
     });
 
+    const nextHistoryAction =
+      category === "FLAGGED"
+        ? "FLAGGED"
+        : resolvedRuleType === "ALLOW"
+          ? "ALLOWED"
+          : "BLOCKED";
+
+    // Synchronize ALL browsing history entries for this domain & its subdomains
+    await syncBrowsingHistoryForDomain(
+      prisma,
+      device.id,
+      cleanDomain,
+      nextHistoryAction,
+      category,
+    );
+
     if (historyId) {
-      const nextHistoryAction =
-        category === "FLAGGED"
-          ? "FLAGGED"
-          : ruleType === "ALLOW"
-            ? "ALLOWED"
-            : "BLOCKED";
       await prisma.browsingHistory.updateMany({
         where: { id: String(historyId), childDeviceId: device.id },
         data: { action: nextHistoryAction, category },
       });
     } else if (category === "FLAGGED") {
-      await prisma.browsingHistory.create({
-        data: {
-          childDeviceId: device.id,
-          url: `https://${cleanDomain}`,
-          domain: cleanDomain,
-          title: cleanDomain,
-          browserApp: "com.safebrowser",
-          action: "FLAGGED",
-          category: "FLAGGED",
-        },
+      const existingFlagged = await prisma.browsingHistory.findFirst({
+        where: { childDeviceId: device.id, domain: cleanDomain },
       });
+      if (!existingFlagged) {
+        await prisma.browsingHistory.create({
+          data: {
+            childDeviceId: device.id,
+            url: `https://${cleanDomain}`,
+            domain: cleanDomain,
+            title: cleanDomain,
+            browserApp: "com.safebrowser",
+            action: "FLAGGED",
+            category: "FLAGGED",
+          },
+        });
+      }
     }
 
     await broadcastSafeBrowsingPolicy(req, device);
@@ -540,15 +578,29 @@ export const deleteWebsiteRule = async (req, res, next) => {
       });
     }
 
+    const existingRule = await prisma.websiteRule.findFirst({
+      where: { id: ruleId, childDeviceId: device.id },
+    });
+
     await prisma.websiteRule.deleteMany({
       where: { id: ruleId, childDeviceId: device.id },
     });
+
+    if (existingRule?.domain) {
+      await syncBrowsingHistoryForDomain(
+        prisma,
+        device.id,
+        existingRule.domain,
+        "ALLOWED",
+        "CUSTOM",
+      );
+    }
 
     await broadcastSafeBrowsingPolicy(req, device);
 
     return res.status(200).json({
       success: true,
-      message: "Website rule removed.",
+      message: "Website rule removed and domain unblocked.",
     });
   } catch (error) {
     next(error);

@@ -55,6 +55,7 @@ export default function BrowsingHistoryPage() {
   const handleToggleRule = async (domain: string, action: 'ALLOW' | 'BLOCK' | 'FLAG', historyId?: string) => {
     const ruleType = action === 'ALLOW' ? 'ALLOW' : 'BLOCK';
     const category = action === 'FLAG' ? 'FLAGGED' : 'CUSTOM';
+    const cleanTarget = domain.trim().toLowerCase().replace(/^www\./, '');
     try {
       await apiClient.post(`/safe-browsing/${id}/rules`, {
         domain,
@@ -62,12 +63,17 @@ export default function BrowsingHistoryPage() {
         category,
         historyId,
       });
-      if (historyId) {
-        const nextAction = action === 'FLAG' ? 'FLAGGED' : action === 'ALLOW' ? 'ALLOWED' : 'BLOCKED';
-        setHistory(prev =>
-          prev.map(e => (e.id === historyId ? { ...e, action: nextAction, category } : e)),
-        );
-      }
+      const nextAction = action === 'FLAG' ? 'FLAGGED' : action === 'ALLOW' ? 'ALLOWED' : 'BLOCKED';
+      setHistory(prev =>
+        prev.map(e => {
+          const entryDomain = (e.domain || '').trim().toLowerCase().replace(/^www\./, '');
+          const isMatch =
+            e.id === historyId ||
+            entryDomain === cleanTarget ||
+            entryDomain.endsWith(`.${cleanTarget}`);
+          return isMatch ? { ...e, action: nextAction, category } : e;
+        }),
+      );
       await fetchHistory(true);
     } catch (err: any) {
       alert(err?.response?.data?.message || 'Could not update domain rule.');
@@ -122,17 +128,24 @@ export default function BrowsingHistoryPage() {
                         {item.url}
                       </div>
                     </div>
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold shrink-0 ${
-                        isBlocked
-                          ? 'bg-red-50 text-red-600'
-                          : isFlagged
-                          ? 'bg-amber-50 text-amber-600'
-                          : 'bg-emerald-50 text-emerald-600'
-                      }`}
-                    >
-                      {item.action}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {item.category === 'POWERDNS_RPZ' && (
+                        <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[10px] font-extrabold text-blue-700">
+                          PowerDNS
+                        </span>
+                      )}
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                          isBlocked
+                            ? 'bg-red-50 text-red-600'
+                            : isFlagged
+                            ? 'bg-amber-50 text-amber-600'
+                            : 'bg-emerald-50 text-emerald-600'
+                        }`}
+                      >
+                        {item.action}
+                      </span>
+                    </div>
                   </div>
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-semibold" style={{ color: theme.textSecondary }}>

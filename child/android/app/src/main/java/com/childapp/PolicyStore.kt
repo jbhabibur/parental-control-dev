@@ -1236,11 +1236,12 @@ object PolicyStore {
             }
         }
 
-        if (allowedDomains.any { domain == it || domain.endsWith(".$it") }) {
-            return null
-        }
+        // Block check MUST run BEFORE allow check so specific block rules override broader allow rules
         if (blockedDomains.any { domain == it || domain.endsWith(".$it") }) {
             return "This website ($domain) is blocked by Parent Website Restrictions."
+        }
+        if (allowedDomains.any { domain == it || domain.endsWith(".$it") }) {
+            return null
         }
         val lowerFull = rawUrlOrDomain.lowercase()
         if (categoryKeywords.any { domain.contains(it) || lowerFull.contains(it) }) {

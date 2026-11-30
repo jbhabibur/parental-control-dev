@@ -210,10 +210,36 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
                         PolicyStore.applyServerPolicyJson(this, dataObj)
 
+                        // Also fetch latest Safe Browsing policy so website blocks/unblocks update in real time
+                        try {
+                            val sbConn = (URL("$baseUrl/safe-browsing/child-policy/$hwId").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                connectTimeout = 3500
+                                readTimeout = 3500
+                                setRequestProperty("Accept", "application/json")
+                            }
+                            if (sbConn.responseCode in 200..299) {
+                                val sbBody = sbConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                                val sbData = JSONObject(sbBody).optJSONObject("data")
+                                if (sbData != null) {
+                                    PolicyStore.applySafeBrowsingJson(this, sbData)
+                                    powerDnsDecisionCache.clear()
+                                }
+                            }
+                            sbConn.disconnect()
+                        } catch (_: Exception) {}
+
                         mainHandler.post {
                             if (prevOverlayPkg != null && overlayView != null) {
                                 val nowRejected = PolicyStore.hasRejectedRequest(prevOverlayPkg)
-                                val blockReason = evaluateBlockReasonForPackage(prevOverlayPkg)
+                                val isWebsiteOverlay = prevOverlayPkg.contains(".") &&
+                                    !PolicyStore.blockedPackages.contains(prevOverlayPkg) &&
+                                    !PolicyStore.alwaysAllowedPackages.contains(prevOverlayPkg)
+                                val blockReason = if (isWebsiteOverlay) {
+                                    PolicyStore.evaluateWebsiteUrl(prevOverlayPkg)
+                                } else {
+                                    evaluateBlockReasonForPackage(prevOverlayPkg)
+                                }
                                 if (blockReason == null) {
                                     val appLabel = currentBlockedAppName ?: resolveAppLabel(prevOverlayPkg)
                                     showModernBottomToast("Parent approved access to $appLabel")
@@ -248,6 +274,11 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 isPollingPolicy = false
             }
         }
+    }
+
+    fun clearPowerDnsCacheAndReevaluate() {
+        powerDnsDecisionCache.clear()
+        reevaluateActiveForegroundApp()
     }
 
     /**
@@ -491,6 +522,20 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 rootPkg
             } else {
                 null
+            }
+
+            val curBlocked = currentBlockedPackage
+            if (
+                overlayView != null &&
+                curBlocked != null &&
+                curBlocked.contains(".") &&
+                isExternalBrowserPackage(activeForegroundPackage ?: "")
+            ) {
+                val webBlockReason = PolicyStore.evaluateWebsiteUrl(curBlocked)
+                if (webBlockReason == null) {
+                    removeOverlayImmediate()
+                    return@post
+                }
             }
 
             val pkg = activeForegroundPackage ?: currentBlockedPackage ?: candidateRoot ?: return@post
@@ -1199,7 +1244,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                         showOrUpdateOverlay(domain, domain, "Blocked at DNS layer by ISP PowerDNS")
                         if (urlText != lastInspectedBrowserUrl) {
                             lastInspectedBrowserUrl = urlText
-                            logExternalBrowserAttempt(browserPkg, urlText, "BLOCKED")
+                            logExternalBrowserAttempt(browserPkg, urlText, "BLOCKED", "POWERDNS_RPZ")
                         }
                     } else if (urlText != lastInspectedBrowserUrl) {
                         lastInspectedBrowserUrl = urlText
@@ -1286,7 +1331,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                         }
                         if (urlText != lastInspectedBrowserUrl) {
                             lastInspectedBrowserUrl = urlText
-                            logExternalBrowserAttempt(browserPkg, urlText, "BLOCKED")
+                            logExternalBrowserAttempt(browserPkg, urlText, "BLOCKED", "POWERDNS_RPZ")
                         }
                     } else if (urlText != lastInspectedBrowserUrl) {
                         lastInspectedBrowserUrl = urlText
@@ -1301,7 +1346,12 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun logExternalBrowserAttempt(browserPkg: String, urlText: String, action: String) {
+    private fun logExternalBrowserAttempt(
+        browserPkg: String,
+        urlText: String,
+        action: String,
+        category: String? = null
+    ) {
         networkExecutor.execute {
             try {
                 PolicyStore.ensureInitialized(this)
@@ -1318,6 +1368,9 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     put("url", fullUrl)
                     put("browserApp", browserPkg)
                     put("action", action)
+                    if (!category.isNullOrBlank()) {
+                        put("category", category)
+                    }
                 }
                 val conn = (URL("$baseUrl/safe-browsing/history").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"

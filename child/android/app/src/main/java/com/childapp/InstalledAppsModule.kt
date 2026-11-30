@@ -610,6 +610,19 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun applySafeBrowsingPolicy(policyJsonString: String, promise: Promise) {
+        try {
+            PolicyStore.ensureInitialized(reactContext)
+            val data = JSONObject(policyJsonString)
+            PolicyStore.applySafeBrowsingJson(reactContext, data)
+            AppBlockerAccessibilityService.instance?.clearPowerDnsCacheAndReevaluate()
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("SAFE_BROWSING_SYNC_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
     fun getCachedPolicy(promise: Promise) {
         try {
             PolicyStore.ensureInitialized(reactContext)

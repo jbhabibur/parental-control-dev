@@ -9,6 +9,7 @@ import { pruneRestrictedPackagesFromLimitRules } from "./app-management.controll
 import {
   broadcastSafeBrowsingPolicy,
   normalizeDomain,
+  syncBrowsingHistoryForDomain,
 } from "./safe-browsing.controller.js";
 
 const VALID_TEMPORARY_DURATIONS = new Set([1, 10, 15, 30, 60, 120]);
@@ -837,6 +838,13 @@ export const respondToPermissionRequest = async (req, res, next) => {
                 expiresAt: approvalType === "TEMPORARY" ? expiresAt : null,
               },
             });
+            await syncBrowsingHistoryForDomain(
+              tx,
+              childDevice.id,
+              cleanDomain,
+              "ALLOWED",
+              "PARENT_APPROVED",
+            );
           }
         } else if (isUninstallReq && existingRequest.packageName) {
           // Temporarily unlock uninstallation ONLY for this specific package on this specific device
@@ -894,18 +902,31 @@ export const respondToPermissionRequest = async (req, res, next) => {
             },
           });
 
+          await syncBrowsingHistoryForDomain(
+            tx,
+            childDevice.id,
+            cleanDomain,
+            isFlagged ? "FLAGGED" : "BLOCKED",
+            isFlagged ? "FLAGGED" : "PARENT_BLOCKED",
+          );
+
           if (isFlagged) {
-            await tx.browsingHistory.create({
-              data: {
-                childDeviceId: childDevice.id,
-                url: `https://${cleanDomain}`,
-                domain: cleanDomain,
-                title: cleanDomain,
-                browserApp: "com.safebrowser",
-                action: "FLAGGED",
-                category: "FLAGGED",
-              },
+            const existingFlagged = await tx.browsingHistory.findFirst({
+              where: { childDeviceId: childDevice.id, domain: cleanDomain },
             });
+            if (!existingFlagged) {
+              await tx.browsingHistory.create({
+                data: {
+                  childDeviceId: childDevice.id,
+                  url: `https://${cleanDomain}`,
+                  domain: cleanDomain,
+                  title: cleanDomain,
+                  browserApp: "com.safebrowser",
+                  action: "FLAGGED",
+                  category: "FLAGGED",
+                },
+              });
+            }
           }
         }
       } else if (status === "REJECTED" && isUninstallReq && existingRequest.packageName) {
