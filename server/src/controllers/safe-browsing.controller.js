@@ -194,6 +194,9 @@ export const buildSafeBrowsingPolicyPayload = async (childDeviceId) => {
   const allowedDomains = rules
     .filter((r) => r.ruleType === "ALLOW")
     .map((r) => r.domain);
+  const flaggedDomains = rules
+    .filter((r) => r.ruleType === "BLOCK" && r.category === "FLAGGED")
+    .map((r) => r.domain);
 
   const pendingWebRequests = await prisma.permissionRequest.findMany({
     where: {
@@ -220,6 +223,7 @@ export const buildSafeBrowsingPolicyPayload = async (childDeviceId) => {
     rules,
     blockedDomains,
     allowedDomains,
+    flaggedDomains,
     activeCategoryKeywords,
     pendingDomains: pendingWebRequests
       .map((r) => r.packageName)
@@ -709,19 +713,10 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
     const policy = await buildSafeBrowsingPolicyPayload(child.id);
     const { config, blockedDomains, allowedDomains } = policy;
 
-    const isExplicitlyAllowed = allowedDomains.some(
-      (d) => domain === d || domain.endsWith(`.${d}`),
-    );
-    if (isExplicitlyAllowed) {
-      return res.status(200).json({
-        success: true,
-        allowed: true,
-        domain,
-        reason: "Explicitly allowed by Parent",
-        dnsProvider: config.dnsProvider,
-      });
-    }
-
+    // ─── BLOCK CHECK MUST RUN FIRST ───
+    // A specific block rule must always override a broader allow rule.
+    // e.g., if "example.com" is ALLOWED but "bad.example.com" is BLOCKED,
+    // the block must win. Check blocked BEFORE allowed.
     const isExplicitlyBlocked = blockedDomains.some(
       (d) => domain === d || domain.endsWith(`.${d}`),
     );
@@ -732,6 +727,20 @@ export const checkDnsAndUrlPolicy = async (req, res, next) => {
         domain,
         category: "CUSTOM_BLOCK",
         reason: "Blocked by Parent Website Restrictions",
+        dnsProvider: config.dnsProvider,
+      });
+    }
+
+    // ─── ALLOW CHECK AFTER BLOCK ───
+    const isExplicitlyAllowed = allowedDomains.some(
+      (d) => domain === d || domain.endsWith(`.${d}`),
+    );
+    if (isExplicitlyAllowed) {
+      return res.status(200).json({
+        success: true,
+        allowed: true,
+        domain,
+        reason: "Explicitly allowed by Parent",
         dnsProvider: config.dnsProvider,
       });
     }

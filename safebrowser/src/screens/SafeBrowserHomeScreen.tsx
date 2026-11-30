@@ -412,6 +412,22 @@ export default function SafeBrowserHomeScreen({
       (lowerReq.startsWith('http://') || lowerReq.startsWith('https://'))
     ) {
       const targetDomain = normalizeDomain(reqUrl);
+
+      // Always check blocked list first — block overrides allow
+      const isExplicitlyBlocked = policy?.blockedDomains?.some(
+        d => targetDomain === d || targetDomain.endsWith(`.${d}`),
+      );
+      if (isExplicitlyBlocked) {
+        setBlockedState({
+          url: reqUrl,
+          domain: targetDomain,
+          reason: `${targetDomain} is blocked by Parent Website Restrictions.`,
+          category: 'CUSTOM_BLOCK',
+        });
+        logHistory(reqUrl, targetDomain, 'BLOCKED', 'CUSTOM_BLOCK');
+        return false;
+      }
+
       const isExplicitlyAllowed = policy?.allowedDomains?.some(
         d => targetDomain === d || targetDomain.endsWith(`.${d}`),
       );
