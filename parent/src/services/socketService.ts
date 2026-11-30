@@ -1,7 +1,7 @@
 import { io, Socket } from 'socket.io-client';
 import * as Keychain from 'react-native-keychain';
 import apiClient from '../api/client';
-import { SERVER_URL } from '../config/server';
+import { SERVER_URL } from '@env';
 import {
   getTokenSessionId,
   isSocketAuthError,

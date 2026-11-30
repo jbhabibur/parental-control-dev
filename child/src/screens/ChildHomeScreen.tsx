@@ -5,7 +5,9 @@ import React, {
   useMemo,
   useRef,
 } from 'react';
-import { API_BASE_URL } from '../config/server';
+import { SERVER_URL } from '@env';
+const API_BASE_URL = `${SERVER_URL}/api`;
+
 import {
   View,
   Text,
@@ -345,15 +347,15 @@ export default function ChildHomeScreen({
     const rawRules = Array.isArray(policy.appLimitRules)
       ? policy.appLimitRules
       : policy.rule
-      ? [policy.rule]
-      : appLimitRulesRef.current;
+        ? [policy.rule]
+        : appLimitRulesRef.current;
 
     const sanitizedRules = rawRules
       .map((r: any) => {
         const targets = Array.isArray(r.targetPackages)
           ? r.targetPackages.filter(
-              (pkg: string) => !alwaysSet.has(pkg) && !blockedSet.has(pkg),
-            )
+            (pkg: string) => !alwaysSet.has(pkg) && !blockedSet.has(pkg),
+          )
           : [];
         return { ...r, targetPackages: targets };
       })
@@ -374,13 +376,13 @@ export default function ChildHomeScreen({
 
     const nextInstallMode: AppManagementMode =
       policy.installMode === 'ALLOW_ALL' ||
-      (!policy.installMode && nextAllowInstall)
+        (!policy.installMode && nextAllowInstall)
         ? 'ALLOW_ALL'
         : 'BLOCK_ALL';
 
     const nextUninstallMode: AppManagementMode =
       policy.uninstallMode === 'ALLOW_ALL' ||
-      (!policy.uninstallMode && nextAllowUninstall)
+        (!policy.uninstallMode && nextAllowUninstall)
         ? 'ALLOW_ALL'
         : 'BLOCK_ALL';
 
@@ -398,7 +400,7 @@ export default function ChildHomeScreen({
 
     const nextUninstallStatuses: Record<string, UninstallRequestStatus> =
       policy.uninstallRequestStatusByPkg &&
-      typeof policy.uninstallRequestStatusByPkg === 'object'
+        typeof policy.uninstallRequestStatusByPkg === 'object'
         ? { ...policy.uninstallRequestStatusByPkg }
         : {};
 
@@ -439,7 +441,7 @@ export default function ChildHomeScreen({
           uninstallMode: nextUninstallMode,
           installUnlockUntilMs:
             Number.isFinite(nextInstallUnlockUntilMs) &&
-            nextInstallUnlockUntilMs > nowMs
+              nextInstallUnlockUntilMs > nowMs
               ? nextInstallUnlockUntilMs
               : 0,
           alwaysAllowedPackages: nextAlwaysAllowed,
@@ -554,7 +556,7 @@ export default function ChildHomeScreen({
                 .catch(() => null);
             }
           }
-        } catch {}
+        } catch { }
       }
 
       if (
@@ -578,7 +580,7 @@ export default function ChildHomeScreen({
                 .catch(() => null);
             }
           }
-        } catch {}
+        } catch { }
       }
       if (InstalledAppsModule?.syncCallsAndSmsNow) {
         InstalledAppsModule.syncCallsAndSmsNow().catch(() => null);
@@ -655,10 +657,10 @@ export default function ChildHomeScreen({
             if (cached.appLimitRulesJson) {
               try {
                 setAppLimitRules(JSON.parse(cached.appLimitRulesJson));
-              } catch {}
+              } catch { }
             }
           }
-        } catch {}
+        } catch { }
       }
 
       try {
@@ -696,20 +698,20 @@ export default function ChildHomeScreen({
             if (policyRes.data?.success && policyRes.data?.data) {
               await applyAndCacheServerPolicy(policyRes.data.data);
             }
-          } catch {}
+          } catch { }
 
           connectChildSocket(hardwareId);
           await syncAppsToBackend(childObj, scannedApps);
         } else if (verifyRes.data && verifyRes.data.isPaired === false && mounted) {
           try {
             await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
-          } catch {}
+          } catch { }
           try {
             await clearChildSession();
-          } catch {}
+          } catch { }
           try {
             socket.disconnect();
-          } catch {}
+          } catch { }
           navigation.reset({
             index: 0,
             routes: [{ name: 'JoinFamily' }],
@@ -758,7 +760,7 @@ export default function ChildHomeScreen({
                 .catch(() => null);
               setActiveUninstallingPkg(null);
             }
-          } catch {}
+          } catch { }
         }
         const latestApps = await fetchApps();
         if (boundChildRef.current) {
@@ -786,7 +788,7 @@ export default function ChildHomeScreen({
               }
               setBoundChild(vRes.data.child);
             }
-          } catch {}
+          } catch { }
           await syncAppsToBackend(boundChildRef.current, latestApps);
         }
       }
@@ -881,13 +883,13 @@ export default function ChildHomeScreen({
     const handleDeviceUnbound = async () => {
       try {
         await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
-      } catch {}
+      } catch { }
       try {
         await clearChildSession();
-      } catch {}
+      } catch { }
       try {
         socket.disconnect();
-      } catch {}
+      } catch { }
       navigation.reset({
         index: 0,
         routes: [{ name: 'JoinFamily' }],
@@ -919,7 +921,7 @@ export default function ChildHomeScreen({
         } else {
           showParentStateToast('Parent updated device controls', '🔓');
         }
-      } catch {}
+      } catch { }
     };
 
     const handleGalleryHighResRequest = async (payload: {
@@ -942,7 +944,7 @@ export default function ChildHomeScreen({
             highResBase64,
           });
         }
-      } catch {}
+      } catch { }
     };
 
     const handleDeleteGalleryPhotos = async (payload: {
@@ -969,7 +971,7 @@ export default function ChildHomeScreen({
             mediaIds: deletedIds.length > 0 ? deletedIds : mediaIds,
           })
           .catch(() => null);
-      } catch {}
+      } catch { }
     };
 
     const handleRemoteMediaStart = (payload: {
@@ -1009,28 +1011,38 @@ export default function ChildHomeScreen({
         String(payload?.cameraFacing || 'BACK'),
       ).catch(() => null);
       showParentStateToast(
-        `Parent switched to ${
-          payload?.cameraFacing === 'FRONT' ? 'Front' : 'Rear'
+        `Parent switched to ${payload?.cameraFacing === 'FRONT' ? 'Front' : 'Rear'
         } camera`,
         '🔄',
       );
     };
 
-    const syncSafeBrowsingToNative = async (payload?: any) => {
+    // Sync SafeBrowsing policy payload or fetch latest policy from backend for the bound child device.
+    const syncSafeBrowsingToNative = async (payload?: any): Promise<void> => {
       try {
+        const nativeModule = InstalledAppsModule as
+          | { applySafeBrowsingPolicy?: (policyJson: string) => Promise<boolean> | void }
+          | null
+          | undefined;
+
         if (payload && (payload.config || Array.isArray(payload.blockedDomains))) {
-          await InstalledAppsModule?.applySafeBrowsingPolicy?.(JSON.stringify(payload));
+          await nativeModule?.applySafeBrowsingPolicy?.(JSON.stringify(payload));
           return;
         }
+
+        const hardwareId = boundChild?.hardwareId?.trim();
+        if (!hardwareId) return;
+
         const res = await apiClient.get(
-          `/safe-browsing/child-policy/${encodeURIComponent(boundChild.hardwareId)}`,
+          `/safe-browsing/child-policy/${encodeURIComponent(hardwareId)}`,
         );
+
         if (res.data?.success && res.data?.data) {
-          await InstalledAppsModule?.applySafeBrowsingPolicy?.(
-            JSON.stringify(res.data.data),
-          );
+          await nativeModule?.applySafeBrowsingPolicy?.(JSON.stringify(res.data.data));
         }
-      } catch {}
+      } catch {
+        // Ignore transient sync errors so background/UI flow is not interrupted
+      }
     };
 
     const handleSafeBrowsingUpdated = (payload?: any) => {
@@ -1141,7 +1153,7 @@ export default function ChildHomeScreen({
       Alert.alert(
         'Request Failed',
         err?.response?.data?.message ||
-          'Could not submit uninstall request. Make sure device is paired with Parent.',
+        'Could not submit uninstall request. Make sure device is paired with Parent.',
       );
     } finally {
       setSubmittingUninstallPkg(null);
@@ -1158,7 +1170,7 @@ export default function ChildHomeScreen({
       Alert.alert(
         'Cannot Uninstall',
         err?.message ||
-          'Parent approval is required before uninstalling this application.',
+        'Parent approval is required before uninstalling this application.',
       );
     }
   };
@@ -1211,7 +1223,7 @@ export default function ChildHomeScreen({
       Alert.alert(
         'Pairing Failed',
         err?.response?.data?.message ||
-          'Could not pair with Parent. Check the 9-digit code and server connection.',
+        'Could not pair with Parent. Check the 9-digit code and server connection.',
       );
     } finally {
       setIsBinding(false);

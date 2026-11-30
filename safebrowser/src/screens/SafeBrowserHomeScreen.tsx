@@ -235,8 +235,10 @@ export default function SafeBrowserHomeScreen({
 
   const triggerBlockedView = useCallback(
     (targetUrl: string, rawDomain: string, reason: string, category?: string) => {
-      const mainDomain = getMainDomain(rawDomain) || normalizeDomain(rawDomain);
+      const mainDomain =
+        getMainDomain(rawDomain) || normalizeDomain(rawDomain) || 'website';
       webViewRef.current?.stopLoading();
+      setPageLoading(false);
       setIsHomeView(false);
       setBlockedState({
         url: targetUrl,
@@ -542,6 +544,32 @@ export default function SafeBrowserHomeScreen({
       }
       setUrlInput(navState.url);
       logHistory(navState.url, navState.title || navState.url, 'ALLOWED');
+    }
+  };
+
+  // Intercept WebView errors (including SSL mismatch from sinkhole/proxy) and show Blocked UI
+  const handleWebViewError = (syntheticEvent: { nativeEvent: any }) => {
+    const nativeEvent = syntheticEvent?.nativeEvent || {};
+    const failingUrl = nativeEvent.url || urlInput || currentUrl;
+    const desc = String(nativeEvent.description || '');
+    const mainDomain =
+      getMainDomain(failingUrl) ||
+      normalizeDomain(failingUrl) ||
+      getMainDomain(urlInput) ||
+      'website';
+
+    setPageLoading(false);
+
+    if (
+      /ssl|hostname mismatch|cert|sinkhole|block/i.test(desc) ||
+      (failingUrl && failingUrl !== 'about:blank')
+    ) {
+      triggerBlockedView(
+        failingUrl || urlInput,
+        mainDomain,
+        `Access to ${mainDomain} was interrupted or blocked by network/DNS filter (${desc || 'SSL/Connection error'}).`,
+        'NETWORK_OR_DNS_BLOCK',
+      );
     }
   };
 
@@ -1194,6 +1222,7 @@ export default function SafeBrowserHomeScreen({
             source={{ uri: currentUrl }}
             onShouldStartLoadWithRequest={handleShouldStartLoad}
             onNavigationStateChange={handleNavigationStateChange}
+            onError={handleWebViewError}
             javaScriptEnabled
             domStorageEnabled
             allowsInlineMediaPlayback

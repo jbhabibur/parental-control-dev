@@ -27,7 +27,7 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
 import * as Keychain from 'react-native-keychain';
 import apiClient from '../api/client';
-import { SERVER_URL } from '../config/server';
+import { SERVER_URL } from '@env';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { socket, connectParentSocket } from '../services/socketService';
 import { useTheme as useGlobalTheme, AppThemeMode } from '../theme/theme';
@@ -908,11 +908,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             },
             ...(incomingReq?.type === 'WEBSITE_ACCESS' && device.safeBrowsingSummary
               ? {
-                  safeBrowsingSummary: {
-                    ...device.safeBrowsingSummary,
-                    pendingRequestsCount: nextWebsitePendingCount,
-                  },
-                }
+                safeBrowsingSummary: {
+                  ...device.safeBrowsingSummary,
+                  pendingRequestsCount: nextWebsitePendingCount,
+                },
+              }
               : {}),
           };
         }),
@@ -953,11 +953,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             },
             ...(updatedReq.type === 'WEBSITE_ACCESS' && device.safeBrowsingSummary
               ? {
-                  safeBrowsingSummary: {
-                    ...device.safeBrowsingSummary,
-                    pendingRequestsCount: nextWebsitePendingCount,
-                  },
-                }
+                safeBrowsingSummary: {
+                  ...device.safeBrowsingSummary,
+                  pendingRequestsCount: nextWebsitePendingCount,
+                },
+              }
               : {}),
           };
         }),
@@ -2808,123 +2808,123 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
 
                 {/* 3. Quick Actions Card (Remote Camera, Screen Mirroring, One-Way Audio) - Hidden, preserved */}
                 {Boolean(false) && selectedChild && (
-                <View
-                  style={[
-                    styles.childSummaryCard,
-                    {
-                      paddingVertical: rScale(14, screenWidth),
-                      paddingHorizontal: rScale(10, screenWidth),
-                      backgroundColor: theme.cardBg,
-                      borderColor: theme.border,
-                      flexDirection: 'row',
-                      justifyContent: 'space-around',
-                      alignItems: 'center',
-                    },
-                  ]}
-                >
-                  <TouchableOpacity
-                    activeOpacity={0.75}
-                    onPress={() =>
-                      navigation.navigate('RemoteCamera', {
-                        device: selectedChild,
-                      })
-                    }
-                    style={{ alignItems: 'center', flex: 1 }}
-                  >
-                    <View
-                      style={{
-                        width: 46,
-                        height: 46,
-                        borderRadius: 14,
-                        backgroundColor: '#EFF6FF',
+                  <View
+                    style={[
+                      styles.childSummaryCard,
+                      {
+                        paddingVertical: rScale(14, screenWidth),
+                        paddingHorizontal: rScale(10, screenWidth),
+                        backgroundColor: theme.cardBg,
+                        borderColor: theme.border,
+                        flexDirection: 'row',
+                        justifyContent: 'space-around',
                         alignItems: 'center',
-                        justifyContent: 'center',
-                        marginBottom: 6,
-                      }}
+                      },
+                    ]}
+                  >
+                    <TouchableOpacity
+                      activeOpacity={0.75}
+                      onPress={() =>
+                        navigation.navigate('RemoteCamera', {
+                          device: selectedChild,
+                        })
+                      }
+                      style={{ alignItems: 'center', flex: 1 }}
                     >
-                      <Camera size={22} color="#2563EB" strokeWidth={2.1} />
-                    </View>
-                    <Text
-                      style={{
-                        color: theme.textPrimary,
-                        fontSize: rFont(12, screenWidth),
-                        fontWeight: '600',
-                        textAlign: 'center',
-                      }}
-                    >
-                      Remote{'\n'}Camera
-                    </Text>
-                  </TouchableOpacity>
+                      <View
+                        style={{
+                          width: 46,
+                          height: 46,
+                          borderRadius: 14,
+                          backgroundColor: '#EFF6FF',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          marginBottom: 6,
+                        }}
+                      >
+                        <Camera size={22} color="#2563EB" strokeWidth={2.1} />
+                      </View>
+                      <Text
+                        style={{
+                          color: theme.textPrimary,
+                          fontSize: rFont(12, screenWidth),
+                          fontWeight: '600',
+                          textAlign: 'center',
+                        }}
+                      >
+                        Remote{'\n'}Camera
+                      </Text>
+                    </TouchableOpacity>
 
-                  <TouchableOpacity
-                    activeOpacity={0.75}
-                    onPress={() =>
-                      navigation.navigate('ScreenMirroring', {
-                        device: selectedChild,
-                      })
-                    }
-                    style={{ alignItems: 'center', flex: 1 }}
-                  >
-                    <View
-                      style={{
-                        width: 46,
-                        height: 46,
-                        borderRadius: 14,
-                        backgroundColor: '#FEF3C7',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        marginBottom: 6,
-                      }}
+                    <TouchableOpacity
+                      activeOpacity={0.75}
+                      onPress={() =>
+                        navigation.navigate('ScreenMirroring', {
+                          device: selectedChild,
+                        })
+                      }
+                      style={{ alignItems: 'center', flex: 1 }}
                     >
-                      <Smartphone size={22} color="#D97706" strokeWidth={2.1} />
-                    </View>
-                    <Text
-                      style={{
-                        color: theme.textPrimary,
-                        fontSize: rFont(12, screenWidth),
-                        fontWeight: '600',
-                        textAlign: 'center',
-                      }}
-                    >
-                      Screen{'\n'}Mirroring
-                    </Text>
-                  </TouchableOpacity>
+                      <View
+                        style={{
+                          width: 46,
+                          height: 46,
+                          borderRadius: 14,
+                          backgroundColor: '#FEF3C7',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          marginBottom: 6,
+                        }}
+                      >
+                        <Smartphone size={22} color="#D97706" strokeWidth={2.1} />
+                      </View>
+                      <Text
+                        style={{
+                          color: theme.textPrimary,
+                          fontSize: rFont(12, screenWidth),
+                          fontWeight: '600',
+                          textAlign: 'center',
+                        }}
+                      >
+                        Screen{'\n'}Mirroring
+                      </Text>
+                    </TouchableOpacity>
 
-                  <TouchableOpacity
-                    activeOpacity={0.75}
-                    onPress={() =>
-                      Alert.alert(
-                        'One-Way Audio',
-                        'This feature is currently disabled and will be available in the next version.',
-                      )
-                    }
-                    style={{ alignItems: 'center', flex: 1, opacity: 0.55 }}
-                  >
-                    <View
-                      style={{
-                        width: 46,
-                        height: 46,
-                        borderRadius: 14,
-                        backgroundColor: '#F1F5F9',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        marginBottom: 6,
-                      }}
+                    <TouchableOpacity
+                      activeOpacity={0.75}
+                      onPress={() =>
+                        Alert.alert(
+                          'One-Way Audio',
+                          'This feature is currently disabled and will be available in the next version.',
+                        )
+                      }
+                      style={{ alignItems: 'center', flex: 1, opacity: 0.55 }}
                     >
-                      <Headphones size={22} color="#64748B" strokeWidth={2.1} />
-                    </View>
-                    <Text
-                      style={{
-                        color: theme.textSecondary,
-                        fontSize: rFont(12, screenWidth),
-                        fontWeight: '600',
-                        textAlign: 'center',
-                      }}
-                    >
-                      One-Way{'\n'}Audio (Soon)
-                    </Text>
-                  </TouchableOpacity>
-                </View>
+                      <View
+                        style={{
+                          width: 46,
+                          height: 46,
+                          borderRadius: 14,
+                          backgroundColor: '#F1F5F9',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          marginBottom: 6,
+                        }}
+                      >
+                        <Headphones size={22} color="#64748B" strokeWidth={2.1} />
+                      </View>
+                      <Text
+                        style={{
+                          color: theme.textSecondary,
+                          fontSize: rFont(12, screenWidth),
+                          fontWeight: '600',
+                          textAlign: 'center',
+                        }}
+                      >
+                        One-Way{'\n'}Audio (Soon)
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
                 )}
 
                 {/* Modern Industry-Standard Device Alerts Card (with App Access Requests + Live Overview & Countdown) */}
@@ -3676,45 +3676,45 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   ]
                     .filter(item => !item.hidden)
                     .map((item, idx, arr) => (
-                    <TouchableOpacity
-                      key={item.title}
-                      style={[
-                        styles.menuRow,
-                        {
-                          paddingVertical: rScale(13, screenWidth),
-                          borderBottomWidth: idx < arr.length - 1 ? 1 : 0,
-                          borderBottomColor: theme.border,
-                        },
-                      ]}
-                      activeOpacity={0.75}
-                      onPress={item.onPress}
-                    >
-                      <View style={styles.menuLeft}>
-                        <View style={styles.menuIconBox}>
-                          {item.icon}
+                      <TouchableOpacity
+                        key={item.title}
+                        style={[
+                          styles.menuRow,
+                          {
+                            paddingVertical: rScale(13, screenWidth),
+                            borderBottomWidth: idx < arr.length - 1 ? 1 : 0,
+                            borderBottomColor: theme.border,
+                          },
+                        ]}
+                        activeOpacity={0.75}
+                        onPress={item.onPress}
+                      >
+                        <View style={styles.menuLeft}>
+                          <View style={styles.menuIconBox}>
+                            {item.icon}
+                          </View>
+                          <Text
+                            style={[
+                              styles.menuTitle,
+                              {
+                                color: theme.textPrimary,
+                                fontSize: rFont(14.5, screenWidth),
+                              },
+                            ]}
+                          >
+                            {item.title}
+                          </Text>
                         </View>
                         <Text
                           style={[
-                            styles.menuTitle,
-                            {
-                              color: theme.textPrimary,
-                              fontSize: rFont(14.5, screenWidth),
-                            },
+                            styles.rightChevron,
+                            { fontSize: rFont(21, screenWidth) },
                           ]}
                         >
-                          {item.title}
+                          ›
                         </Text>
-                      </View>
-                      <Text
-                        style={[
-                          styles.rightChevron,
-                          { fontSize: rFont(21, screenWidth) },
-                        ]}
-                      >
-                        ›
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
+                      </TouchableOpacity>
+                    ))}
                 </View>
 
                 {/* Safe Browsing Section (Matches AirDroid Kids Layout) */}
@@ -3983,148 +3983,148 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
 
                 {/* SECTION: Activity & Media (Hidden, preserved for future re-enable) */}
                 {Boolean(false) && selectedChild && (
-                <>
-                <View style={styles.sectionHeader}>
-                  <View
-                    style={[
-                      styles.themeBar,
-                      { backgroundColor: theme.primary },
-                    ]}
-                  />
-                  <Text
-                    style={[
-                      styles.sectionHeading,
-                      {
-                        color: theme.textPrimary,
-                        fontSize: rFont(15.5, screenWidth),
-                      },
-                    ]}
-                  >
-                    Activity &amp; Media
-                  </Text>
-                </View>
-
-                <View
-                  style={[
-                    styles.menuCard,
-                    {
-                      backgroundColor: theme.cardBg,
-                      borderColor: theme.border,
-                      paddingHorizontal: rScale(14, screenWidth),
-                      marginBottom: rScale(16, screenWidth),
-                    },
-                  ]}
-                >
-                  <TouchableOpacity
-                    style={[
-                      styles.menuRow,
-                      {
-                        paddingVertical: rScale(13, screenWidth),
-                        borderBottomWidth: 1,
-                        borderBottomColor: theme.border,
-                      },
-                    ]}
-                    activeOpacity={0.75}
-                    onPress={() => openScreenActivityModal(selectedChild)}
-                  >
-                    <View style={[styles.menuLeft, { flex: 1 }]}>
-                      <View style={styles.menuIconBox}>
-                        <Smartphone size={19} color={theme.primary} strokeWidth={2.1} />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text
-                          style={[
-                            styles.menuTitle,
-                            {
-                              color: theme.textPrimary,
-                              fontSize: rFont(14.5, screenWidth),
-                            },
-                          ]}
-                        >
-                          Screen Activity
-                        </Text>
-                        <Text
-                          style={{
-                            color:
-                              selectedChild.screenState?.isScreenOn === false
-                                ? theme.textSecondary
-                                : '#059669',
-                            fontSize: rFont(11.5, screenWidth),
-                            marginTop: 2,
-                          }}
-                          numberOfLines={1}
-                        >
-                          {selectedChild.screenState?.isScreenOn === null ||
-                            selectedChild.screenState?.isScreenOn === undefined
-                            ? 'Waiting for screen event...'
-                            : selectedChild.screenState?.isScreenOn
-                              ? 'Screen is currently ON'
-                              : 'Screen is currently OFF'}
-                          {(selectedChild.screenState?.events || []).length > 0
-                            ? ` • ${selectedChild.screenState?.events?.length} events`
-                            : ''}
-                        </Text>
-                      </View>
+                  <>
+                    <View style={styles.sectionHeader}>
+                      <View
+                        style={[
+                          styles.themeBar,
+                          { backgroundColor: theme.primary },
+                        ]}
+                      />
+                      <Text
+                        style={[
+                          styles.sectionHeading,
+                          {
+                            color: theme.textPrimary,
+                            fontSize: rFont(15.5, screenWidth),
+                          },
+                        ]}
+                      >
+                        Activity &amp; Media
+                      </Text>
                     </View>
-                    <Text
+
+                    <View
                       style={[
-                        styles.rightChevron,
-                        { fontSize: rFont(21, screenWidth) },
+                        styles.menuCard,
+                        {
+                          backgroundColor: theme.cardBg,
+                          borderColor: theme.border,
+                          paddingHorizontal: rScale(14, screenWidth),
+                          marginBottom: rScale(16, screenWidth),
+                        },
                       ]}
                     >
-                      ›
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.menuRow,
-                      { paddingVertical: rScale(13, screenWidth) },
-                    ]}
-                    activeOpacity={0.75}
-                    onPress={() => openGalleryModal(selectedChild)}
-                  >
-                    <View style={[styles.menuLeft, { flex: 1 }]}>
-                      <View style={styles.menuIconBox}>
-                        <ImageIcon size={19} color="#059669" strokeWidth={2.1} />
-                      </View>
-                      <View style={{ flex: 1 }}>
+                      <TouchableOpacity
+                        style={[
+                          styles.menuRow,
+                          {
+                            paddingVertical: rScale(13, screenWidth),
+                            borderBottomWidth: 1,
+                            borderBottomColor: theme.border,
+                          },
+                        ]}
+                        activeOpacity={0.75}
+                        onPress={() => openScreenActivityModal(selectedChild)}
+                      >
+                        <View style={[styles.menuLeft, { flex: 1 }]}>
+                          <View style={styles.menuIconBox}>
+                            <Smartphone size={19} color={theme.primary} strokeWidth={2.1} />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={[
+                                styles.menuTitle,
+                                {
+                                  color: theme.textPrimary,
+                                  fontSize: rFont(14.5, screenWidth),
+                                },
+                              ]}
+                            >
+                              Screen Activity
+                            </Text>
+                            <Text
+                              style={{
+                                color:
+                                  selectedChild.screenState?.isScreenOn === false
+                                    ? theme.textSecondary
+                                    : '#059669',
+                                fontSize: rFont(11.5, screenWidth),
+                                marginTop: 2,
+                              }}
+                              numberOfLines={1}
+                            >
+                              {selectedChild.screenState?.isScreenOn === null ||
+                                selectedChild.screenState?.isScreenOn === undefined
+                                ? 'Waiting for screen event...'
+                                : selectedChild.screenState?.isScreenOn
+                                  ? 'Screen is currently ON'
+                                  : 'Screen is currently OFF'}
+                              {(selectedChild.screenState?.events || []).length > 0
+                                ? ` • ${selectedChild.screenState?.events?.length} events`
+                                : ''}
+                            </Text>
+                          </View>
+                        </View>
                         <Text
                           style={[
-                            styles.menuTitle,
-                            {
-                              color: theme.textPrimary,
-                              fontSize: rFont(14.5, screenWidth),
-                            },
+                            styles.rightChevron,
+                            { fontSize: rFont(21, screenWidth) },
                           ]}
                         >
-                          Child Gallery
+                          ›
                         </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.menuRow,
+                          { paddingVertical: rScale(13, screenWidth) },
+                        ]}
+                        activeOpacity={0.75}
+                        onPress={() => openGalleryModal(selectedChild)}
+                      >
+                        <View style={[styles.menuLeft, { flex: 1 }]}>
+                          <View style={styles.menuIconBox}>
+                            <ImageIcon size={19} color="#059669" strokeWidth={2.1} />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={[
+                                styles.menuTitle,
+                                {
+                                  color: theme.textPrimary,
+                                  fontSize: rFont(14.5, screenWidth),
+                                },
+                              ]}
+                            >
+                              Child Gallery
+                            </Text>
+                            <Text
+                              style={{
+                                color: theme.textSecondary,
+                                fontSize: rFont(11.5, screenWidth),
+                                marginTop: 2,
+                              }}
+                              numberOfLines={1}
+                            >
+                              {selectedChild.gallerySummary?.total
+                                ? `${selectedChild.gallerySummary.total} recent photos synced`
+                                : 'No photos synced yet'}
+                            </Text>
+                          </View>
+                        </View>
                         <Text
-                          style={{
-                            color: theme.textSecondary,
-                            fontSize: rFont(11.5, screenWidth),
-                            marginTop: 2,
-                          }}
-                          numberOfLines={1}
+                          style={[
+                            styles.rightChevron,
+                            { fontSize: rFont(21, screenWidth) },
+                          ]}
                         >
-                          {selectedChild.gallerySummary?.total
-                            ? `${selectedChild.gallerySummary.total} recent photos synced`
-                            : 'No photos synced yet'}
+                          ›
                         </Text>
-                      </View>
+                      </TouchableOpacity>
                     </View>
-                    <Text
-                      style={[
-                        styles.rightChevron,
-                        { fontSize: rFont(21, screenWidth) },
-                      ]}
-                    >
-                      ›
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-                </>
+                  </>
                 )}
               </>
             )}

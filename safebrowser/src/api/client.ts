@@ -1,9 +1,9 @@
 import axios from 'axios';
 import * as Keychain from 'react-native-keychain';
-import { API_BASE_URL } from '../config/server';
+import { SERVER_URL } from '@env';
 
 const apiClient = axios.create({
-  baseURL: API_BASE_URL,
+  baseURL: SERVER_URL,
   timeout: 45000,
   headers: {
     'Content-Type': 'application/json',

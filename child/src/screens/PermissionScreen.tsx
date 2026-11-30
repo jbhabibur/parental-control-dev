@@ -22,7 +22,10 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList, ChildDeviceData } from '../navigation/AppNavigator';
 import { getChildSession, saveChildSession } from '../utils/childSession';
 import apiClient from '../api/client';
-import { API_BASE_URL } from '../config/server';
+import { SERVER_URL } from '@env';
+
+// Build API base URL from root .env SERVER_URL.
+const API_BASE_URL = `${SERVER_URL}/api`;
 import { getDevicePayload } from '../utils/deviceInfo';
 
 const { InstalledAppsModule } = NativeModules;
@@ -61,17 +64,17 @@ interface StepItem {
   isOptional?: boolean;
   permKey?: keyof PermissionStatusMap;
   nativeType?:
-    | 'DEVICE_OWNER'
-    | 'USAGE_STATS'
-    | 'OVERLAY'
-    | 'ACCESSIBILITY'
-    | 'BATTERY'
-    | 'NOTIFICATIONS'
-    | 'CAMERA'
-    | 'LOCATION'
-    | 'CALL_LOG'
-    | 'SMS'
-    | 'DEVICE_ADMIN';
+  | 'DEVICE_OWNER'
+  | 'USAGE_STATS'
+  | 'OVERLAY'
+  | 'ACCESSIBILITY'
+  | 'BATTERY'
+  | 'NOTIFICATIONS'
+  | 'CAMERA'
+  | 'LOCATION'
+  | 'CALL_LOG'
+  | 'SMS'
+  | 'DEVICE_ADMIN';
   badge: string;
   title: string;
   subtitle: string;
@@ -359,7 +362,7 @@ export default function PermissionScreen({
                   hardwareId: data.child.hardwareId,
                   sessionToken: tokenToSave,
                 });
-              } catch {}
+              } catch { }
             }
             setBoundConfirmation({
               child: data.child,
@@ -373,7 +376,7 @@ export default function PermissionScreen({
           Alert.alert(
             'Binding Error',
             err?.response?.data?.message ||
-              'Could not complete final binding. Please try again.',
+            'Could not complete final binding. Please try again.',
           );
         } finally {
           setFinalizingBinding(false);
@@ -521,7 +524,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch {}
+        } catch { }
       }
       InstalledAppsModule?.openNotificationSettings?.();
       return;
@@ -535,7 +538,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch {}
+        } catch { }
       }
       return;
     }
@@ -548,7 +551,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch {}
+        } catch { }
       }
       return;
     }
@@ -562,7 +565,7 @@ export default function PermissionScreen({
           ]);
           await checkAllPermissions();
           return;
-        } catch {}
+        } catch { }
       }
       return;
     }
@@ -575,7 +578,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch {}
+        } catch { }
       }
       return;
     }
@@ -635,8 +638,8 @@ export default function PermissionScreen({
     const isGranted = item.isInstruction
       ? guideAcknowledged
       : item.permKey
-      ? perms[item.permKey]
-      : false;
+        ? perms[item.permKey]
+        : false;
     const isLastStep = index === STEPS.length - 1;
 
     return (
@@ -875,7 +878,7 @@ export default function PermissionScreen({
           style={[
             styles.iconButton,
             currentIndex === 0 &&
-              !canReturnToPreviousRoute() && { opacity: 0 },
+            !canReturnToPreviousRoute() && { opacity: 0 },
           ]}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
@@ -915,8 +918,8 @@ export default function PermissionScreen({
           const isDone = step.isInstruction
             ? guideAcknowledged || Boolean(skippedStepIds[step.id])
             : step.permKey
-            ? perms[step.permKey] || Boolean(skippedStepIds[step.id])
-            : idx < currentIndex;
+              ? perms[step.permKey] || Boolean(skippedStepIds[step.id])
+              : idx < currentIndex;
           return (
             <TouchableOpacity
               key={step.id}
@@ -952,7 +955,7 @@ export default function PermissionScreen({
         visible={finalizingBinding}
         transparent
         animationType="fade"
-        onRequestClose={() => {}}
+        onRequestClose={() => { }}
       >
         <View style={styles.overlayLoading}>
           <View style={styles.overlayCard}>

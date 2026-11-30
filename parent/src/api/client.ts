@@ -1,7 +1,10 @@
 import axios from 'axios';
 import * as Keychain from 'react-native-keychain';
 import { triggerSessionExpired } from '../services/authSession';
-import { API_BASE_URL } from '../config/server';
+import { SERVER_URL } from '@env';
+
+// Build API base URL from the shared root .env SERVER_URL.
+const API_BASE_URL = `${SERVER_URL}/api`;
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -44,7 +47,7 @@ apiClient.interceptors.response.use(
         // Keep the promise pending so individual screens don't show
         // "Load Failed" alerts on top of the redirect; the screen is
         // unmounted when the stack is reset to SignIn.
-        return new Promise(() => {});
+        return new Promise(() => { });
       }
     }
 

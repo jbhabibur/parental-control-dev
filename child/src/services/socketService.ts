@@ -1,7 +1,8 @@
 import { io, Socket } from 'socket.io-client';
+import { SERVER_URL } from '@env';
 import apiClient from '../api/client';
-import { SERVER_URL } from '../config/server';
 
+// Derive socket URL from Axios base URL first, falling back to root .env SERVER_URL.
 const resolveSocketUrl = (): string => {
   const apiBase = apiClient?.defaults?.baseURL;
   if (typeof apiBase === 'string' && apiBase.trim().length > 0) {
@@ -27,6 +28,7 @@ socket.on('connect_error', err => {
 
 let currentAuthHardwareId: string | null = null;
 
+// Connect the child socket once per hardware ID and authenticate the session.
 export const connectChildSocket = (hardwareId: string): void => {
   if (!hardwareId) return;
 
