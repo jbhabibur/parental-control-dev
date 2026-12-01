@@ -1,7 +1,10 @@
 import axios, { AxiosError } from 'axios';
 import { clearStoredSession, getStoredToken } from './auth';
 
-const rawServerUrl = (process.env.NEXT_PUBLIC_SERVER_URL || '').trim().replace(/\/+$/, '');
+const rawServerUrl = (process.env.NEXT_PUBLIC_SERVER_URL || '')
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/api$/, '');
 
 if (!rawServerUrl && typeof window !== 'undefined') {
   console.error('[API] NEXT_PUBLIC_SERVER_URL is not configured. Set SERVER_URL in the root .env file.');
