@@ -1,20 +1,21 @@
 import nodemailer from "nodemailer";
+import { env } from "../config/dotenv.js";
 
 const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST,
-  port: Number(process.env.SMTP_PORT) || 587,
-  secure: process.env.SMTP_SECURE === "true",
+  host: env.SMTP_HOST,
+  port: Number(env.SMTP_PORT) || 587,
+  secure: env.SMTP_SECURE === true || env.SMTP_SECURE === "true",
   auth: {
-    user: process.env.SMTP_USER,
-    pass: process.env.SMTP_PASS,
+    user: env.SMTP_USER,
+    pass: env.SMTP_PASS,
   },
 });
 
 export const sendOtpEmail = async (toEmail, otpCode) => {
-  const expiresMinutes = process.env.OTP_EXPIRES_MINUTES || 10;
+  const expiresMinutes = env.OTP_EXPIRES_MINUTES || 10;
 
   const mailOptions = {
-    from: process.env.EMAIL_FROM,
+    from: env.EMAIL_FROM,
     to: toEmail,
     subject: "Your Verification Code - Parental Control",
     html: `

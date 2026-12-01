@@ -12,12 +12,14 @@ import {
   Modal,
   TextInput,
   Linking,
-  Switch,
   StyleSheet,
   StatusBar,
   AppState,
   useWindowDimensions,
   PixelRatio,
+  Animated,
+  type ViewStyle,
+  type StyleProp,
 } from 'react-native';
 import {
   SafeAreaView,
@@ -30,8 +32,13 @@ import apiClient from '../api/client';
 import { SERVER_URL } from '@env';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { socket, connectParentSocket } from '../services/socketService';
-import { useTheme as useGlobalTheme, AppThemeMode } from '../theme/theme';
+import {
+  useTheme as useGlobalTheme,
+  type DashboardThemeKey,
+  type DashboardTheme,
+} from '../theme/theme';
 import { useLanguage } from '../i18n/LanguageContext';
+import { DASHBOARD_THEMES } from '@shared/theme';
 import {
   Bell,
   Plus,
@@ -52,8 +59,17 @@ import {
   Image as ImageIcon,
   Phone,
   Globe,
-  History,
   Zap,
+  ChevronDown,
+  ChevronUp,
+  ChevronRight,
+  Check,
+  X,
+  Sun,
+  Moon,
+  Play,
+  Home,
+  Settings,
 } from 'lucide-react-native';
 
 // ==========================================
@@ -200,83 +216,14 @@ export interface ChildDevice {
   };
 }
 
-export type ThemeKey = 'ocean' | 'emerald' | 'sunset' | 'midnight';
-
-export interface DashboardTheme {
-  key: ThemeKey;
-  name: string;
-  subtitle: string;
-  primary: string;
-  primarySoft: string;
-  screenBg: string;
-  cardBg: string;
-  textPrimary: string;
-  textSecondary: string;
-  border: string;
-  statusBarStyle: 'light-content' | 'dark-content';
-}
-
-export const DASHBOARD_THEMES: Record<ThemeKey, DashboardTheme> = {
-  ocean: {
-    key: 'ocean',
-    name: 'Ocean Blue',
-    subtitle: 'Classic royal blue & soft slate',
-    primary: '#3563F6',
-    primarySoft: '#EEF2FF',
-    screenBg: '#F3F5FA',
-    cardBg: '#FFFFFF',
-    textPrimary: '#111827',
-    textSecondary: '#6B7280',
-    border: '#E5E7EB',
-    statusBarStyle: 'light-content',
-  },
-  emerald: {
-    key: 'emerald',
-    name: 'Emerald Fresh',
-    subtitle: 'Calm green & soft mint surface',
-    primary: '#059669',
-    primarySoft: '#ECFDF5',
-    screenBg: '#F2FBF7',
-    cardBg: '#FFFFFF',
-    textPrimary: '#0F172A',
-    textSecondary: '#475569',
-    border: '#D1FAE5',
-    statusBarStyle: 'light-content',
-  },
-  sunset: {
-    key: 'sunset',
-    name: 'Sunset Warm',
-    subtitle: 'Warm amber-coral & cream tint',
-    primary: '#EA580C',
-    primarySoft: '#FFF7ED',
-    screenBg: '#FDF7F2',
-    cardBg: '#FFFFFF',
-    textPrimary: '#1C1917',
-    textSecondary: '#57534E',
-    border: '#FFEDD5',
-    statusBarStyle: 'light-content',
-  },
-  midnight: {
-    key: 'midnight',
-    name: 'Midnight Slate',
-    subtitle: 'Sleek dark mode for low light',
-    primary: '#6366F1',
-    primarySoft: '#1E293B',
-    screenBg: '#0B1120',
-    cardBg: '#111827',
-    textPrimary: '#F8FAFC',
-    textSecondary: '#94A3B8',
-    border: '#1E293B',
-    statusBarStyle: 'light-content',
-  },
-};
+export type ThemeKey = DashboardThemeKey;
 
 type BottomTabKey = 'device' | 'family' | 'settings';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 // ==========================================
-// 2. RESPONSIVE HELPERS
+// 2. RESPONSIVE HELPERS & SKELETON WAVE
 // ==========================================
 const BASE_WIDTH = 390;
 
@@ -290,15 +237,99 @@ const rFont = (size: number, screenWidth: number): number => {
   return Math.round(PixelRatio.roundToNearestPixel(scaledSize));
 };
 
+interface SkeletonWaveProps {
+  width?: number | `${number}%`;
+  height: number;
+  borderRadius?: number;
+  baseColor: string;
+  highlightColor: string;
+  delayMs?: number;
+  style?: StyleProp<ViewStyle>;
+}
+
+const SkeletonWave: React.FC<SkeletonWaveProps> = ({
+  width = '100%',
+  height,
+  borderRadius = 10,
+  baseColor,
+  highlightColor,
+  delayMs = 0,
+  style,
+}) => {
+  const waveProgress = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    let isMounted = true;
+    let loopAnim: Animated.CompositeAnimation | null = null;
+
+    const startWave = () => {
+      if (!isMounted) return;
+      loopAnim = Animated.loop(
+        Animated.sequence([
+          Animated.timing(waveProgress, {
+            toValue: 1,
+            duration: 750,
+            useNativeDriver: true,
+          }),
+          Animated.timing(waveProgress, {
+            toValue: 0,
+            duration: 750,
+            useNativeDriver: true,
+          }),
+        ]),
+      );
+      loopAnim.start();
+    };
+
+    const delayTimer =
+      delayMs > 0 ? setTimeout(startWave, delayMs) : (startWave(), null);
+
+    return () => {
+      isMounted = false;
+      if (delayTimer) clearTimeout(delayTimer);
+      loopAnim?.stop();
+    };
+  }, [delayMs, waveProgress]);
+
+  const highlightOpacity = waveProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.15, 0.72],
+  });
+
+  const waveTranslateX = waveProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-36, 36],
+  });
+
+  return (
+    <View
+      style={[
+        {
+          width,
+          height,
+          borderRadius,
+          backgroundColor: baseColor,
+          overflow: 'hidden',
+        },
+        style,
+      ]}
+    >
+      <Animated.View
+        style={{
+          ...StyleSheet.absoluteFill,
+          backgroundColor: highlightColor,
+          opacity: highlightOpacity,
+          transform: [{ translateX: waveTranslateX }],
+        }}
+      />
+    </View>
+  );
+};
+
 // ==========================================
 // 3. SERVICE
 // ==========================================
 const THEME_SERVICE_KEY = 'parent_dashboard_theme';
-
-const getAuthToken = async (): Promise<string> => {
-  const credentials = await Keychain.getGenericPassword();
-  return credentials ? credentials.password : '';
-};
 
 const clearSessionService = async (): Promise<void> => {
   await Keychain.resetGenericPassword();
@@ -355,7 +386,12 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const { parent } = route.params;
   const { width: screenWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const { themeMode, theme: globalTheme, setThemeMode } = useGlobalTheme();
+  const {
+    theme: globalTheme,
+    setThemeMode,
+    dashboardThemeKey,
+    setDashboardThemeKey,
+  } = useGlobalTheme();
   const { language, setLanguage, t } = useLanguage();
 
   const isSmallScreen = screenWidth < 360;
@@ -384,7 +420,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   );
   const [deviceMetaModalVisible, setDeviceMetaModalVisible] = useState(false);
   const [togglingInstantBlock, setTogglingInstantBlock] = useState(false);
-  const [togglingSafeBrowsing, setTogglingSafeBrowsing] = useState(false);
   const [isSocketConnected, setIsSocketConnected] = useState<boolean>(
     socket.connected,
   );
@@ -412,7 +447,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const [loadingHighRes, setLoadingHighRes] = useState(false);
   const [gallerySelectMode, setGallerySelectMode] = useState(false);
   const [selectedGalleryIds, setSelectedGalleryIds] = useState<string[]>([]);
-  const [galleryMediaFilter, setGalleryMediaFilter] = useState<'ALL' | 'IMAGE' | 'VIDEO'>('ALL');
+  const [galleryMediaFilter, setGalleryMediaFilter] = useState<
+    'ALL' | 'IMAGE' | 'VIDEO'
+  >('ALL');
   const [deletingGalleryPhotos, setDeletingGalleryPhotos] = useState(false);
   const [preventGalleryDelete, setPreventGalleryDelete] = useState(true);
   const [togglingGalleryProtection, setTogglingGalleryProtection] =
@@ -420,8 +457,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
 
   useEffect(() => {
     if (!liveScreenBanner) return;
-    const t = setTimeout(() => setLiveScreenBanner(null), 5000);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setLiveScreenBanner(null), 5000);
+    return () => clearTimeout(timer);
   }, [liveScreenBanner]);
 
   const openScreenActivityModal = async (child: ChildDevice) => {
@@ -602,9 +639,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       setTogglingGalleryProtection(false);
     }
   };
+
   const [childDropdownOpen, setChildDropdownOpen] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<BottomTabKey>('device');
-  const [themeKey, setThemeKey] = useState<ThemeKey>('ocean');
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [fetching, setFetching] = useState<boolean>(
     initialDevices.length === 0,
@@ -640,20 +677,46 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     return () => clearInterval(timer);
   }, []);
 
-  const theme = DASHBOARD_THEMES[themeKey];
+  const theme = useMemo<
+    DashboardTheme & { statusBarStyle: 'light-content' | 'dark-content' }
+  >(() => {
+    const dash =
+      DASHBOARD_THEMES[dashboardThemeKey] || globalTheme.dashboardTheme;
+    return {
+      ...dash,
+      primary: globalTheme.primary || dash.primary,
+      primarySoft: globalTheme.primarySoft || dash.primarySoft,
+      screenBg: globalTheme.screenBg || dash.screenBg,
+      cardBg: globalTheme.cardBg || dash.cardBg,
+      textPrimary: globalTheme.textPrimary || dash.textPrimary,
+      textSecondary: globalTheme.textSecondary || dash.textSecondary,
+      border: globalTheme.border || dash.border,
+      statusBarStyle: globalTheme.statusBarStyle || 'light-content',
+    };
+  }, [dashboardThemeKey, globalTheme]);
+
+  const skeletonBase = theme.primarySoft || theme.border;
+  const skeletonHighlight = theme.cardBg || '#FFFFFF';
 
   useEffect(() => {
     const hydrateTheme = async () => {
       const saved = await loadSelectedThemeService();
       if (saved) {
-        setThemeKey(saved);
+        setDashboardThemeKey(saved);
       }
     };
     hydrateTheme();
-  }, []);
+  }, [setDashboardThemeKey]);
 
   const handleSelectTheme = async (nextTheme: ThemeKey) => {
-    setThemeKey(nextTheme);
+    setDashboardThemeKey(nextTheme);
+    setThemeMode(
+      nextTheme === 'midnight'
+        ? 'dark'
+        : nextTheme === 'emerald'
+          ? 'light'
+          : 'default',
+    );
     await saveSelectedThemeService(nextTheme);
   };
 
@@ -748,7 +811,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     }, [loadDashboard]),
   );
 
-  // Sync immediately when app returns from background to foreground
   useEffect(() => {
     const sub = AppState.addEventListener('change', nextState => {
       if (nextState === 'active' && isFocusedRef.current) {
@@ -759,7 +821,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     return () => sub.remove();
   }, [loadDashboard]);
 
-  // Fallback polling ONLY when socket is disconnected & screen is active
   useEffect(() => {
     if (isSocketConnected) return;
     const fallbackTimer = setInterval(() => {
@@ -775,7 +836,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     return () => clearInterval(fallbackTimer);
   }, [isSocketConnected, loadDashboard]);
 
-  // Real-time Socket listeners per child device
   useEffect(() => {
     connectParentSocket();
     setIsSocketConnected(socket.connected);
@@ -783,7 +843,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     const handleSocketConnect = () => {
       setIsSocketConnected(true);
       if (hasConnectedOnceRef.current) {
-        // Reconnected after a drop -> fetch missed updates immediately
         loadDashboard({ force: true, silent: devicesRef.current.length > 0 });
       }
       hasConnectedOnceRef.current = true;
@@ -859,10 +918,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       );
     };
 
-    const handleDeviceBound = (payload: {
-      deviceId?: string;
-      device?: ChildDevice;
-    }) => {
+    const handleDeviceBound = () => {
       loadDashboard(false);
     };
 
@@ -906,7 +962,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               unreadCount: nextPendingCount + prevDeviceOn,
               pendingRequestsCount: nextPendingCount,
             },
-            ...(incomingReq?.type === 'WEBSITE_ACCESS' && device.safeBrowsingSummary
+            ...(incomingReq?.type === 'WEBSITE_ACCESS' &&
+              device.safeBrowsingSummary
               ? {
                 safeBrowsingSummary: {
                   ...device.safeBrowsingSummary,
@@ -951,7 +1008,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               unreadCount: nextPendingCount + prevDeviceOn,
               pendingRequestsCount: nextPendingCount,
             },
-            ...(updatedReq.type === 'WEBSITE_ACCESS' && device.safeBrowsingSummary
+            ...(updatedReq.type === 'WEBSITE_ACCESS' &&
+              device.safeBrowsingSummary
               ? {
                 safeBrowsingSummary: {
                   ...device.safeBrowsingSummary,
@@ -1158,7 +1216,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       fileUrl?: string;
       highResBase64?: string;
     }) => {
-      if (!payload?.mediaId || (!payload?.highResBase64 && !payload?.fileUrl)) return;
+      if (!payload?.mediaId || (!payload?.highResBase64 && !payload?.fileUrl))
+        return;
       setGalleryPhotos(prev =>
         prev.map(p =>
           p.id === payload.mediaId
@@ -1193,7 +1252,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       setDevices(prev =>
         prev.map(device => {
           if (device.id !== payload.deviceId) return device;
-          const prevSummary = device.safeBrowsingSummary || ({} as SafeBrowsingSummary);
+          const prevSummary =
+            device.safeBrowsingSummary || ({} as SafeBrowsingSummary);
           return {
             ...device,
             safeBrowsingSummary: {
@@ -1207,7 +1267,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
 
     const handleSafeBrowsingHistoryLogged = (payload: {
       deviceId?: string;
-      entry?: { domain?: string; action?: 'ALLOWED' | 'BLOCKED' | 'FLAGGED'; visitedAt?: string };
+      entry?: {
+        domain?: string;
+        action?: 'ALLOWED' | 'BLOCKED' | 'FLAGGED';
+        visitedAt?: string;
+      };
     }) => {
       if (!payload?.deviceId || !payload?.entry) return;
       setDevices(prev =>
@@ -1235,8 +1299,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               blockedHistoryCount:
                 (prevSummary.blockedHistoryCount || 0) +
                 (payload.entry?.action === 'BLOCKED' ? 1 : 0),
-              lastVisitedDomain: payload.entry?.domain || prevSummary.lastVisitedDomain,
-              lastVisitedAction: payload.entry?.action || prevSummary.lastVisitedAction,
+              lastVisitedDomain:
+                payload.entry?.domain || prevSummary.lastVisitedDomain,
+              lastVisitedAction:
+                payload.entry?.action || prevSummary.lastVisitedAction,
               lastVisitedAt: payload.entry?.visitedAt || new Date().toISOString(),
             },
           };
@@ -1412,7 +1478,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       );
       setPinLockModalVisible(false);
       Alert.alert(
-        'Device Locked 🔒',
+        'Device Locked',
         `${selectedChild.deviceName} is now locked with PIN ${cleanPin}.`,
       );
     } catch (err: any) {
@@ -1439,7 +1505,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       );
       setPinLockModalVisible(false);
       Alert.alert(
-        'Device Unlocked 🔓',
+        'Device Unlocked',
         `${selectedChild.deviceName} has been unlocked.`,
       );
     } catch (err: any) {
@@ -1463,7 +1529,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     const unlocks = selectedChild?.temporaryUnlocks || {};
     const entries = Object.entries(unlocks)
       .map(([pkg, untilMs]) => ({ pkg, untilMs: Number(untilMs) }))
-      .filter(item => Number.isFinite(item.untilMs) && item.untilMs > nowEpochMs)
+      .filter(
+        item => Number.isFinite(item.untilMs) && item.untilMs > nowEpochMs,
+      )
       .sort((a, b) => a.untilMs - b.untilMs);
 
     if (entries.length === 0) return null;
@@ -1540,7 +1608,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     >
       <StatusBar barStyle={theme.statusBarStyle} />
 
-      {/* Top Header with Safe Top Inset + Child Dropdown (Down Chevron) */}
+      {/* Top Header with Safe Top Inset + Child Dropdown */}
       <View
         style={[
           styles.topHeader,
@@ -1581,7 +1649,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 },
               ]}
             >
-              <Smartphone size={rFont(19, screenWidth)} color={theme.primary} strokeWidth={2.2} />
+              <Smartphone
+                size={rFont(19, screenWidth)}
+                color={theme.primary}
+                strokeWidth={2.2}
+              />
             </View>
 
             <View style={styles.headerTextWrap}>
@@ -1595,18 +1667,22 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 >
                   {selectedChild
                     ? selectedChild.deviceName
-                    : 'Add Child Device'}
+                    : t('addChildDevice')}
                 </Text>
-                {devices.length > 0 && (
-                  <Text
-                    style={[
-                      styles.downChevron,
-                      { fontSize: rFont(14, screenWidth) },
-                    ]}
-                  >
-                    {childDropdownOpen ? '▴' : '▾'}
-                  </Text>
-                )}
+                {devices.length > 0 &&
+                  (childDropdownOpen ? (
+                    <ChevronUp
+                      size={rFont(15, screenWidth)}
+                      color="#FFFFFF"
+                      strokeWidth={2.3}
+                    />
+                  ) : (
+                    <ChevronDown
+                      size={rFont(15, screenWidth)}
+                      color="#FFFFFF"
+                      strokeWidth={2.3}
+                    />
+                  ))}
               </View>
 
               <View style={styles.statusRow}>
@@ -1620,7 +1696,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   ]}
                 >
                   {selectedChild?.isCharging ? (
-                    <BatteryCharging size={12} color="#FFFFFF" strokeWidth={2.2} />
+                    <BatteryCharging
+                      size={12}
+                      color="#FFFFFF"
+                      strokeWidth={2.2}
+                    />
                   ) : (
                     <Battery size={12} color="#FFFFFF" strokeWidth={2.2} />
                   )}
@@ -1635,7 +1715,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         selectedChild.batteryLevel !== undefined
                         ? `${selectedChild.batteryLevel}%`
                         : '--%'
-                      : 'No Device'}
+                      : t('noDevice')}
                   </Text>
                 </View>
 
@@ -1660,12 +1740,12 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     ]}
                   >
                     {selectedChild?.networkType === 'WIFI'
-                      ? 'Wi-Fi'
+                      ? t('wifi')
                       : selectedChild?.networkType === 'MOBILE_DATA'
-                        ? 'Mobile Data'
+                        ? t('mobileData')
                         : selectedChild?.isActive
-                          ? 'Online'
-                          : 'Offline'}
+                          ? t('online')
+                          : t('offline')}
                   </Text>
                 </View>
               </View>
@@ -1681,12 +1761,18 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   alignItems: 'center',
                   backgroundColor: 'rgba(255,255,255,0.18)',
                   paddingHorizontal: 8,
-                  paddingVertical: 4,
+                  paddingVertical: 5,
                   borderRadius: 12,
-                  gap: 5,
+                  gap: 6,
                 }}
               >
-                <ActivityIndicator size="small" color="#FFFFFF" />
+                <SkeletonWave
+                  width={8}
+                  height={8}
+                  borderRadius={4}
+                  baseColor="rgba(255,255,255,0.35)"
+                  highlightColor="#FFFFFF"
+                />
                 <Text
                   style={{
                     color: '#FFFFFF',
@@ -1694,7 +1780,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     fontWeight: '700',
                   }}
                 >
-                  Syncing
+                  {t('syncing')}
                 </Text>
               </View>
             ) : (
@@ -1724,7 +1810,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     fontWeight: '700',
                   }}
                 >
-                  {isSocketConnected ? 'Live' : 'Reconnecting'}
+                  {isSocketConnected ? t('live') : t('reconnecting')}
                 </Text>
               </View>
             )}
@@ -1734,7 +1820,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               activeOpacity={0.8}
               onPress={() => handleOpenDeviceAlerts('all')}
             >
-              <Text style={{ fontSize: rFont(19, screenWidth) }}>🔔</Text>
+              <Bell
+                size={rFont(19, screenWidth)}
+                color="#FFFFFF"
+                strokeWidth={2.2}
+              />
               {totalAlertCount > 0 && <View style={styles.bellRedDot} />}
             </TouchableOpacity>
 
@@ -1753,17 +1843,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   },
                 ]}
               >
-                <Text
-                  style={[
-                    styles.addPlusSign,
-                    {
-                      fontSize: rFont(15, screenWidth),
-                      lineHeight: rFont(17, screenWidth),
-                    },
-                  ]}
-                >
-                  +
-                </Text>
+                <Plus
+                  size={rFont(14, screenWidth)}
+                  color="#FFFFFF"
+                  strokeWidth={2.5}
+                />
               </View>
             </TouchableOpacity>
           </View>
@@ -1796,7 +1880,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
         }
       >
         {activeTab === 'settings' ? (
-          /* Settings Tab: Modern Profile, Unified Theme Grid, Language, Live Sync & Sign Out */
+          /* Settings Tab: Profile, Unified Theme Grid, Language, Live Sync & Sign Out */
           <View style={{ gap: rScale(14, screenWidth) }}>
             {/* 1. Account Profile Hero Card */}
             <View
@@ -1810,7 +1894,13 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 },
               ]}
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: rScale(12, screenWidth) }}>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: rScale(12, screenWidth),
+                }}
+              >
                 <View
                   style={{
                     width: rScale(48, screenWidth),
@@ -1830,7 +1920,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       color: theme.primary,
                     }}
                   >
-                    {(parent?.name?.[0] || parent?.email?.[0] || 'P').toUpperCase()}
+                    {(
+                      parent?.name?.[0] ||
+                      parent?.email?.[0] ||
+                      'P'
+                    ).toUpperCase()}
                   </Text>
                 </View>
 
@@ -1843,7 +1937,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     }}
                     numberOfLines={1}
                   >
-                    {parent?.name || 'Parent Account'}
+                    {parent?.name || t('parentAccount')}
                   </Text>
                   <Text
                     style={{
@@ -1889,7 +1983,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           color: '#059669',
                         }}
                       >
-                        Active Session
+                        {t('activeSession')}
                       </Text>
                     </View>
                     <View
@@ -1907,7 +2001,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           color: theme.primary,
                         }}
                       >
-                        {devices.length} {devices.length === 1 ? 'Child' : 'Children'}
+                        {devices.length}{' '}
+                        {devices.length === 1
+                          ? t('childSingular')
+                          : t('childrenPlural')}
                       </Text>
                     </View>
                   </View>
@@ -1915,7 +2012,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               </View>
             </View>
 
-            {/* 2. Unified Appearance & Theme Selector (2x2 Modern Grid) */}
+            {/* 2. Unified Appearance & Theme Selector (2x2 Grid) */}
             <View
               style={[
                 styles.themeGridCard,
@@ -1944,7 +2041,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   marginBottom: rScale(12, screenWidth),
                 }}
               >
-                Choose a color theme for your dashboard
+                {t('chooseThemeSubtitle')}
               </Text>
 
               <View
@@ -1957,22 +2054,13 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               >
                 {(Object.keys(DASHBOARD_THEMES) as ThemeKey[]).map(key => {
                   const item = DASHBOARD_THEMES[key];
-                  const isSelected = themeKey === key;
+                  const isSelected = dashboardThemeKey === key;
 
                   return (
                     <TouchableOpacity
                       key={item.key}
                       activeOpacity={0.85}
-                      onPress={() => {
-                        handleSelectTheme(item.key);
-                        setThemeMode(
-                          item.key === 'midnight'
-                            ? 'dark'
-                            : item.key === 'emerald'
-                              ? 'light'
-                              : 'default',
-                        );
-                      }}
+                      onPress={() => handleSelectTheme(item.key)}
                       style={{
                         width: '48%',
                         padding: rScale(12, screenWidth),
@@ -2018,7 +2106,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                                 color: '#FFFFFF',
                               }}
                             >
-                              Active
+                              {t('activeBadge')}
                             </Text>
                           </View>
                         )}
@@ -2078,7 +2166,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   marginBottom: rScale(10, screenWidth),
                 }}
               >
-                Switch app display language
+                {t('switchLangSubtitle')}
               </Text>
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 {(['en', 'bn'] as const).map(lang => {
@@ -2108,7 +2196,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           color: active ? '#FFFFFF' : theme.textPrimary,
                         }}
                       >
-                        {lang === 'en' ? `🇺🇸  ${t('langEnglish')}` : `🇧🇩  ${t('langBangla')}`}
+                        {lang === 'en' ? t('langEnglish') : t('langBangla')}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -2139,7 +2227,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     color: theme.textPrimary,
                   }}
                 >
-                  Real-Time Sync
+                  {t('realTimeSync')}
                 </Text>
                 <View
                   style={{
@@ -2154,7 +2242,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       width: 8,
                       height: 8,
                       borderRadius: 4,
-                      backgroundColor: isSocketConnected ? '#10B981' : '#F59E0B',
+                      backgroundColor: isSocketConnected
+                        ? '#10B981'
+                        : '#F59E0B',
                     }}
                   />
                   <Text
@@ -2164,8 +2254,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     }}
                   >
                     {isSocketConnected
-                      ? 'Live Socket Connected'
-                      : 'Reconnecting (Fallback Sync Active)'}
+                      ? t('liveSocketConnected')
+                      : t('reconnectingFallback')}
                   </Text>
                 </View>
               </View>
@@ -2189,7 +2279,13 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 }}
               >
                 {(refreshing || fetching) && (
-                  <ActivityIndicator size="small" color={theme.primary} />
+                  <SkeletonWave
+                    width={14}
+                    height={14}
+                    borderRadius={7}
+                    baseColor={theme.primarySoft}
+                    highlightColor={theme.primary}
+                  />
                 )}
                 <Text
                   style={{
@@ -2198,7 +2294,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     color: theme.primary,
                   }}
                 >
-                  {refreshing || fetching ? 'Syncing...' : 'Sync Now'}
+                  {refreshing || fetching ? t('syncingDots') : t('syncNow')}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -2224,7 +2320,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   color: '#EF4444',
                 }}
               >
-                Sign Out
+                {t('signOut')}
               </Text>
             </TouchableOpacity>
           </View>
@@ -2242,7 +2338,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 ]}
                 numberOfLines={1}
               >
-                Connected Children ({devices.length})
+                {t('connectedChildren')} ({devices.length})
               </Text>
               <TouchableOpacity
                 style={[
@@ -2258,7 +2354,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     { fontSize: rFont(12, screenWidth) },
                   ]}
                 >
-                  + Add Child Device
+                  {t('addChildDevice')}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -2271,35 +2367,65 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     {
                       backgroundColor: theme.cardBg,
                       borderColor: theme.border,
-                      padding: rScale(24, screenWidth),
-                      alignItems: 'center',
+                      padding: rScale(20, screenWidth),
+                      alignItems: 'flex-start',
                     },
                   ]}
                 >
-                  <ActivityIndicator size="large" color={theme.primary} />
-                  <Text
-                    style={[
-                      styles.emptyTitle,
-                      {
-                        color: theme.textPrimary,
-                        fontSize: rFont(15, screenWidth),
-                        marginTop: 12,
-                      },
-                    ]}
+                  <SkeletonWave
+                    width="58%"
+                    height={16}
+                    borderRadius={8}
+                    baseColor={skeletonBase}
+                    highlightColor={skeletonHighlight}
+                    delayMs={0}
+                  />
+                  <SkeletonWave
+                    width="82%"
+                    height={12}
+                    borderRadius={6}
+                    baseColor={skeletonBase}
+                    highlightColor={skeletonHighlight}
+                    delayMs={120}
+                    style={{ marginTop: 8 }}
+                  />
+                  <View
+                    style={{
+                      width: '100%',
+                      marginTop: 16,
+                      gap: 10,
+                    }}
                   >
-                    Loading child devices...
-                  </Text>
-                  <Text
-                    style={[
-                      styles.emptySub,
-                      {
-                        color: theme.textSecondary,
-                        fontSize: rFont(12.5, screenWidth),
-                      },
-                    ]}
-                  >
-                    Fetching real-time status &amp; policies
-                  </Text>
+                    {[0, 1].map(idx => (
+                      <View
+                        key={idx}
+                        style={{
+                          padding: rScale(12, screenWidth),
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: theme.border,
+                          gap: 8,
+                        }}
+                      >
+                        <SkeletonWave
+                          width="50%"
+                          height={14}
+                          borderRadius={6}
+                          baseColor={skeletonBase}
+                          highlightColor={skeletonHighlight}
+                          delayMs={idx * 160}
+                        />
+                        <SkeletonWave
+                          width="75%"
+                          height={11}
+                          borderRadius={6}
+                          baseColor={skeletonBase}
+                          highlightColor={skeletonHighlight}
+                          delayMs={idx * 160 + 80}
+                        />
+                      </View>
+                    ))}
+                  </View>
                 </View>
               ) : (
                 <View
@@ -2321,7 +2447,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       },
                     ]}
                   >
-                    No child devices linked
+                    {t('noChildDevicesLinked')}
                   </Text>
                   <Text
                     style={[
@@ -2332,7 +2458,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       },
                     ]}
                   >
-                    Tap &quot;+ Add Child Device&quot; to connect a child device.
+                    {t('tapAddChildHint')}
                   </Text>
                 </View>
               )
@@ -2384,7 +2510,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             ]}
                             numberOfLines={1}
                           >
-                            {child.deviceModel || 'Android Device'}
+                            {child.deviceModel || t('androidDevice')}
                           </Text>
                         </View>
 
@@ -2397,7 +2523,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                               : styles.badgeStateOffline,
                           ]}
                         >
-                          {child.isActive ? 'Online' : 'Offline'}
+                          {child.isActive ? t('online') : t('offline')}
                         </Text>
                       </View>
 
@@ -2413,7 +2539,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                               },
                             ]}
                           >
-                            Installed: {child.appSummary.installed}
+                            {t('installedLabel')} {child.appSummary.installed}
                           </Text>
                           <Text
                             style={[
@@ -2421,7 +2547,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                               { fontSize: rFont(11.5, screenWidth) },
                             ]}
                           >
-                            Uninstalled: {child.appSummary.uninstalled}
+                            {t('uninstalledLabel')} {child.appSummary.uninstalled}
                           </Text>
                         </View>
                       )}
@@ -2449,7 +2575,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             },
                           ]}
                         >
-                          {isSelected ? 'Selected' : 'Select'}
+                          {isSelected ? t('selectedLabel') : t('selectLabel')}
                         </Text>
                       </TouchableOpacity>
 
@@ -2463,7 +2589,13 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         onPress={() => handleConfirmUnbindChild(child)}
                       >
                         {isUnbinding ? (
-                          <ActivityIndicator size="small" color="#DC2626" />
+                          <SkeletonWave
+                            width={38}
+                            height={14}
+                            borderRadius={5}
+                            baseColor="#FECACA"
+                            highlightColor="#DC2626"
+                          />
                         ) : (
                           <Text
                             style={[
@@ -2471,7 +2603,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                               { fontSize: rFont(12, screenWidth) },
                             ]}
                           >
-                            Unbind
+                            {t('unbindLabel')}
                           </Text>
                         )}
                       </TouchableOpacity>
@@ -2486,54 +2618,123 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
           <>
             {!selectedChild ? (
               fetching ? (
-                <View
-                  style={[
-                    styles.emptyCard,
-                    {
-                      backgroundColor: theme.cardBg,
-                      borderColor: theme.border,
-                      padding: rScale(24, screenWidth),
-                      alignItems: 'center',
-                    },
-                  ]}
-                >
-                  <ActivityIndicator size="large" color={theme.primary} />
-                  <Text
+                <View style={{ gap: rScale(12, screenWidth) }}>
+                  {/* Skeleton Card 1: Device Info */}
+                  <View
                     style={[
-                      styles.emptyTitle,
+                      styles.childSummaryCard,
                       {
-                        color: theme.textPrimary,
-                        fontSize: rFont(15.5, screenWidth),
-                        marginTop: 14,
+                        padding: rScale(14, screenWidth),
+                        backgroundColor: theme.cardBg,
+                        borderColor: theme.border,
+                        marginBottom: 0,
+                        gap: 10,
                       },
                     ]}
                   >
-                    Syncing Parent Dashboard...
-                  </Text>
-                  <Text
-                    style={[
-                      styles.emptySub,
-                      {
-                        color: theme.textSecondary,
-                        fontSize: rFont(13, screenWidth),
-                        textAlign: 'center',
-                      },
-                    ]}
-                  >
-                    Loading real-time screen time, alerts &amp; device controls
-                  </Text>
-                  <View style={{ width: '100%', marginTop: 16, gap: 10 }}>
-                    {[1, 2, 3].map(idx => (
-                      <View
-                        key={idx}
-                        style={{
-                          height: rScale(44, screenWidth),
-                          borderRadius: 12,
-                          backgroundColor: theme.border,
-                          opacity: 0.45,
-                        }}
+                    <SkeletonWave
+                      width="52%"
+                      height={16}
+                      borderRadius={8}
+                      baseColor={skeletonBase}
+                      highlightColor={skeletonHighlight}
+                      delayMs={0}
+                    />
+                    <SkeletonWave
+                      width="76%"
+                      height={12}
+                      borderRadius={6}
+                      baseColor={skeletonBase}
+                      highlightColor={skeletonHighlight}
+                      delayMs={100}
+                    />
+                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                      <SkeletonWave
+                        width={84}
+                        height={24}
+                        borderRadius={8}
+                        baseColor={skeletonBase}
+                        highlightColor={skeletonHighlight}
+                        delayMs={180}
                       />
-                    ))}
+                      <SkeletonWave
+                        width={96}
+                        height={24}
+                        borderRadius={8}
+                        baseColor={skeletonBase}
+                        highlightColor={skeletonHighlight}
+                        delayMs={240}
+                      />
+                    </View>
+                  </View>
+
+                  {/* Skeleton Card 2: Today's Event */}
+                  <View
+                    style={[
+                      styles.childSummaryCard,
+                      {
+                        padding: rScale(15, screenWidth),
+                        backgroundColor: theme.cardBg,
+                        borderColor: theme.border,
+                        marginBottom: 0,
+                        gap: 10,
+                      },
+                    ]}
+                  >
+                    <SkeletonWave
+                      width="44%"
+                      height={15}
+                      borderRadius={7}
+                      baseColor={skeletonBase}
+                      highlightColor={skeletonHighlight}
+                      delayMs={120}
+                    />
+                    <SkeletonWave
+                      width="100%"
+                      height={rScale(62, screenWidth)}
+                      borderRadius={12}
+                      baseColor={skeletonBase}
+                      highlightColor={skeletonHighlight}
+                      delayMs={220}
+                    />
+                  </View>
+
+                  {/* Skeleton Card 3: Alerts & Menu */}
+                  <View
+                    style={[
+                      styles.alertsCard,
+                      {
+                        padding: rScale(15, screenWidth),
+                        backgroundColor: theme.cardBg,
+                        borderColor: theme.border,
+                        gap: 10,
+                      },
+                    ]}
+                  >
+                    <SkeletonWave
+                      width="48%"
+                      height={15}
+                      borderRadius={7}
+                      baseColor={skeletonBase}
+                      highlightColor={skeletonHighlight}
+                      delayMs={180}
+                    />
+                    <SkeletonWave
+                      width="100%"
+                      height={rScale(48, screenWidth)}
+                      borderRadius={12}
+                      baseColor={skeletonBase}
+                      highlightColor={skeletonHighlight}
+                      delayMs={260}
+                    />
+                    <SkeletonWave
+                      width="100%"
+                      height={rScale(48, screenWidth)}
+                      borderRadius={12}
+                      baseColor={skeletonBase}
+                      highlightColor={skeletonHighlight}
+                      delayMs={340}
+                    />
                   </View>
                 </View>
               ) : (
@@ -2556,7 +2757,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       },
                     ]}
                   >
-                    No child device linked yet
+                    {t('noChildLinkedYet')}
                   </Text>
                   <Text
                     style={[
@@ -2567,7 +2768,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       },
                     ]}
                   >
-                    Add a child device to view device alerts and manage apps.
+                    {t('addChildAlertPrompt')}
                   </Text>
                   <TouchableOpacity
                     style={[
@@ -2583,14 +2784,135 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         { fontSize: rFont(14, screenWidth) },
                       ]}
                     >
-                      + Add Child Device
+                      {t('addChildDevice')}
                     </Text>
                   </TouchableOpacity>
                 </View>
               )
             ) : (
               <>
-                {/* 1. Today's Event Card (Total Apps Screen Time Today) */}
+                {/* 1. Selected Child Info Card (First) */}
+                <TouchableOpacity
+                  style={[
+                    styles.childSummaryCard,
+                    {
+                      padding: rScale(14, screenWidth),
+                      backgroundColor: theme.cardBg,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                  activeOpacity={0.9}
+                  onPress={() =>
+                    navigation.navigate('DeviceMetaInfo', {
+                      device: selectedChild,
+                    })
+                  }
+                >
+                  <View style={styles.childSummaryTop}>
+                    <View style={styles.flexShrinkWrap}>
+                      <Text
+                        style={[
+                          styles.childSummaryTitle,
+                          {
+                            color: theme.textPrimary,
+                            fontSize: rFont(15.5, screenWidth),
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {selectedChild.deviceName}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.childSummarySub,
+                          {
+                            color: theme.textSecondary,
+                            fontSize: rFont(12, screenWidth),
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {selectedChild.deviceModel || t('androidDevice')} •{' '}
+                        {t('tapForDeviceDetails')}
+                      </Text>
+                    </View>
+                    <ChevronRight
+                      size={rFont(20, screenWidth)}
+                      color="#9CA3AF"
+                      strokeWidth={2.2}
+                    />
+                  </View>
+
+                  {selectedChild.appSummary && (
+                    <View style={styles.summaryChipRow}>
+                      <Text
+                        style={[
+                          styles.chipBlue,
+                          {
+                            backgroundColor: theme.primarySoft,
+                            color: theme.primary,
+                            fontSize: rFont(11.5, screenWidth),
+                          },
+                        ]}
+                      >
+                        {t('installedLabel')} {selectedChild.appSummary.installed}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.chipRed,
+                          { fontSize: rFont(11.5, screenWidth) },
+                        ]}
+                      >
+                        {t('uninstalledLabel')}{' '}
+                        {selectedChild.appSummary.uninstalled}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.chipBlue,
+                          {
+                            backgroundColor:
+                              selectedChild.installMode === 'ALLOW_ALL'
+                                ? '#D1FAE5'
+                                : '#FEF3C7',
+                            color:
+                              selectedChild.installMode === 'ALLOW_ALL'
+                                ? '#059669'
+                                : '#B45309',
+                            fontSize: rFont(11, screenWidth),
+                          },
+                        ]}
+                      >
+                        {t('installLabel')}{' '}
+                        {selectedChild.installMode === 'ALLOW_ALL'
+                          ? t('allowAll')
+                          : t('blockAll')}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.chipBlue,
+                          {
+                            backgroundColor:
+                              selectedChild.uninstallMode === 'ALLOW_ALL'
+                                ? '#D1FAE5'
+                                : '#FEF3C7',
+                            color:
+                              selectedChild.uninstallMode === 'ALLOW_ALL'
+                                ? '#059669'
+                                : '#B45309',
+                            fontSize: rFont(11, screenWidth),
+                          },
+                        ]}
+                      >
+                        {t('uninstallLabel')}{' '}
+                        {selectedChild.uninstallMode === 'ALLOW_ALL'
+                          ? t('allowAll')
+                          : t('blockAll')}
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+
+                {/* 2. Today's Event Card (Total Apps Screen Time Today) */}
                 <TouchableOpacity
                   style={[
                     styles.childSummaryCard,
@@ -2635,14 +2957,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         {t('detailedEventReport')}
                       </Text>
                     </View>
-                    <Text
-                      style={[
-                        styles.rightChevron,
-                        { fontSize: rFont(21, screenWidth) },
-                      ]}
-                    >
-                      ›
-                    </Text>
+                    <ChevronRight
+                      size={rFont(20, screenWidth)}
+                      color="#9CA3AF"
+                      strokeWidth={2.2}
+                    />
                   </View>
 
                   <View
@@ -2664,7 +2983,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           fontWeight: '600',
                         }}
                       >
-                        Total Apps Screen Time Today
+                        {t('totalScreenTimeToday')}
                       </Text>
                       <Text
                         style={{
@@ -2686,7 +3005,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         }}
                         numberOfLines={1}
                       >
-                        {todayScreenTimeSummary.activeAppsCount} apps used
+                        {todayScreenTimeSummary.activeAppsCount}{' '}
+                        {t('appsUsedCount')}
                       </Text>
                       <Text
                         style={{
@@ -2697,116 +3017,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         numberOfLines={1}
                       >
                         {todayScreenTimeSummary.topAppName
-                          ? `Top: ${todayScreenTimeSummary.topAppName} (${todayScreenTimeSummary.topAppMinutes}m)`
-                          : 'No app usage recorded yet'}
+                          ? `${t('topAppPrefix')} ${todayScreenTimeSummary.topAppName} (${todayScreenTimeSummary.topAppMinutes}m)`
+                          : t('noAppUsageYet')}
                       </Text>
                     </View>
                   </View>
                 </TouchableOpacity>
 
-                {/* 2. Selected Child Info & Full Device Meta Trigger (Above Remote Camera) */}
-                <TouchableOpacity
-                  style={[
-                    styles.childSummaryCard,
-                    {
-                      padding: rScale(14, screenWidth),
-                      backgroundColor: theme.cardBg,
-                      borderColor: theme.border,
-                    },
-                  ]}
-                  activeOpacity={0.9}
-                  onPress={() =>
-                    navigation.navigate('DeviceMetaInfo', {
-                      device: selectedChild,
-                    })
-                  }
-                >
-                  <View style={styles.childSummaryTop}>
-                    <View style={styles.flexShrinkWrap}>
-                      <Text
-                        style={[
-                          styles.childSummaryTitle,
-                          {
-                            color: theme.textPrimary,
-                            fontSize: rFont(15.5, screenWidth),
-                          },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {selectedChild.deviceName}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.childSummarySub,
-                          {
-                            color: theme.textSecondary,
-                            fontSize: rFont(12, screenWidth),
-                          },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {selectedChild.deviceModel || 'Android Device'} • Tap
-                        for device details
-                      </Text>
-                    </View>
-                    <Text
-                      style={[
-                        styles.rightChevron,
-                        { fontSize: rFont(21, screenWidth) },
-                      ]}
-                    >
-                      ›
-                    </Text>
-                  </View>
-
-                  {selectedChild.appSummary && (
-                    <View style={styles.summaryChipRow}>
-                      <Text
-                        style={[
-                          styles.chipBlue,
-                          {
-                            backgroundColor: theme.primarySoft,
-                            color: theme.primary,
-                            fontSize: rFont(11.5, screenWidth),
-                          },
-                        ]}
-                      >
-                        Installed: {selectedChild.appSummary.installed}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.chipRed,
-                          { fontSize: rFont(11.5, screenWidth) },
-                        ]}
-                      >
-                        Uninstalled: {selectedChild.appSummary.uninstalled}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.chipBlue,
-                          {
-                            backgroundColor:
-                              selectedChild.uninstallMode === 'ALLOW_ALL'
-                                ? '#D1FAE5'
-                                : '#FEF3C7',
-                            color:
-                              selectedChild.uninstallMode === 'ALLOW_ALL'
-                                ? '#059669'
-                                : '#B45309',
-                            fontSize: rFont(11, screenWidth),
-                          },
-                        ]}
-                      >
-                        Uninstall:{' '}
-                        {selectedChild.uninstallMode === 'ALLOW_ALL'
-                          ? 'Allow All'
-                          : 'Block All'}
-                      </Text>
-                    </View>
-                  )}
-                </TouchableOpacity>
-
-                {/* 3. Quick Actions Card (Remote Camera, Screen Mirroring, One-Way Audio) - Hidden, preserved */}
+                {/* 3. Quick Actions Card - Hidden, preserved */}
                 {Boolean(false) && selectedChild && (
                   <View
                     style={[
@@ -2876,7 +3094,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           marginBottom: 6,
                         }}
                       >
-                        <Smartphone size={22} color="#D97706" strokeWidth={2.1} />
+                        <Smartphone
+                          size={22}
+                          color="#D97706"
+                          strokeWidth={2.1}
+                        />
                       </View>
                       <Text
                         style={{
@@ -2911,7 +3133,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           marginBottom: 6,
                         }}
                       >
-                        <Headphones size={22} color="#64748B" strokeWidth={2.1} />
+                        <Headphones
+                          size={22}
+                          color="#64748B"
+                          strokeWidth={2.1}
+                        />
                       </View>
                       <Text
                         style={{
@@ -2927,7 +3153,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   </View>
                 )}
 
-                {/* Modern Industry-Standard Device Alerts Card (with App Access Requests + Live Overview & Countdown) */}
+                {/* Device Alerts Card */}
                 <View
                   style={[
                     styles.alertsCard,
@@ -2940,7 +3166,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     },
                   ]}
                 >
-                  {/* Card Header */}
                   <TouchableOpacity
                     activeOpacity={0.85}
                     onPress={() => handleOpenDeviceAlerts('all')}
@@ -2969,7 +3194,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           justifyContent: 'center',
                         }}
                       >
-                        <Bell size={rFont(17, screenWidth)} color="#2563EB" strokeWidth={2.2} />
+                        <Bell
+                          size={rFont(17, screenWidth)}
+                          color={theme.primary}
+                          strokeWidth={2.2}
+                        />
                         {totalAlertCount > 0 && (
                           <View
                             style={{
@@ -2994,7 +3223,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             },
                           ]}
                         >
-                          Device Alerts
+                          {t('deviceAlerts')}
                         </Text>
                         <Text
                           style={{
@@ -3003,7 +3232,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             marginTop: 1,
                           }}
                         >
-                          Real-time status & app access requests
+                          {t('deviceAlertsSubtitle')}
                         </Text>
                       </View>
                     </View>
@@ -3034,18 +3263,15 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                               fontWeight: '800',
                             }}
                           >
-                            {totalAlertCount} Active
+                            {totalAlertCount} {t('activeCountSuffix')}
                           </Text>
                         </View>
                       )}
-                      <Text
-                        style={{
-                          color: theme.textSecondary,
-                          fontSize: rFont(20, screenWidth),
-                        }}
-                      >
-                        ›
-                      </Text>
+                      <ChevronRight
+                        size={rFont(19, screenWidth)}
+                        color={theme.textSecondary}
+                        strokeWidth={2.2}
+                      />
                     </View>
                   </TouchableOpacity>
 
@@ -3085,7 +3311,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           marginRight: 10,
                         }}
                       >
-                        <Zap size={rFont(15, screenWidth)} color="#059669" strokeWidth={2.2} />
+                        <Zap
+                          size={rFont(15, screenWidth)}
+                          color="#059669"
+                          strokeWidth={2.2}
+                        />
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text
@@ -3095,7 +3325,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             fontWeight: '700',
                           }}
                         >
-                          Device On
+                          {t('deviceOn')}
                         </Text>
                         <Text
                           style={{
@@ -3106,7 +3336,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           numberOfLines={1}
                         >
                           {selectedChild.alertSummary?.lastTurnedOnText ||
-                            `Device ${selectedChild.deviceName} has turned on`}
+                            `${selectedChild.deviceName} ${t('deviceTurnedOnSuffix')}`}
                         </Text>
                       </View>
                     </View>
@@ -3131,7 +3361,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     </View>
                   </TouchableOpacity>
 
-                  {/* Row 2: App Access Requests (Replaces Permissions Missing + Live Overview & Countdown) */}
+                  {/* Row 2: App Access Requests */}
                   <TouchableOpacity
                     activeOpacity={0.8}
                     onPress={() => handleOpenDeviceAlerts('permissions')}
@@ -3174,9 +3404,15 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             marginRight: 10,
                           }}
                         >
-                          <Text style={{ fontSize: rFont(15, screenWidth) }}>
-                            🛡️
-                          </Text>
+                          <Shield
+                            size={rFont(15, screenWidth)}
+                            color={
+                              pendingRequestsCount > 0
+                                ? '#DC2626'
+                                : theme.primary
+                            }
+                            strokeWidth={2.2}
+                          />
                         </View>
 
                         <View style={{ flex: 1 }}>
@@ -3194,7 +3430,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                                 fontWeight: '700',
                               }}
                             >
-                              App Access Requests
+                              {t('appAccessRequests')}
                             </Text>
                             {pendingRequestsCount > 0 && (
                               <View
@@ -3208,7 +3444,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             )}
                           </View>
 
-                          {/* Compact Latest Request Overview */}
                           <Text
                             style={{
                               color:
@@ -3223,19 +3458,19 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             numberOfLines={1}
                           >
                             {pendingRequestsCount > 0 && latestAccessRequest
-                              ? `Latest: ${latestAccessRequest.appName ||
+                              ? `${t('latestPrefix')} ${latestAccessRequest.appName ||
                               latestAccessRequest.packageName
                               } • ${formatRequestTimeShort(
                                 latestAccessRequest.createdAt,
                               )}${pendingRequestsCount > 1
-                                ? ` (+${pendingRequestsCount - 1} more)`
+                                ? ` (+${pendingRequestsCount - 1} ${t('moreSuffix')})`
                                 : ''
                               }`
                               : latestAccessRequest
-                                ? `Last: ${latestAccessRequest.appName ||
+                                ? `${t('lastPrefix')} ${latestAccessRequest.appName ||
                                 latestAccessRequest.packageName
                                 } (${latestAccessRequest.status})`
-                                : 'No pending app access requests'}
+                                : t('noPendingRequests')}
                           </Text>
                         </View>
                       </View>
@@ -3267,18 +3502,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             {pendingRequestsCount}
                           </Text>
                         </View>
-                        <Text
-                          style={{
-                            color: theme.textSecondary,
-                            fontSize: rFont(18, screenWidth),
-                          }}
-                        >
-                          ›
-                        </Text>
+                        <ChevronRight
+                          size={rFont(18, screenWidth)}
+                          color={theme.textSecondary}
+                          strokeWidth={2.2}
+                        />
                       </View>
                     </View>
 
-                    {/* Live Countdown Pill if a Temporary Access approval is currently active */}
                     {activeTempUnlockOverview && (
                       <TouchableOpacity
                         activeOpacity={0.75}
@@ -3313,11 +3544,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           }}
                           numberOfLines={1}
                         >
-                          ⏱ Active Temp Access:{' '}
+                          {t('activeTempAccess')}{' '}
                           {activeTempUnlockOverview.appName}
                           {activeTempUnlockOverview.totalActive > 1
-                            ? ` (+${activeTempUnlockOverview.totalActive - 1
-                            } more)`
+                            ? ` (+${activeTempUnlockOverview.totalActive - 1} ${t('moreSuffix')})`
                             : ''}
                         </Text>
                         <View
@@ -3335,7 +3565,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                               fontWeight: '800',
                             }}
                           >
-                            {activeTempUnlockOverview.countdownText} left
+                            {activeTempUnlockOverview.countdownText}{' '}
+                            {t('leftSuffix')}
                           </Text>
                         </View>
                       </TouchableOpacity>
@@ -3343,7 +3574,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   </TouchableOpacity>
                 </View>
 
-                {/* Screen Time & Apps (Instant Block, Downtime, App Management) */}
+                {/* Screen Time & Apps */}
                 <View
                   style={[
                     styles.sectionHeader,
@@ -3370,6 +3601,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     </Text>
                   </View>
                   <TouchableOpacity
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}
                     onPress={() =>
                       navigation.navigate('AppLimits', {
                         device: selectedChild,
@@ -3383,8 +3615,13 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         fontWeight: '600',
                       }}
                     >
-                      Plan ›
+                      {t('plan')}
                     </Text>
+                    <ChevronRight
+                      size={rFont(15, screenWidth)}
+                      color={theme.textSecondary}
+                      strokeWidth={2.2}
+                    />
                   </TouchableOpacity>
                 </View>
 
@@ -3415,7 +3652,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         {selectedChild.isLocked ? (
                           <Lock size={19} color="#DC2626" strokeWidth={2.1} />
                         ) : (
-                          <Unlock size={19} color={theme.primary} strokeWidth={2.1} />
+                          <Unlock
+                            size={19}
+                            color={theme.primary}
+                            strokeWidth={2.1}
+                          />
                         )}
                       </View>
                       <View>
@@ -3428,7 +3669,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             },
                           ]}
                         >
-                          Instant Block
+                          {t('instantBlock')}
                         </Text>
                         <Text
                           style={{
@@ -3440,19 +3681,16 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           }}
                         >
                           {selectedChild.isLocked
-                            ? 'Device is currently locked'
-                            : 'Tap to lock child device immediately'}
+                            ? t('deviceCurrentlyLocked')
+                            : t('tapToLockImmediately')}
                         </Text>
                       </View>
                     </View>
-                    <Text
-                      style={[
-                        styles.rightChevron,
-                        { fontSize: rFont(21, screenWidth) },
-                      ]}
-                    >
-                      ›
-                    </Text>
+                    <ChevronRight
+                      size={rFont(19, screenWidth)}
+                      color="#9CA3AF"
+                      strokeWidth={2.2}
+                    />
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -3484,17 +3722,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           },
                         ]}
                       >
-                        Downtime &amp; App Limits
+                        {t('downtimeAppLimits')}
                       </Text>
                     </View>
-                    <Text
-                      style={[
-                        styles.rightChevron,
-                        { fontSize: rFont(21, screenWidth) },
-                      ]}
-                    >
-                      ›
-                    </Text>
+                    <ChevronRight
+                      size={rFont(19, screenWidth)}
+                      color="#9CA3AF"
+                      strokeWidth={2.2}
+                    />
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -3511,10 +3746,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   >
                     <View style={styles.menuLeft}>
                       <View style={styles.menuIconBox}>
-                        <Package size={19} color={theme.primary} strokeWidth={2.1} />
-                        <View style={styles.warningBadge}>
-                          <Text style={styles.warningBadgeText}>!</Text>
-                        </View>
+                        <Package
+                          size={19}
+                          color={theme.primary}
+                          strokeWidth={2.1}
+                        />
                       </View>
                       <Text
                         style={[
@@ -3525,17 +3761,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           },
                         ]}
                       >
-                        App Management
+                        {t('appManagement')}
                       </Text>
                     </View>
-                    <Text
-                      style={[
-                        styles.rightChevron,
-                        { fontSize: rFont(21, screenWidth) },
-                      ]}
-                    >
-                      ›
-                    </Text>
+                    <ChevronRight
+                      size={rFont(19, screenWidth)}
+                      color="#9CA3AF"
+                      strokeWidth={2.2}
+                    />
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -3564,7 +3797,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             },
                           ]}
                         >
-                          Install & Uninstall Protection
+                          {t('installUninstallProtection')}
                         </Text>
                         <Text
                           style={{
@@ -3574,29 +3807,26 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           }}
                           numberOfLines={1}
                         >
-                          Install:{' '}
+                          {t('installLabel')}{' '}
                           {selectedChild.installMode === 'ALLOW_ALL'
-                            ? 'Allow All'
-                            : 'Block All'}{' '}
-                          • Uninstall:{' '}
+                            ? t('allowAll')
+                            : t('blockAll')}{' '}
+                          - {t('uninstallLabel')}{' '}
                           {selectedChild.uninstallMode === 'ALLOW_ALL'
-                            ? 'Allow All'
-                            : 'Block All'}
+                            ? t('allowAll')
+                            : t('blockAll')}
                         </Text>
                       </View>
                     </View>
-                    <Text
-                      style={[
-                        styles.rightChevron,
-                        { fontSize: rFont(21, screenWidth) },
-                      ]}
-                    >
-                      ›
-                    </Text>
+                    <ChevronRight
+                      size={rFont(19, screenWidth)}
+                      color="#9CA3AF"
+                      strokeWidth={2.2}
+                    />
                   </TouchableOpacity>
                 </View>
 
-                {/* Content Safety Section (Matches Reference Layout) */}
+                {/* Content Safety Section */}
                 <View style={styles.sectionHeader}>
                   <View
                     style={[
@@ -3629,8 +3859,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 >
                   {[
                     {
-                      icon: <MessageSquare size={19} color="#2563EB" strokeWidth={2.1} />,
-                      title: 'Notification Monitoring',
+                      icon: (
+                        <MessageSquare
+                          size={19}
+                          color="#2563EB"
+                          strokeWidth={2.1}
+                        />
+                      ),
+                      title: t('notificationMonitoring'),
                       hidden: true,
                       onPress: () =>
                         navigation.navigate('NotificationMonitoring', {
@@ -3639,7 +3875,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     },
                     {
                       icon: <Eye size={19} color="#7C3AED" strokeWidth={2.1} />,
-                      title: 'Social Content Detection',
+                      title: t('socialContentDetection'),
                       hidden: true,
                       onPress: () =>
                         navigation.navigate('SocialContent', {
@@ -3647,8 +3883,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         }),
                     },
                     {
-                      icon: <ImageIcon size={19} color="#059669" strokeWidth={2.1} />,
-                      title: 'Inappropriate Image Detection',
+                      icon: (
+                        <ImageIcon
+                          size={19}
+                          color="#059669"
+                          strokeWidth={2.1}
+                        />
+                      ),
+                      title: t('inappropriateImageDetection'),
                       hidden: true,
                       onPress: () =>
                         navigation.navigate('ImageSafety', {
@@ -3656,8 +3898,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         }),
                     },
                     {
-                      icon: <Camera size={19} color="#D97706" strokeWidth={2.1} />,
-                      title: 'Screen & Camera Snapshots',
+                      icon: (
+                        <Camera size={19} color="#D97706" strokeWidth={2.1} />
+                      ),
+                      title: t('screenCameraSnapshots'),
                       hidden: true,
                       onPress: () =>
                         navigation.navigate('Snapshots', {
@@ -3665,8 +3909,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         }),
                     },
                     {
-                      icon: <Phone size={19} color="#DC2626" strokeWidth={2.1} />,
-                      title: 'Calls & SMS Monitoring',
+                      icon: (
+                        <Phone size={19} color="#DC2626" strokeWidth={2.1} />
+                      ),
+                      title: t('callsSmsMonitoring'),
                       hidden: false,
                       onPress: () =>
                         navigation.navigate('CallsSmsMonitoring', {
@@ -3690,9 +3936,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         onPress={item.onPress}
                       >
                         <View style={styles.menuLeft}>
-                          <View style={styles.menuIconBox}>
-                            {item.icon}
-                          </View>
+                          <View style={styles.menuIconBox}>{item.icon}</View>
                           <Text
                             style={[
                               styles.menuTitle,
@@ -3705,19 +3949,16 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             {item.title}
                           </Text>
                         </View>
-                        <Text
-                          style={[
-                            styles.rightChevron,
-                            { fontSize: rFont(21, screenWidth) },
-                          ]}
-                        >
-                          ›
-                        </Text>
+                        <ChevronRight
+                          size={rFont(19, screenWidth)}
+                          color="#9CA3AF"
+                          strokeWidth={2.2}
+                        />
                       </TouchableOpacity>
                     ))}
                 </View>
 
-                {/* Safe Browsing Section (Matches AirDroid Kids Layout) */}
+                {/* Safe Browsing Section */}
                 <View style={styles.sectionHeader}>
                   <View
                     style={[
@@ -3752,7 +3993,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         color: '#059669',
                       }}
                     >
-                      Protected
+                      {t('protectedBadge')}
                     </Text>
                   </View>
                 </View>
@@ -3767,7 +4008,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     },
                   ]}
                 >
-                  {/* Dynamic DB + Socket Stats Strip */}
                   <View
                     style={{
                       flexDirection: 'row',
@@ -3785,7 +4025,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           color: '#DC2626',
                         }}
                       >
-                        {selectedChild.safeBrowsingSummary?.blockedDomainsCount ?? 0}
+                        {selectedChild.safeBrowsingSummary
+                          ?.blockedDomainsCount ?? 0}
                       </Text>
                       <Text
                         style={{
@@ -3794,7 +4035,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           marginTop: 2,
                         }}
                       >
-                        Blocked
+                        {t('blockedLabel')}
                       </Text>
                     </View>
                     <View style={{ flex: 1, alignItems: 'center' }}>
@@ -3805,7 +4046,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           color: '#059669',
                         }}
                       >
-                        {selectedChild.safeBrowsingSummary?.allowedDomainsCount ?? 0}
+                        {selectedChild.safeBrowsingSummary
+                          ?.allowedDomainsCount ?? 0}
                       </Text>
                       <Text
                         style={{
@@ -3814,7 +4056,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           marginTop: 2,
                         }}
                       >
-                        Allowed
+                        {t('allowedLabel')}
                       </Text>
                     </View>
                     <View style={{ flex: 1, alignItems: 'center' }}>
@@ -3825,7 +4067,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           color: '#D97706',
                         }}
                       >
-                        {selectedChild.safeBrowsingSummary?.blockedHistoryCount ?? 0}
+                        {selectedChild.safeBrowsingSummary
+                          ?.blockedHistoryCount ?? 0}
                       </Text>
                       <Text
                         style={{
@@ -3834,7 +4077,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           marginTop: 2,
                         }}
                       >
-                        Hits Blocked
+                        {t('hitsBlockedLabel')}
                       </Text>
                     </View>
                     <View style={{ flex: 1, alignItems: 'center' }}>
@@ -3843,12 +4086,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           fontSize: rFont(15, screenWidth),
                           fontWeight: '800',
                           color:
-                            (selectedChild.safeBrowsingSummary?.pendingRequestsCount ?? 0) > 0
+                            (selectedChild.safeBrowsingSummary
+                              ?.pendingRequestsCount ?? 0) > 0
                               ? '#2563EB'
                               : theme.textPrimary,
                         }}
                       >
-                        {selectedChild.safeBrowsingSummary?.pendingRequestsCount ?? 0}
+                        {selectedChild.safeBrowsingSummary
+                          ?.pendingRequestsCount ?? 0}
                       </Text>
                       <Text
                         style={{
@@ -3857,7 +4102,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           marginTop: 2,
                         }}
                       >
-                        Requests
+                        {t('requestsLabel')}
                       </Text>
                     </View>
                   </View>
@@ -3892,7 +4137,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             },
                           ]}
                         >
-                          Website Restrictions
+                          {t('websiteRestrictions')}
                         </Text>
                         <Text
                           style={{
@@ -3902,10 +4147,12 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           }}
                           numberOfLines={1}
                         >
-                          {`SafeSearch ${selectedChild.safeBrowsingSummary?.safeSearchEnabled !== false
+                          {`SafeSearch ${selectedChild.safeBrowsingSummary
+                            ?.safeSearchEnabled !== false
                             ? 'ON'
                             : 'OFF'
-                            } • VPN/Proxy Guard ${selectedChild.safeBrowsingSummary?.blockVpnsAndProxies !== false
+                            } • VPN/Proxy Guard ${selectedChild.safeBrowsingSummary
+                              ?.blockVpnsAndProxies !== false
                               ? 'ON'
                               : 'OFF'
                             }${selectedChild.safeBrowsingSummary?.dohConfigured ||
@@ -3916,14 +4163,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         </Text>
                       </View>
                     </View>
-                    <Text
-                      style={[
-                        styles.rightChevron,
-                        { fontSize: rFont(21, screenWidth) },
-                      ]}
-                    >
-                      ›
-                    </Text>
+                    <ChevronRight
+                      size={rFont(19, screenWidth)}
+                      color="#9CA3AF"
+                      strokeWidth={2.2}
+                    />
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -3952,7 +4196,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             },
                           ]}
                         >
-                          Browsing History
+                          {t('browsingHistory')}
                         </Text>
                         <Text
                           style={{
@@ -3963,25 +4207,26 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           numberOfLines={1}
                         >
                           {selectedChild.safeBrowsingSummary?.lastVisitedDomain
-                            ? `Last: ${selectedChild.safeBrowsingSummary.lastVisitedDomain} (${selectedChild.safeBrowsingSummary.lastVisitedAction || 'ALLOWED'
-                            }) • ${selectedChild.safeBrowsingSummary.totalHistoryCount ?? 0
-                            } visits`
-                            : 'No browsing activity recorded yet'}
+                            ? `${t('lastPrefix')} ${selectedChild.safeBrowsingSummary
+                              .lastVisitedDomain
+                            } (${selectedChild.safeBrowsingSummary
+                              .lastVisitedAction || 'ALLOWED'
+                            }) • ${selectedChild.safeBrowsingSummary
+                              .totalHistoryCount ?? 0
+                            }`
+                            : t('noBrowsingActivityYet')}
                         </Text>
                       </View>
                     </View>
-                    <Text
-                      style={[
-                        styles.rightChevron,
-                        { fontSize: rFont(21, screenWidth) },
-                      ]}
-                    >
-                      ›
-                    </Text>
+                    <ChevronRight
+                      size={rFont(19, screenWidth)}
+                      color="#9CA3AF"
+                      strokeWidth={2.2}
+                    />
                   </TouchableOpacity>
                 </View>
 
-                {/* SECTION: Activity & Media (Hidden, preserved for future re-enable) */}
+                {/* SECTION: Activity & Media (Hidden, preserved) */}
                 {Boolean(false) && selectedChild && (
                   <>
                     <View style={styles.sectionHeader}>
@@ -4029,7 +4274,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       >
                         <View style={[styles.menuLeft, { flex: 1 }]}>
                           <View style={styles.menuIconBox}>
-                            <Smartphone size={19} color={theme.primary} strokeWidth={2.1} />
+                            <Smartphone
+                              size={19}
+                              color={theme.primary}
+                              strokeWidth={2.1}
+                            />
                           </View>
                           <View style={{ flex: 1 }}>
                             <Text
@@ -4046,7 +4295,8 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             <Text
                               style={{
                                 color:
-                                  selectedChild.screenState?.isScreenOn === false
+                                  selectedChild.screenState?.isScreenOn ===
+                                    false
                                     ? theme.textSecondary
                                     : '#059669',
                                 fontSize: rFont(11.5, screenWidth),
@@ -4054,26 +4304,22 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                               }}
                               numberOfLines={1}
                             >
-                              {selectedChild.screenState?.isScreenOn === null ||
-                                selectedChild.screenState?.isScreenOn === undefined
+                              {selectedChild.screenState?.isScreenOn ===
+                                null ||
+                                selectedChild.screenState?.isScreenOn ===
+                                undefined
                                 ? 'Waiting for screen event...'
                                 : selectedChild.screenState?.isScreenOn
                                   ? 'Screen is currently ON'
                                   : 'Screen is currently OFF'}
-                              {(selectedChild.screenState?.events || []).length > 0
-                                ? ` • ${selectedChild.screenState?.events?.length} events`
-                                : ''}
                             </Text>
                           </View>
                         </View>
-                        <Text
-                          style={[
-                            styles.rightChevron,
-                            { fontSize: rFont(21, screenWidth) },
-                          ]}
-                        >
-                          ›
-                        </Text>
+                        <ChevronRight
+                          size={rFont(19, screenWidth)}
+                          color="#9CA3AF"
+                          strokeWidth={2.2}
+                        />
                       </TouchableOpacity>
 
                       <TouchableOpacity
@@ -4086,7 +4332,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       >
                         <View style={[styles.menuLeft, { flex: 1 }]}>
                           <View style={styles.menuIconBox}>
-                            <ImageIcon size={19} color="#059669" strokeWidth={2.1} />
+                            <ImageIcon
+                              size={19}
+                              color="#059669"
+                              strokeWidth={2.1}
+                            />
                           </View>
                           <View style={{ flex: 1 }}>
                             <Text
@@ -4114,14 +4364,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             </Text>
                           </View>
                         </View>
-                        <Text
-                          style={[
-                            styles.rightChevron,
-                            { fontSize: rFont(21, screenWidth) },
-                          ]}
-                        >
-                          ›
-                        </Text>
+                        <ChevronRight
+                          size={rFont(19, screenWidth)}
+                          color="#9CA3AF"
+                          strokeWidth={2.2}
+                        />
                       </TouchableOpacity>
                     </View>
                   </>
@@ -4157,15 +4404,13 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             activeOpacity={0.8}
             onPress={() => setActiveTab('device')}
           >
-            <Text
-              style={[
-                styles.tabEmoji,
-                { fontSize: rFont(18, screenWidth) },
-                activeTab === 'device' && styles.tabEmojiActive,
-              ]}
-            >
-              📱
-            </Text>
+            <Smartphone
+              size={rFont(19, screenWidth)}
+              color={
+                activeTab === 'device' ? theme.primary : theme.textSecondary
+              }
+              strokeWidth={activeTab === 'device' ? 2.4 : 1.9}
+            />
             <Text
               style={[
                 styles.tabLabel,
@@ -4179,7 +4424,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 },
               ]}
             >
-              Device
+              {t('tabDevice')}
             </Text>
           </TouchableOpacity>
 
@@ -4188,15 +4433,13 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             activeOpacity={0.8}
             onPress={() => setActiveTab('family')}
           >
-            <Text
-              style={[
-                styles.tabEmoji,
-                { fontSize: rFont(18, screenWidth) },
-                activeTab === 'family' && styles.tabEmojiActive,
-              ]}
-            >
-              🏠
-            </Text>
+            <Home
+              size={rFont(19, screenWidth)}
+              color={
+                activeTab === 'family' ? theme.primary : theme.textSecondary
+              }
+              strokeWidth={activeTab === 'family' ? 2.4 : 1.9}
+            />
             <Text
               style={[
                 styles.tabLabel,
@@ -4210,7 +4453,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 },
               ]}
             >
-              Family
+              {t('tabFamily')}
             </Text>
           </TouchableOpacity>
 
@@ -4219,15 +4462,13 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             activeOpacity={0.8}
             onPress={() => setActiveTab('settings')}
           >
-            <Text
-              style={[
-                styles.tabEmoji,
-                { fontSize: rFont(18, screenWidth) },
-                activeTab === 'settings' && styles.tabEmojiActive,
-              ]}
-            >
-              ⚙️
-            </Text>
+            <Settings
+              size={rFont(19, screenWidth)}
+              color={
+                activeTab === 'settings' ? theme.primary : theme.textSecondary
+              }
+              strokeWidth={activeTab === 'settings' ? 2.4 : 1.9}
+            />
             <Text
               style={[
                 styles.tabLabel,
@@ -4241,7 +4482,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 },
               ]}
             >
-              Settings
+              {t('tabSettings')}
             </Text>
           </TouchableOpacity>
         </View>
@@ -4286,7 +4527,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 },
               ]}
             >
-              Switch Child Device
+              {t('switchChildDevice')}
             </Text>
 
             {orderedDevices.map(child => {
@@ -4338,24 +4579,18 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         ]}
                         numberOfLines={1}
                       >
-                        {child.deviceModel || 'Android Device'} •{' '}
-                        {child.isActive ? 'Online' : 'Offline'}
+                        {child.deviceModel || t('androidDevice')} •{' '}
+                        {child.isActive ? t('online') : t('offline')}
                       </Text>
                     </View>
                   </View>
 
                   {isSelected && (
-                    <Text
-                      style={[
-                        styles.selectedCheck,
-                        {
-                          color: theme.primary,
-                          fontSize: rFont(16, screenWidth),
-                        },
-                      ]}
-                    >
-                      ✓
-                    </Text>
+                    <Check
+                      size={rFont(16, screenWidth)}
+                      color={theme.primary}
+                      strokeWidth={2.5}
+                    />
                   )}
                 </TouchableOpacity>
               );
@@ -4378,7 +4613,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   { fontSize: rFont(13, screenWidth) },
                 ]}
               >
-                + Add Child Device
+                {t('addChildDevice')}
               </Text>
             </TouchableOpacity>
           </View>
@@ -4436,7 +4671,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     fontSize: rFont(14, screenWidth),
                   }}
                 >
-                  Close
+                  {t('closeLabel')}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -4448,10 +4683,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   ['Model', selectedChild.deviceModel || 'Android Device'],
                   ['OS Version', selectedChild.osVersion || 'Android'],
                   ['Hardware ID', selectedChild.hardwareId || 'N/A'],
-                  [
-                    'Status',
-                    selectedChild.isActive ? '🟢 Online' : '⚫ Offline',
-                  ],
+                  ['Status', selectedChild.isActive ? 'Online' : 'Offline'],
                   [
                     'Battery',
                     `${selectedChild.batteryLevel ?? '--'}%${selectedChild.isCharging ? ' (Charging)' : ''
@@ -4542,6 +4774,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     borderRadius: 14,
                     paddingVertical: 13,
                     alignItems: 'center',
+                    flexDirection: 'row',
+                    justifyContent: 'center',
+                    gap: 4,
                   }}
                 >
                   <Text
@@ -4551,8 +4786,13 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       fontSize: rFont(14, screenWidth),
                     }}
                   >
-                    Open Full App Inventory &amp; Details ›
+                    Open Full App Inventory &amp; Details
                   </Text>
+                  <ChevronRight
+                    size={rFont(16, screenWidth)}
+                    color="#FFFFFF"
+                    strokeWidth={2.4}
+                  />
                 </TouchableOpacity>
               </ScrollView>
             )}
@@ -4584,17 +4824,30 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               borderColor: theme.border,
             }}
           >
-            <Text
+            <View
               style={{
-                fontSize: rFont(17, screenWidth),
-                fontWeight: '800',
-                color: theme.textPrimary,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
               }}
             >
-              {selectedChild?.isLocked
-                ? '🔒 Device Currently Locked'
-                : '🔐 Set PIN & Lock Device'}
-            </Text>
+              {selectedChild?.isLocked ? (
+                <Lock size={19} color="#DC2626" strokeWidth={2.2} />
+              ) : (
+                <Lock size={19} color={theme.primary} strokeWidth={2.2} />
+              )}
+              <Text
+                style={{
+                  fontSize: rFont(17, screenWidth),
+                  fontWeight: '800',
+                  color: theme.textPrimary,
+                }}
+              >
+                {selectedChild?.isLocked
+                  ? 'Device Currently Locked'
+                  : 'Set PIN & Lock Device'}
+              </Text>
+            </View>
             <Text
               style={{
                 fontSize: rFont(12.5, screenWidth),
@@ -4609,7 +4862,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
 
             <TextInput
               value={pinInput}
-              onChangeText={t => setPinInput(t.replace(/[^0-9]/g, '').slice(0, 6))}
+              onChangeText={val =>
+                setPinInput(val.replace(/[^0-9]/g, '').slice(0, 6))
+              }
               placeholder="Enter 4–6 digit PIN (e.g. 1234)"
               placeholderTextColor="#94A3B8"
               keyboardType="number-pad"
@@ -4647,7 +4902,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   ? 'Applying...'
                   : selectedChild?.isLocked
                     ? 'Update PIN & Keep Locked'
-                    : '🔒 Lock Device with PIN'}
+                    : 'Lock Device with PIN'}
               </Text>
             </TouchableOpacity>
 
@@ -4663,8 +4918,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                   marginBottom: 8,
                 }}
               >
-                <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
-                  🔓 Unlock Device Now
+                <Text
+                  style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}
+                >
+                  Unlock Device Now
                 </Text>
               </TouchableOpacity>
             )}
@@ -4713,14 +4970,19 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             zIndex: 99,
           }}
         >
-          <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
-            {liveScreenBanner.state === 'ON' ? '☀️' : '🌙'}{' '}
-            {liveScreenBanner.deviceName} screen turned {liveScreenBanner.state}
-          </Text>
-          <TouchableOpacity onPress={() => setLiveScreenBanner(null)}>
-            <Text style={{ color: '#D1D5DB', fontWeight: '700', fontSize: 13 }}>
-              ✕
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            {liveScreenBanner.state === 'ON' ? (
+              <Sun size={16} color="#FDE047" strokeWidth={2.2} />
+            ) : (
+              <Moon size={16} color="#93C5FD" strokeWidth={2.2} />
+            )}
+            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
+              {liveScreenBanner.deviceName} screen turned{' '}
+              {liveScreenBanner.state}
             </Text>
+          </View>
+          <TouchableOpacity onPress={() => setLiveScreenBanner(null)}>
+            <X size={16} color="#D1D5DB" strokeWidth={2.2} />
           </TouchableOpacity>
         </View>
       )}
@@ -4756,29 +5018,58 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 marginBottom: 12,
               }}
             >
-              <Text
-                style={{
-                  fontSize: 17,
-                  fontWeight: '800',
-                  color: theme.textPrimary,
-                }}
+              <View
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
               >
-                📱 Screen ON/OFF History
-              </Text>
+                <Smartphone size={18} color={theme.primary} strokeWidth={2.2} />
+                <Text
+                  style={{
+                    fontSize: 17,
+                    fontWeight: '800',
+                    color: theme.textPrimary,
+                  }}
+                >
+                  Screen ON/OFF History
+                </Text>
+              </View>
               <TouchableOpacity onPress={() => setScreenModalVisible(false)}>
-                <Text style={{ fontSize: 16, fontWeight: '700', color: theme.primary }}>
-                  Close
+                <Text
+                  style={{
+                    fontSize: 16,
+                    fontWeight: '700',
+                    color: theme.primary,
+                  }}
+                >
+                  {t('closeLabel')}
                 </Text>
               </TouchableOpacity>
             </View>
             {loadingScreenEvents && (
-              <ActivityIndicator color={theme.primary} style={{ marginVertical: 10 }} />
+              <View style={{ gap: 8, marginVertical: 10 }}>
+                {[0, 1, 2].map(idx => (
+                  <SkeletonWave
+                    key={idx}
+                    width="100%"
+                    height={36}
+                    borderRadius={8}
+                    baseColor={skeletonBase}
+                    highlightColor={skeletonHighlight}
+                    delayMs={idx * 100}
+                  />
+                ))}
+              </View>
             )}
             <FlatList
               data={screenEventsList}
               keyExtractor={item => item.id}
               ListEmptyComponent={
-                <Text style={{ color: theme.textSecondary, textAlign: 'center', paddingVertical: 20 }}>
+                <Text
+                  style={{
+                    color: theme.textSecondary,
+                    textAlign: 'center',
+                    paddingVertical: 20,
+                  }}
+                >
                   {loadingScreenEvents
                     ? 'Loading screen events...'
                     : 'No screen events yet.'}
@@ -4795,15 +5086,30 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     borderBottomColor: theme.border,
                   }}
                 >
-                  <Text
+                  <View
                     style={{
-                      fontSize: 14,
-                      fontWeight: '600',
-                      color: item.state === 'ON' ? '#059669' : '#4B5563',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 7,
                     }}
                   >
-                    {item.state === 'ON' ? '☀️ Screen Turned ON' : '🌙 Screen Turned OFF'}
-                  </Text>
+                    {item.state === 'ON' ? (
+                      <Sun size={15} color="#059669" strokeWidth={2.2} />
+                    ) : (
+                      <Moon size={15} color="#4B5563" strokeWidth={2.2} />
+                    )}
+                    <Text
+                      style={{
+                        fontSize: 14,
+                        fontWeight: '600',
+                        color: item.state === 'ON' ? '#059669' : '#4B5563',
+                      }}
+                    >
+                      {item.state === 'ON'
+                        ? 'Screen Turned ON'
+                        : 'Screen Turned OFF'}
+                    </Text>
+                  </View>
                   <Text style={{ fontSize: 12, color: theme.textSecondary }}>
                     {new Date(item.timestamp).toLocaleString()}
                   </Text>
@@ -4814,7 +5120,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
         </View>
       </Modal>
 
-      {/* Child Gallery Modal — Styled cleanly matching SignUpScreen.tsx */}
+      {/* Child Gallery Modal */}
       <Modal
         visible={galleryModalVisible}
         transparent
@@ -4845,7 +5151,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               paddingBottom: 20,
             }}
           >
-            {/* Top Drag Handle */}
             <View
               style={{
                 width: 42,
@@ -4857,7 +5162,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               }}
             />
 
-            {/* Header */}
             <View
               style={{
                 flexDirection: 'row',
@@ -4891,7 +5195,9 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 </Text>
               </View>
 
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
+              >
                 {!selectedGalleryPhoto && galleryPhotos.length > 0 && (
                   <TouchableOpacity
                     onPress={() => {
@@ -4940,13 +5246,12 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       color: '#1F2937',
                     }}
                   >
-                    Close
+                    {t('closeLabel')}
                   </Text>
                 </TouchableOpacity>
               </View>
             </View>
 
-            {/* Media Type Filter Pills (All / Photos / Videos) */}
             {!selectedGalleryPhoto && (
               <View
                 style={{
@@ -4989,7 +5294,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               </View>
             )}
 
-            {/* Child Delete Protection Banner */}
             {selectedChild && !selectedGalleryPhoto && (
               <View
                 style={{
@@ -5004,17 +5308,30 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                 }}
               >
                 <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text
+                  <View
                     style={{
-                      fontSize: 13.5,
-                      fontWeight: '700',
-                      color: '#1F2937',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
                     }}
                   >
-                    {preventGalleryDelete
-                      ? '🛡️ Child Delete Protection: ON'
-                      : '⚠️ Child Delete Protection: OFF'}
-                  </Text>
+                    <Shield
+                      size={15}
+                      color={preventGalleryDelete ? '#059669' : '#D97706'}
+                      strokeWidth={2.2}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 13.5,
+                        fontWeight: '700',
+                        color: '#1F2937',
+                      }}
+                    >
+                      {preventGalleryDelete
+                        ? 'Child Delete Protection: ON'
+                        : 'Child Delete Protection: OFF'}
+                    </Text>
+                  </View>
                   <Text
                     style={{
                       fontSize: 11.5,
@@ -5056,7 +5373,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               </View>
             )}
 
-            {/* Multi-select Action Bar */}
             {gallerySelectMode && !selectedGalleryPhoto && selectedChild && (
               <View
                 style={{
@@ -5164,7 +5480,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           };base64,${selectedPhotoHighRes}`
                           : selectedGalleryPhoto.mediaType !== 'VIDEO' &&
                             selectedGalleryPhoto.fileUrl
-                            ? `${String(SERVER_URL || "").trim().replace(/\/api\/?$/, "")}${selectedGalleryPhoto.fileUrl}`
+                            ? `${String(SERVER_URL || '')
+                              .trim()
+                              .replace(/\/api\/?$/, '')}${selectedGalleryPhoto.fileUrl
+                            }`
                             : `data:image/jpeg;base64,${selectedGalleryPhoto.thumbnailBase64}`,
                     }}
                     style={{
@@ -5174,7 +5493,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     resizeMode="contain"
                   />
 
-                  {/* Video Play Overlay when mediaType === 'VIDEO' */}
                   {selectedGalleryPhoto.mediaType === 'VIDEO' && (
                     <View
                       style={{
@@ -5192,12 +5510,19 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                         activeOpacity={0.85}
                         onPress={() => {
                           const streamUrl = selectedGalleryPhoto.fileUrl
-                            ? `${String(SERVER_URL || "").trim().replace(/\/api\/?$/, "")}${selectedGalleryPhoto.fileUrl}`
+                            ? `${String(SERVER_URL || '')
+                              .trim()
+                              .replace(/\/api\/?$/, '')}${selectedGalleryPhoto.fileUrl
+                            }`
                             : selectedChild
-                              ? `${String(SERVER_URL || "").trim().replace(/\/api\/?$/, "")}/api/device/${selectedChild.id
-                              }/gallery/${encodeURIComponent(
-                                selectedGalleryPhoto.id,
-                              )}/file`
+                              ? `${String(SERVER_URL || '')
+                                .trim()
+                                .replace(
+                                  /\/api\/?$/,
+                                  '',
+                                )}/api/device/${selectedChild.id}/gallery/${encodeURIComponent(
+                                  selectedGalleryPhoto.id,
+                                )}/file`
                               : null;
                           if (streamUrl) {
                             Linking.openURL(streamUrl).catch(() =>
@@ -5218,6 +5543,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                           gap: 8,
                         }}
                       >
+                        <Play size={16} color="#FFFFFF" strokeWidth={2.4} />
                         <Text
                           style={{
                             color: '#FFFFFF',
@@ -5225,7 +5551,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             fontWeight: '700',
                           }}
                         >
-                          ▶ Play Full-Res Video
+                          Play Full-Res Video
                         </Text>
                       </TouchableOpacity>
                     </View>
@@ -5249,7 +5575,13 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                     }}
                   >
                     {loadingHighRes && (
-                      <ActivityIndicator size="small" color="#FFFFFF" />
+                      <SkeletonWave
+                        width={12}
+                        height={12}
+                        borderRadius={6}
+                        baseColor="rgba(255,255,255,0.35)"
+                        highlightColor="#FFFFFF"
+                      />
                     )}
                     <Text
                       style={{
@@ -5377,10 +5709,25 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             ) : (
               <>
                 {loadingGallery && (
-                  <ActivityIndicator
-                    color="#3B66F5"
-                    style={{ marginVertical: 10 }}
-                  />
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      gap: 8,
+                      marginBottom: 10,
+                    }}
+                  >
+                    {[0, 1, 2].map(idx => (
+                      <SkeletonWave
+                        key={idx}
+                        width="32%"
+                        height={92}
+                        borderRadius={12}
+                        baseColor="#E5E7EB"
+                        highlightColor="#FFFFFF"
+                        delayMs={idx * 100}
+                      />
+                    ))}
+                  </View>
                 )}
                 <FlatList
                   data={galleryPhotos.filter(item =>
@@ -5463,8 +5810,12 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                               paddingVertical: 2,
                               borderRadius: 6,
                               backgroundColor: 'rgba(15, 23, 42, 0.78)',
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 3,
                             }}
                           >
+                            <Play size={9} color="#FFFFFF" strokeWidth={2.5} />
                             <Text
                               style={{
                                 color: '#FFFFFF',
@@ -5472,7 +5823,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                                 fontWeight: '800',
                               }}
                             >
-                              ▶ {durFormatted}
+                              {durFormatted}
                             </Text>
                           </View>
                         )}
@@ -5518,15 +5869,11 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             }}
                           >
                             {isSelected && (
-                              <Text
-                                style={{
-                                  color: '#FFFFFF',
-                                  fontSize: 12,
-                                  fontWeight: '900',
-                                }}
-                              >
-                                ✓
-                              </Text>
+                              <Check
+                                size={12}
+                                color="#FFFFFF"
+                                strokeWidth={2.8}
+                              />
                             )}
                           </View>
                         )}
@@ -5588,10 +5935,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     flexShrink: 1,
   },
-  downChevron: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-  },
   statusRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -5612,10 +5955,6 @@ const styles = StyleSheet.create({
   statusChipText: {
     color: '#FFFFFF',
     fontWeight: '600',
-  },
-  modelSubtitle: {
-    color: 'rgba(255, 255, 255, 0.88)',
-    flexShrink: 1,
   },
   headerRightIcons: {
     flexDirection: 'row',
@@ -5644,10 +5983,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  addPlusSign: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-  },
   scrollView: {
     flex: 1,
   },
@@ -5670,9 +6005,6 @@ const styles = StyleSheet.create({
   },
   childSummarySub: {
     marginTop: 2,
-  },
-  rightChevron: {
-    color: '#9CA3AF',
   },
   summaryChipRow: {
     flexDirection: 'row',
@@ -5702,46 +6034,8 @@ const styles = StyleSheet.create({
     gap: 12,
     borderWidth: 1,
   },
-  alertsHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
   alertsHeading: {
     fontWeight: '700',
-  },
-  alertsRedDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#EF4444',
-  },
-  alertLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  alertLineLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
-  },
-  amberDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#F59E0B',
-  },
-  alertLineTexts: {
-    flex: 1,
-  },
-  alertLineTitle: {
-    fontWeight: '600',
-  },
-  alertLineDesc: {
-    marginTop: 2,
   },
   redCountCircle: {
     backgroundColor: '#EF4444',
@@ -5819,50 +6113,6 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     gap: 10,
     borderWidth: 1,
-  },
-  themeOptionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderRadius: 12,
-    borderWidth: 1.5,
-    gap: 10,
-  },
-  themeOptionLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    flex: 1,
-  },
-  swatchCircle: {},
-  themeOptionName: {
-    fontWeight: '700',
-  },
-  themeOptionSub: {
-    marginTop: 2,
-  },
-  radioOuter: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  radioInner: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  accountInfoRow: {
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(156, 163, 175, 0.16)',
-  },
-  accountLabel: {},
-  accountEmail: {
-    fontWeight: '600',
-    marginTop: 3,
   },
   familyHeaderRow: {
     flexDirection: 'row',
@@ -5970,17 +6220,6 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: '700',
   },
-  signOutBtn: {
-    marginVertical: 12,
-    backgroundColor: '#FEE2E2',
-    paddingVertical: 12,
-    borderRadius: 12,
-    alignItems: 'center',
-  },
-  signOutText: {
-    color: '#DC2626',
-    fontWeight: '700',
-  },
   bottomSafe: {
     borderTopWidth: 1,
   },
@@ -5994,14 +6233,8 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     flex: 1,
   },
-  tabEmoji: {
-    opacity: 0.55,
-  },
-  tabEmojiActive: {
-    opacity: 1,
-  },
   tabLabel: {
-    marginTop: 2,
+    marginTop: 3,
   },
   dropdownOverlay: {
     flex: 1,
@@ -6052,9 +6285,6 @@ const styles = StyleSheet.create({
   },
   dropdownItemSub: {
     marginTop: 2,
-  },
-  selectedCheck: {
-    fontWeight: '700',
   },
   dropdownAddBtn: {
     marginTop: 6,

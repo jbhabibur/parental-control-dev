@@ -1,33 +1,179 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
   ScrollView,
   Image,
   TouchableOpacity,
-  ActivityIndicator,
   RefreshControl,
   StyleSheet,
+  StatusBar,
+  Animated,
+  type ViewStyle,
+  type StyleProp,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import {
+  ChevronLeft,
+  Smartphone,
+  Bell,
+  Sun,
+  Moon,
+} from 'lucide-react-native';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import apiClient from '../api/client';
 import { socket } from '../services/socketService';
+import { useTheme, type DashboardTheme } from '../theme/theme';
+import { useLanguage } from '../i18n/LanguageContext';
+import { DASHBOARD_THEMES } from '@shared/theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'TodaysEventReport'>;
 
-const formatDuration = (mins: number) => {
+interface SkeletonWaveProps {
+  width?: number | `${number}%`;
+  height: number;
+  borderRadius?: number;
+  baseColor: string;
+  highlightColor: string;
+  delayMs?: number;
+  style?: StyleProp<ViewStyle>;
+}
+
+const SkeletonWave: React.FC<SkeletonWaveProps> = ({
+  width = '100%',
+  height,
+  borderRadius = 10,
+  baseColor,
+  highlightColor,
+  delayMs = 0,
+  style,
+}) => {
+  const waveProgress = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    let isMounted = true;
+    let loopAnim: Animated.CompositeAnimation | null = null;
+
+    const startWave = () => {
+      if (!isMounted) return;
+      loopAnim = Animated.loop(
+        Animated.sequence([
+          Animated.timing(waveProgress, {
+            toValue: 1,
+            duration: 750,
+            useNativeDriver: true,
+          }),
+          Animated.timing(waveProgress, {
+            toValue: 0,
+            duration: 750,
+            useNativeDriver: true,
+          }),
+        ]),
+      );
+      loopAnim.start();
+    };
+
+    const timer =
+      delayMs > 0 ? setTimeout(startWave, delayMs) : (startWave(), null);
+
+    return () => {
+      isMounted = false;
+      if (timer) clearTimeout(timer);
+      loopAnim?.stop();
+    };
+  }, [delayMs, waveProgress]);
+
+  const highlightOpacity = waveProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.15, 0.72],
+  });
+
+  const waveTranslateX = waveProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-32, 32],
+  });
+
+  return (
+    <View
+      style={[
+        {
+          width,
+          height,
+          borderRadius,
+          backgroundColor: baseColor,
+          overflow: 'hidden',
+        },
+        style,
+      ]}
+    >
+      <Animated.View
+        style={{
+          ...StyleSheet.absoluteFill,
+          backgroundColor: highlightColor,
+          opacity: highlightOpacity,
+          transform: [{ translateX: waveTranslateX }],
+        }}
+      />
+    </View>
+  );
+};
+
+const toLocaleNum = (val: number, lang: string): string => {
+  const safe = Math.max(0, Math.round(val || 0));
+  if (lang === 'bn') {
+    return safe.toLocaleString('bn-BD');
+  }
+  return String(safe);
+};
+
+const formatDurationDynamic = (mins: number, lang: string): string => {
   const safe = Math.max(0, Math.round(mins || 0));
   const h = Math.floor(safe / 60);
   const m = safe % 60;
-  if (h > 0 && m > 0) return `${h}h ${m}m`;
-  if (h > 0) return `${h}h 0m`;
-  return `${m}m`;
+  const hStr = toLocaleNum(h, lang);
+  const mStr = toLocaleNum(m, lang);
+
+  if (lang === 'bn') {
+    if (h > 0 && m > 0) return `${hStr}ঘ ${mStr}মি`;
+    if (h > 0) return `${hStr}ঘ ০মি`;
+    return `${mStr}মি`;
+  }
+
+  if (h > 0 && m > 0) return `${hStr}h ${mStr}m`;
+  if (h > 0) return `${hStr}h 0m`;
+  return `${mStr}m`;
 };
 
 export default function TodaysEventReportScreen({ route, navigation }: Props) {
   const { device } = route.params;
+  const {
+    theme: globalTheme,
+    dashboardThemeKey,
+  } = useTheme();
+  const { language, t } = useLanguage();
+
+  const theme = useMemo<
+    DashboardTheme & { statusBarStyle: 'light-content' | 'dark-content' }
+  >(() => {
+    const dash =
+      DASHBOARD_THEMES[dashboardThemeKey] || globalTheme.dashboardTheme;
+    return {
+      ...dash,
+      primary: globalTheme.primary || dash.primary,
+      primarySoft: globalTheme.primarySoft || dash.primarySoft,
+      screenBg: globalTheme.screenBg || dash.screenBg,
+      cardBg: globalTheme.cardBg || dash.cardBg,
+      textPrimary: globalTheme.textPrimary || dash.textPrimary,
+      textSecondary: globalTheme.textSecondary || dash.textSecondary,
+      border: globalTheme.border || dash.border,
+      statusBarStyle: globalTheme.statusBarStyle || 'light-content',
+    };
+  }, [dashboardThemeKey, globalTheme]);
+
+  const skeletonBase = theme.primarySoft || theme.border;
+  const skeletonHighlight = theme.cardBg || '#FFFFFF';
+
   const [usageMap, setUsageMap] = useState<Record<string, number>>(
     () => (device as any)?.todayUsageByPackage || {},
   );
@@ -50,25 +196,34 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
         const [mgmtRes, screenRes, reqRes] = await Promise.all([
           apiClient.get(`/app-management/${device.id}`).catch(() => null),
           apiClient.get(`/device/${device.id}/screen-events`).catch(() => null),
-          apiClient.get(`/device/permission-requests/${device.id}`).catch(() => null),
+          apiClient
+            .get(`/device/permission-requests/${device.id}`)
+            .catch(() => null),
         ]);
 
         if (mgmtRes?.data?.success && mgmtRes.data?.data) {
           const d = mgmtRes.data.data;
-          if (d.todayUsageByPackage && typeof d.todayUsageByPackage === 'object') {
+          if (
+            d.todayUsageByPackage &&
+            typeof d.todayUsageByPackage === 'object'
+          ) {
             setUsageMap(d.todayUsageByPackage);
           }
           if (Array.isArray(d.installedApps)) {
             setInstalledApps(d.installedApps);
           }
         }
-        if (screenRes?.data?.success && Array.isArray(screenRes.data?.data?.events)) {
+        if (
+          screenRes?.data?.success &&
+          Array.isArray(screenRes.data?.data?.events)
+        ) {
           setScreenEvents(screenRes.data.data.events);
         }
         if (reqRes?.data?.success && Array.isArray(reqRes.data?.data)) {
           setRequests(reqRes.data.data);
         }
       } catch {
+        // Keep existing state on transient errors
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -136,67 +291,377 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
     [requests, todayStr],
   );
 
+  const dateLocale = language === 'bn' ? 'bn-BD' : 'en-US';
+  const formattedDate = useMemo(
+    () =>
+      new Date().toLocaleDateString(dateLocale, {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+      }),
+    [dateLocale],
+  );
+
+  const formatTimeDynamic = useCallback(
+    (isoOrMs?: string | number) => {
+      if (!isoOrMs) return '';
+      const dt = new Date(isoOrMs);
+      if (Number.isNaN(dt.getTime())) return '';
+      return dt.toLocaleTimeString(dateLocale, {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    },
+    [dateLocale],
+  );
+
+  const localizeRequestType = useCallback(
+    (type?: string) => {
+      if (!type) return '';
+      if (language === 'bn') {
+        const mapBn: Record<string, string> = {
+          APP_ACCESS: 'অ্যাপ অ্যাক্সেস',
+          APP_INSTALL: 'অ্যাপ ইনস্টল',
+          APP_UNINSTALL: 'অ্যাপ আনইনস্টল',
+          WEBSITE_ACCESS: 'ওয়েবসাইট অ্যাক্সেস',
+        };
+        return mapBn[type] || type.replace(/_/g, ' ');
+      }
+      return type.replace(/_/g, ' ');
+    },
+    [language],
+  );
+
+  const localizeRequestStatus = useCallback(
+    (status?: string) => {
+      if (!status) return '';
+      if (language === 'bn') {
+        const mapBn: Record<string, string> = {
+          PENDING: 'অপেক্ষমান',
+          APPROVED: 'অনুমোদিত',
+          REJECTED: 'প্রত্যাখ্যাত',
+          EXPIRED: 'মেয়াদোত্তীর্ণ',
+          COMPLETED: 'সম্পন্ন',
+        };
+        return mapBn[status] || status;
+      }
+      return status;
+    },
+    [language],
+  );
+
+  const backLabelText = useMemo(() => {
+    const translated = t('backLabel');
+    if (translated && translated !== 'backLabel') return translated;
+    return language === 'bn' ? 'ফিরে যান' : 'Back';
+  }, [t, language]);
+
+  const reportTitleText = useMemo(() => {
+    const translated = t('todaysEventReport');
+    if (translated && translated !== 'todaysEventReport') return translated;
+    return language === 'bn' ? 'আজকের ইভেন্ট রিপোর্ট' : "Today's Event Report";
+  }, [t, language]);
+
+  const totalScreenLabelText = useMemo(() => {
+    const translated = t('totalAppsScreenTimeToday');
+    if (translated && translated !== 'totalAppsScreenTimeToday') {
+      return translated;
+    }
+    return language === 'bn'
+      ? 'আজকের মোট অ্যাপ স্ক্রিন টাইম'
+      : 'Total Apps Screen Time Today';
+  }, [t, language]);
+
+  const appsActiveText = useMemo(() => {
+    const countStr = toLocaleNum(appUsageBreakdown.length, language);
+    return language === 'bn'
+      ? `${countStr}টি অ্যাপ সক্রিয়`
+      : `${countStr} Apps Active`;
+  }, [appUsageBreakdown.length, language]);
+
+  const requestsTodayText = useMemo(() => {
+    const countStr = toLocaleNum(todaysRequests.length, language);
+    return language === 'bn'
+      ? `আজকের ${countStr}টি অনুরোধ`
+      : `${countStr} Requests Today`;
+  }, [todaysRequests.length, language]);
+
+  const appBreakdownHeadingText = useMemo(() => {
+    const countStr = toLocaleNum(appUsageBreakdown.length, language);
+    return language === 'bn'
+      ? `অ্যাপ স্ক্রিন টাইম বিবরণ (${countStr})`
+      : `App Screen Time Breakdown (${countStr})`;
+  }, [appUsageBreakdown.length, language]);
+
+  const noAppUsageText = useMemo(() => {
+    const translated = t('noAppUsageRecordedToday');
+    if (translated && translated !== 'noAppUsageRecordedToday') {
+      return translated;
+    }
+    return language === 'bn'
+      ? 'আজ এখনও কোনো অ্যাপ ব্যবহার রেকর্ড হয়নি।'
+      : 'No app usage recorded yet for today.';
+  }, [t, language]);
+
+  const screenEventsHeadingText = useMemo(() => {
+    const countStr = toLocaleNum(screenEvents.length, language);
+    return language === 'bn'
+      ? `স্ক্রিন চালু / বন্ধ ইভেন্ট (${countStr})`
+      : `Screen ON / OFF Events (${countStr})`;
+  }, [screenEvents.length, language]);
+
+  const noScreenEventsText = useMemo(() => {
+    return language === 'bn'
+      ? 'আজ কোনো স্ক্রিন কার্যকলাপের ইভেন্ট রেকর্ড হয়নি।'
+      : 'No screen activity events recorded today.';
+  }, [language]);
+
+  const requestsHeadingText = useMemo(() => {
+    const countStr = toLocaleNum(todaysRequests.length, language);
+    return language === 'bn'
+      ? `আজকের অ্যাপ ও ওয়েবসাইট অনুরোধ (${countStr})`
+      : `Today's App & Website Requests (${countStr})`;
+  }, [todaysRequests.length, language]);
+
+  const noRequestsText = useMemo(() => {
+    return language === 'bn'
+      ? 'আজ কোনো অনুমতি অনুরোধ পাঠানো হয়নি।'
+      : 'No permission requests sent today.';
+  }, [language]);
+
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Text style={styles.backText}>‹ Back</Text>
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: theme.screenBg }]}
+      edges={['top', 'left', 'right']}
+    >
+      <StatusBar barStyle={theme.statusBarStyle} />
+
+      <View style={[styles.header, { backgroundColor: theme.primary }]}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backBtn}
+          activeOpacity={0.75}
+        >
+          <ChevronLeft size={20} color="#FFFFFF" strokeWidth={2.4} />
+          <Text style={styles.backText}>{backLabelText}</Text>
         </TouchableOpacity>
-        <View style={{ flex: 1, marginLeft: 8 }}>
-          <Text style={styles.headerTitle}>Today&apos;s Event Report</Text>
-          <Text style={styles.headerSub} numberOfLines={1}>
-            {device.deviceName} • {new Date().toLocaleDateString('en-US', {
-              weekday: 'short',
-              month: 'short',
-              day: 'numeric',
-            })}
+        <View style={{ flex: 1, marginLeft: 6 }}>
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            {reportTitleText}
+          </Text>
+          <Text
+            style={[styles.headerSub, { color: theme.primarySoft }]}
+            numberOfLines={1}
+          >
+            {device.deviceName} • {formattedDate}
           </Text>
         </View>
       </View>
 
       {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator size="large" color="#2563EB" />
-        </View>
+        <ScrollView contentContainerStyle={styles.content}>
+          <View
+            style={[
+              styles.heroCard,
+              { backgroundColor: theme.cardBg, borderColor: theme.border },
+            ]}
+          >
+            <SkeletonWave
+              width="56%"
+              height={13}
+              borderRadius={6}
+              baseColor={skeletonBase}
+              highlightColor={skeletonHighlight}
+              delayMs={0}
+            />
+            <SkeletonWave
+              width="42%"
+              height={34}
+              borderRadius={10}
+              baseColor={skeletonBase}
+              highlightColor={skeletonHighlight}
+              delayMs={100}
+              style={{ marginTop: 10 }}
+            />
+            <View style={styles.heroStatsRow}>
+              <SkeletonWave
+                width={118}
+                height={28}
+                borderRadius={999}
+                baseColor={skeletonBase}
+                highlightColor={skeletonHighlight}
+                delayMs={180}
+              />
+              <SkeletonWave
+                width={126}
+                height={28}
+                borderRadius={999}
+                baseColor={skeletonBase}
+                highlightColor={skeletonHighlight}
+                delayMs={240}
+              />
+            </View>
+          </View>
+
+          <SkeletonWave
+            width="48%"
+            height={14}
+            borderRadius={6}
+            baseColor={skeletonBase}
+            highlightColor={skeletonHighlight}
+            delayMs={140}
+            style={{ marginBottom: 8 }}
+          />
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.cardBg, borderColor: theme.border },
+            ]}
+          >
+            {[0, 1, 2].map(idx => (
+              <View
+                key={idx}
+                style={[styles.appRow, idx > 0 && styles.borderTop, { borderTopColor: theme.border }]}
+              >
+                <SkeletonWave
+                  width={40}
+                  height={40}
+                  borderRadius={11}
+                  baseColor={skeletonBase}
+                  highlightColor={skeletonHighlight}
+                  delayMs={idx * 120}
+                />
+                <View style={{ flex: 1, marginLeft: 12, gap: 8 }}>
+                  <SkeletonWave
+                    width="72%"
+                    height={13}
+                    borderRadius={6}
+                    baseColor={skeletonBase}
+                    highlightColor={skeletonHighlight}
+                    delayMs={idx * 120 + 60}
+                  />
+                  <SkeletonWave
+                    width="100%"
+                    height={6}
+                    borderRadius={3}
+                    baseColor={skeletonBase}
+                    highlightColor={skeletonHighlight}
+                    delayMs={idx * 120 + 110}
+                  />
+                </View>
+              </View>
+            ))}
+          </View>
+
+          <SkeletonWave
+            width="44%"
+            height={14}
+            borderRadius={6}
+            baseColor={skeletonBase}
+            highlightColor={skeletonHighlight}
+            delayMs={220}
+            style={{ marginBottom: 8 }}
+          />
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.cardBg, borderColor: theme.border, gap: 10 },
+            ]}
+          >
+            {[0, 1].map(idx => (
+              <SkeletonWave
+                key={idx}
+                width="100%"
+                height={24}
+                borderRadius={7}
+                baseColor={skeletonBase}
+                highlightColor={skeletonHighlight}
+                delayMs={260 + idx * 110}
+              />
+            ))}
+          </View>
+        </ScrollView>
       ) : (
         <ScrollView
           contentContainerStyle={styles.content}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={() => fetchReport(true)} />
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => fetchReport(true)}
+              colors={[theme.primary]}
+              tintColor={theme.primary}
+            />
           }
         >
           {/* Total Screen Time Hero */}
-          <View style={styles.heroCard}>
-            <Text style={styles.heroLabel}>Total Apps Screen Time Today</Text>
-            <Text style={styles.heroValue}>{formatDuration(totalMinutes)}</Text>
+          <View
+            style={[
+              styles.heroCard,
+              { backgroundColor: theme.cardBg, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.heroLabel, { color: theme.textSecondary }]}>
+              {totalScreenLabelText}
+            </Text>
+            <Text style={[styles.heroValue, { color: theme.primary }]}>
+              {formatDurationDynamic(totalMinutes, language)}
+            </Text>
             <View style={styles.heroStatsRow}>
-              <View style={styles.heroPill}>
-                <Text style={styles.heroPillText}>
-                  📱 {appUsageBreakdown.length} Apps Active
-                </Text>
+              <View
+                style={[
+                  styles.heroPill,
+                  { backgroundColor: theme.primarySoft },
+                ]}
+              >
+                <View style={styles.pillInner}>
+                  <Smartphone
+                    size={13}
+                    color={theme.primary}
+                    strokeWidth={2.2}
+                  />
+                  <Text style={[styles.heroPillText, { color: theme.primary }]}>
+                    {appsActiveText}
+                  </Text>
+                </View>
               </View>
-              <View style={styles.heroPill}>
-                <Text style={styles.heroPillText}>
-                  🔔 {todaysRequests.length} Requests Today
-                </Text>
+              <View
+                style={[
+                  styles.heroPill,
+                  { backgroundColor: theme.primarySoft },
+                ]}
+              >
+                <View style={styles.pillInner}>
+                  <Bell size={13} color={theme.primary} strokeWidth={2.2} />
+                  <Text style={[styles.heroPillText, { color: theme.primary }]}>
+                    {requestsTodayText}
+                  </Text>
+                </View>
               </View>
             </View>
           </View>
 
           {/* App Usage Breakdown */}
-          <Text style={styles.sectionTitle}>
-            App Screen Time Breakdown ({appUsageBreakdown.length})
+          <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+            {appBreakdownHeadingText}
           </Text>
-          <View style={styles.card}>
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.cardBg, borderColor: theme.border },
+            ]}
+          >
             {appUsageBreakdown.length === 0 ? (
-              <Text style={styles.emptyText}>
-                No app usage recorded yet for today.
+              <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                {noAppUsageText}
               </Text>
             ) : (
               appUsageBreakdown.map((item, idx) => {
                 const share =
                   totalMinutes > 0
-                    ? Math.max(4, Math.round((item.minutes / totalMinutes) * 100))
+                    ? Math.max(
+                      4,
+                      Math.round((item.minutes / totalMinutes) * 100),
+                    )
                     : 0;
                 return (
                   <TouchableOpacity
@@ -208,9 +673,17 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
                         app: item.appObj,
                       })
                     }
-                    style={[styles.appRow, idx > 0 && styles.borderTop]}
+                    style={[
+                      styles.appRow,
+                      idx > 0 && [styles.borderTop, { borderTopColor: theme.border }],
+                    ]}
                   >
-                    <View style={styles.appIconBox}>
+                    <View
+                      style={[
+                        styles.appIconBox,
+                        { backgroundColor: theme.primarySoft },
+                      ]}
+                    >
                       {item.appIconUrl ? (
                         <Image
                           source={{
@@ -221,22 +694,43 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
                           style={styles.appIconImg}
                         />
                       ) : (
-                        <Text style={styles.appIconLetter}>
+                        <Text
+                          style={[
+                            styles.appIconLetter,
+                            { color: theme.primary },
+                          ]}
+                        >
                           {item.appName.charAt(0).toUpperCase()}
                         </Text>
                       )}
                     </View>
                     <View style={{ flex: 1, marginLeft: 12 }}>
                       <View style={styles.appTopLine}>
-                        <Text style={styles.appName} numberOfLines={1}>
+                        <Text
+                          style={[styles.appName, { color: theme.textPrimary }]}
+                          numberOfLines={1}
+                        >
                           {item.appName}
                         </Text>
-                        <Text style={styles.appDur}>
-                          {formatDuration(item.minutes)}
+                        <Text style={[styles.appDur, { color: theme.primary }]}>
+                          {formatDurationDynamic(item.minutes, language)}
                         </Text>
                       </View>
-                      <View style={styles.barTrack}>
-                        <View style={[styles.barFill, { width: `${share}%` }]} />
+                      <View
+                        style={[
+                          styles.barTrack,
+                          { backgroundColor: theme.screenBg },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.barFill,
+                            {
+                              width: `${share}%`,
+                              backgroundColor: theme.primary,
+                            },
+                          ]}
+                        />
                       </View>
                     </View>
                   </TouchableOpacity>
@@ -246,56 +740,111 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
           </View>
 
           {/* Today's Screen ON/OFF Activity */}
-          <Text style={styles.sectionTitle}>
-            Screen ON / OFF Events ({screenEvents.length})
+          <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+            {screenEventsHeadingText}
           </Text>
-          <View style={styles.card}>
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.cardBg, borderColor: theme.border },
+            ]}
+          >
             {screenEvents.length === 0 ? (
-              <Text style={styles.emptyText}>
-                No screen activity events recorded today.
+              <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                {noScreenEventsText}
               </Text>
             ) : (
-              screenEvents.slice(0, 15).map((ev, idx) => (
-                <View key={ev.id || String(idx)} style={[styles.eventRow, idx > 0 && styles.borderTop]}>
-                  <Text style={styles.eventTitle}>
-                    {ev.state === 'ON' ? '☀️ Screen Turned ON' : '🌙 Screen Turned OFF'}
-                  </Text>
-                  <Text style={styles.eventTime}>
-                    {new Date(ev.occurredAt || ev.createdAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </Text>
-                </View>
-              ))
+              screenEvents.slice(0, 15).map((ev, idx) => {
+                const isOn = ev.state === 'ON';
+                const label = isOn
+                  ? language === 'bn'
+                    ? 'স্ক্রিন চালু হয়েছে'
+                    : 'Screen Turned ON'
+                  : language === 'bn'
+                    ? 'স্ক্রিন বন্ধ হয়েছে'
+                    : 'Screen Turned OFF';
+
+                return (
+                  <View
+                    key={ev.id || String(idx)}
+                    style={[
+                      styles.eventRow,
+                      idx > 0 && [styles.borderTop, { borderTopColor: theme.border }],
+                    ]}
+                  >
+                    <View style={styles.eventLeft}>
+                      {isOn ? (
+                        <Sun size={15} color="#D97706" strokeWidth={2.2} />
+                      ) : (
+                        <Moon
+                          size={15}
+                          color={theme.textSecondary}
+                          strokeWidth={2.2}
+                        />
+                      )}
+                      <Text
+                        style={[
+                          styles.eventTitle,
+                          { color: theme.textPrimary },
+                        ]}
+                      >
+                        {label}
+                      </Text>
+                    </View>
+                    <Text
+                      style={[styles.eventTime, { color: theme.textSecondary }]}
+                    >
+                      {formatTimeDynamic(ev.occurredAt || ev.createdAt || ev.timestamp)}
+                    </Text>
+                  </View>
+                );
+              })
             )}
           </View>
 
           {/* Today's Permission Requests */}
-          <Text style={styles.sectionTitle}>
-            Today&apos;s App &amp; Website Requests ({todaysRequests.length})
+          <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>
+            {requestsHeadingText}
           </Text>
-          <View style={styles.card}>
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: theme.cardBg, borderColor: theme.border },
+            ]}
+          >
             {todaysRequests.length === 0 ? (
-              <Text style={styles.emptyText}>
-                No permission requests sent today.
+              <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                {noRequestsText}
               </Text>
             ) : (
               todaysRequests.slice(0, 15).map((reqItem, idx) => (
-                <View key={reqItem.id} style={[styles.eventRow, idx > 0 && styles.borderTop]}>
+                <View
+                  key={reqItem.id}
+                  style={[
+                    styles.eventRow,
+                    idx > 0 && [styles.borderTop, { borderTopColor: theme.border }],
+                  ]}
+                >
                   <View style={{ flex: 1, paddingRight: 8 }}>
-                    <Text style={styles.eventTitle} numberOfLines={1}>
-                      {reqItem.appName || reqItem.packageName || reqItem.type}
+                    <Text
+                      style={[styles.eventTitle, { color: theme.textPrimary }]}
+                      numberOfLines={1}
+                    >
+                      {reqItem.appName ||
+                        reqItem.packageName ||
+                        localizeRequestType(reqItem.type)}
                     </Text>
-                    <Text style={styles.eventSub}>
-                      {reqItem.type} • {reqItem.status}
+                    <Text
+                      style={[styles.eventSub, { color: theme.textSecondary }]}
+                    >
+                      {localizeRequestType(reqItem.type)} •{' '}
+                      {localizeRequestStatus(reqItem.status)}
                     </Text>
                   </View>
-                  <Text style={styles.eventTime}>
-                    {new Date(reqItem.createdAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
+                  <Text
+                    style={[styles.eventTime, { color: theme.textSecondary }]}
+                  >
+                    {formatTimeDynamic(reqItem.createdAt)}
                   </Text>
                 </View>
               ))
@@ -308,79 +857,95 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F3F6FB' },
+  container: { flex: 1 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#2563EB',
     paddingHorizontal: 14,
     paddingVertical: 12,
   },
-  backBtn: { paddingVertical: 4, paddingRight: 8 },
-  backText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 4,
+    paddingRight: 8,
+    gap: 2,
+  },
+  backText: { color: '#FFFFFF', fontSize: 15.5, fontWeight: '700' },
   headerTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
-  headerSub: { color: '#DBEAFE', fontSize: 12, marginTop: 1 },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  headerSub: { fontSize: 12, marginTop: 1, fontWeight: '500' },
   content: { padding: 14, paddingBottom: 32 },
   heroCard: {
-    backgroundColor: '#FFFFFF',
     borderRadius: 18,
     padding: 18,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
     marginBottom: 16,
     alignItems: 'center',
   },
-  heroLabel: { fontSize: 12.5, fontWeight: '700', color: '#64748B' },
-  heroValue: { fontSize: 32, fontWeight: '900', color: '#2563EB', marginTop: 4 },
-  heroStatsRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  heroLabel: { fontSize: 12.5, fontWeight: '700' },
+  heroValue: { fontSize: 32, fontWeight: '900', marginTop: 4 },
+  heroStatsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 10,
+    marginTop: 12,
+  },
   heroPill: {
-    backgroundColor: '#EFF6FF',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
   },
-  heroPillText: { fontSize: 12, fontWeight: '700', color: '#1E40AF' },
-  sectionTitle: { fontSize: 14, fontWeight: '800', color: '#0F172A', marginBottom: 8 },
+  pillInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  heroPillText: { fontSize: 12, fontWeight: '700' },
+  sectionTitle: { fontSize: 14, fontWeight: '800', marginBottom: 8 },
   card: {
-    backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 13,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
     marginBottom: 16,
   },
-  emptyText: { fontSize: 13, color: '#64748B', textAlign: 'center', paddingVertical: 10 },
+  emptyText: { fontSize: 13, textAlign: 'center', paddingVertical: 10 },
   appRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10 },
-  borderTop: { borderTopWidth: 1, borderTopColor: '#F1F5F9' },
+  borderTop: { borderTopWidth: 1 },
   appIconBox: {
     width: 40,
     height: 40,
     borderRadius: 11,
-    backgroundColor: '#EFF6FF',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
   appIconImg: { width: '100%', height: '100%' },
-  appIconLetter: { fontSize: 16, fontWeight: '800', color: '#2563EB' },
+  appIconLetter: { fontSize: 16, fontWeight: '800' },
   appTopLine: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 6,
   },
-  appName: { fontSize: 14, fontWeight: '700', color: '#0F172A', flex: 1, marginRight: 8 },
-  appDur: { fontSize: 13, fontWeight: '800', color: '#2563EB' },
-  barTrack: { height: 6, backgroundColor: '#F1F5F9', borderRadius: 3, overflow: 'hidden' },
-  barFill: { height: '100%', backgroundColor: '#2563EB', borderRadius: 3 },
+  appName: { fontSize: 14, fontWeight: '700', flex: 1, marginRight: 8 },
+  appDur: { fontSize: 13, fontWeight: '800' },
+  barTrack: { height: 6, borderRadius: 3, overflow: 'hidden' },
+  barFill: { height: '100%', borderRadius: 3 },
   eventRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingVertical: 9,
   },
-  eventTitle: { fontSize: 13.5, fontWeight: '700', color: '#0F172A' },
-  eventSub: { fontSize: 11.5, color: '#64748B', marginTop: 1 },
-  eventTime: { fontSize: 12, fontWeight: '600', color: '#64748B' },
+  eventLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flex: 1,
+    paddingRight: 8,
+  },
+  eventTitle: { fontSize: 13.5, fontWeight: '700' },
+  eventSub: { fontSize: 11.5, marginTop: 1 },
+  eventTime: { fontSize: 12, fontWeight: '600' },
 });

@@ -18,6 +18,8 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import DeviceInfo from 'react-native-device-info';
 import apiClient from '../api/client';
 import { RootStackParamList } from '../navigation/AppNavigator';
+import { useLanguage } from '../i18n/LanguageContext';
+import { useTheme } from '../theme/theme';
 
 // ==========================================
 // 1. TYPES (Screen-Specific)
@@ -53,10 +55,11 @@ const rFont = (size: number, screenWidth: number): number => {
 };
 
 // Clean Eye On / Off Icon Component (Zero external dependency)
-const EyeToggleIcon: React.FC<{ visible: boolean; size?: number }> = ({
-  visible,
-  size = 24,
-}) => (
+const EyeToggleIcon: React.FC<{
+  visible: boolean;
+  size?: number;
+  color: string;
+}> = ({ visible, size = 24, color }) => (
   <View style={[styles.eyeGraphicBox, { width: size, height: size }]}>
     {/* Outer Eye Shape */}
     <View
@@ -66,6 +69,7 @@ const EyeToggleIcon: React.FC<{ visible: boolean; size?: number }> = ({
           width: size * 0.84,
           height: size * 0.5,
           borderRadius: size * 0.42,
+          borderColor: color,
         },
       ]}
     >
@@ -77,12 +81,20 @@ const EyeToggleIcon: React.FC<{ visible: boolean; size?: number }> = ({
             width: size * 0.25,
             height: size * 0.25,
             borderRadius: size * 0.125,
+            backgroundColor: color,
           },
         ]}
       />
     </View>
     {/* Diagonal Slash when password is hidden */}
-    {!visible && <View style={[styles.eyeSlash, { width: size * 0.92 }]} />}
+    {!visible && (
+      <View
+        style={[
+          styles.eyeSlash,
+          { width: size * 0.92, backgroundColor: color },
+        ]}
+      />
+    )}
   </View>
 );
 
@@ -125,6 +137,25 @@ const signUpService = async (
 // ==========================================
 const SignUpScreen: React.FC<Props> = ({ navigation }) => {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const { language, setLanguage, t } = useLanguage();
+  const { themeMode, theme, setThemeMode } = useTheme();
+
+  const isDark = themeMode === 'dark';
+
+  const colors = {
+    bg: theme.bg,
+    inputBg: theme.surfaceMuted,
+    textPrimary: theme.textPrimary,
+    textInput: theme.textPrimary,
+    label: theme.textSecondary,
+    muted: theme.textSecondary,
+    placeholder: theme.placeholder,
+    primary: theme.primary,
+    primaryText: theme.onPrimary,
+    cardBg: theme.surface,
+    border: theme.border,
+    iconTint: theme.textSecondary,
+  };
 
   const isSmallScreen = screenWidth < 360 || screenHeight < 680;
   const isTablet = screenWidth >= 768;
@@ -141,6 +172,14 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
 
   const scrollViewRef = useRef<React.ElementRef<typeof ScrollView>>(null);
 
+  const toggleTheme = () => {
+    setThemeMode(isDark ? 'light' : 'dark');
+  };
+
+  const toggleLanguage = () => {
+    setLanguage(language === 'en' ? 'bn' : 'en');
+  };
+
   // Smoothly scroll focused input above the keyboard
   const handleInputFocus = (scrollYOffset: number) => {
     setTimeout(() => {
@@ -153,20 +192,17 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
 
   const handleSignUp = async (): Promise<void> => {
     if (!email.trim() || !password || !confirmPassword) {
-      Alert.alert('Missing Fields', 'Please fill in all fields.');
+      Alert.alert(t('missingFieldsTitle'), t('missingFieldsMsg'));
       return;
     }
 
     if (!validatePasswordRule(password)) {
-      Alert.alert(
-        'Weak Password',
-        'Password must be at least 8 characters and contain at least two of: Letters, Numbers, and Symbols.',
-      );
+      Alert.alert(t('weakPasswordTitle'), t('weakPasswordMsg'));
       return;
     }
 
     if (password !== confirmPassword) {
-      Alert.alert('Password Mismatch', 'Passwords do not match.');
+      Alert.alert(t('passwordMismatchTitle'), t('passwordMismatchMsg'));
       return;
     }
 
@@ -185,28 +221,27 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
       const message = serverMsg
         ? serverMsg
         : error?.code === 'ECONNABORTED'
-        ? 'Request timed out. The server may be waking up—please try again.'
-        : !error?.response
-        ? `Network error: ${error?.message || 'Cannot reach server.'}`
-        : `Server error (HTTP ${error.response.status}). Please try again.`;
-      Alert.alert('Sign Up Failed', message);
+          ? t('requestTimeoutMsg')
+          : !error?.response
+            ? error?.message
+              ? `${error.message}`
+              : t('networkErrorMsg')
+            : `${t('serverErrorPrefix')} ${error.response.status}${t('serverErrorSuffix')}`;
+      Alert.alert(t('signUpFailedTitle'), message);
     } finally {
       setLoading(false);
     }
   };
 
   const handleGoogleSignUp = (): void => {
-    Alert.alert(
-      'Coming Soon',
-      'Google Sign-Up will be enabled in the next update.',
-    );
+    Alert.alert(t('comingSoonTitle'), t('googleComingSoonMsg'));
   };
 
   const inputPadV = rScale(isSmallScreen ? 12 : 14, screenWidth);
   const inputPadH = rScale(16, screenWidth);
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, { backgroundColor: colors.bg }]}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
@@ -241,31 +276,78 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
               <Text
-                style={[styles.backIcon, { fontSize: rFont(24, screenWidth) }]}
+                style={[
+                  styles.backIcon,
+                  {
+                    fontSize: rFont(24, screenWidth),
+                    color: colors.textPrimary,
+                  },
+                ]}
               >
                 ←
               </Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.iconButton}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              <Text
-                style={[styles.dotsIcon, { fontSize: rFont(18, screenWidth) }]}
+
+            <View style={styles.switchersRow}>
+              <TouchableOpacity
+                onPress={toggleTheme}
+                style={[
+                  styles.pillBtn,
+                  {
+                    backgroundColor: colors.inputBg,
+                    borderColor: colors.border,
+                  },
+                ]}
               >
-                •••
-              </Text>
-            </TouchableOpacity>
+                <Text
+                  style={[
+                    styles.pillText,
+                    {
+                      fontSize: rFont(12, screenWidth),
+                      color: colors.textPrimary,
+                    },
+                  ]}
+                >
+                  {isDark ? `☀️ ${t('themeLight')}` : `🌙 ${t('themeDark')}`}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={toggleLanguage}
+                style={[
+                  styles.pillBtn,
+                  {
+                    backgroundColor: colors.inputBg,
+                    borderColor: colors.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.pillText,
+                    {
+                      fontSize: rFont(12, screenWidth),
+                      color: colors.primary,
+                    },
+                  ]}
+                >
+                  {language === 'en' ? t('langBangla') : 'EN'}
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
           {/* Title & Subtext */}
           <Text
             style={[
               styles.title,
-              { fontSize: rFont(isSmallScreen ? 25 : 28, screenWidth) },
+              {
+                fontSize: rFont(isSmallScreen ? 25 : 28, screenWidth),
+                color: colors.textPrimary,
+              },
             ]}
           >
-            Create an Account
+            {t('signUpTitle')}
           </Text>
           <View
             style={[
@@ -276,36 +358,46 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
             <Text
               style={[
                 styles.subtitleText,
-                { fontSize: rFont(15, screenWidth) },
+                { fontSize: rFont(15, screenWidth), color: colors.muted },
               ]}
             >
-              Already have an account?{' '}
+              {t('alreadyHaveAccount')}{' '}
             </Text>
             <TouchableOpacity onPress={() => navigation.navigate('SignIn')}>
               <Text
-                style={[styles.linkText, { fontSize: rFont(15, screenWidth) }]}
+                style={[
+                  styles.linkText,
+                  { fontSize: rFont(15, screenWidth), color: colors.primary },
+                ]}
               >
-                Sign in
+                {t('signInLink')}
               </Text>
             </TouchableOpacity>
           </View>
 
           {/* Email */}
-          <Text style={[styles.label, { fontSize: rFont(15, screenWidth) }]}>
-            Email
+          <Text
+            style={[
+              styles.label,
+              { fontSize: rFont(15, screenWidth), color: colors.label },
+            ]}
+          >
+            {t('emailLabel')}
           </Text>
           <TextInput
             style={[
               styles.input,
               {
+                backgroundColor: colors.inputBg,
+                color: colors.textInput,
                 paddingHorizontal: inputPadH,
                 paddingVertical: inputPadV,
                 fontSize: rFont(15, screenWidth),
                 marginBottom: rScale(16, screenWidth),
               },
             ]}
-            placeholder="Please enter email"
-            placeholderTextColor="#9CA3AF"
+            placeholder={t('emailPlaceholder')}
+            placeholderTextColor={colors.placeholder}
             keyboardType="email-address"
             autoCapitalize="none"
             autoCorrect={false}
@@ -315,13 +407,19 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
           />
 
           {/* Password with Eye On/Off Icon */}
-          <Text style={[styles.label, { fontSize: rFont(15, screenWidth) }]}>
-            Password
+          <Text
+            style={[
+              styles.label,
+              { fontSize: rFont(15, screenWidth), color: colors.label },
+            ]}
+          >
+            {t('passwordLabel')}
           </Text>
           <View
             style={[
               styles.passwordWrapper,
               {
+                backgroundColor: colors.inputBg,
                 paddingLeft: inputPadH,
                 paddingRight: rScale(12, screenWidth),
                 marginBottom: rScale(8, screenWidth),
@@ -332,12 +430,13 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
               style={[
                 styles.passwordField,
                 {
+                  color: colors.textInput,
                   paddingVertical: inputPadV,
                   fontSize: rFont(15, screenWidth),
                 },
               ]}
-              placeholder="Please enter password"
-              placeholderTextColor="#9CA3AF"
+              placeholder={t('passwordPlaceholder')}
+              placeholderTextColor={colors.placeholder}
               secureTextEntry={!showPassword}
               value={password}
               onChangeText={setPassword}
@@ -351,6 +450,7 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
               <EyeToggleIcon
                 visible={showPassword}
                 size={rScale(24, screenWidth)}
+                color={colors.iconTint}
               />
             </TouchableOpacity>
           </View>
@@ -358,24 +458,30 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
             style={[
               styles.helperText,
               {
+                color: colors.muted,
                 fontSize: rFont(13, screenWidth),
                 lineHeight: rFont(18, screenWidth),
                 marginBottom: rScale(16, screenWidth),
               },
             ]}
           >
-            Must be at least 8 characters and contain at least two of: Letters,
-            Numbers, and Symbols
+            {t('passwordHint')}
           </Text>
 
           {/* Confirm Password with Eye On/Off Icon */}
-          <Text style={[styles.label, { fontSize: rFont(15, screenWidth) }]}>
-            Confirm
+          <Text
+            style={[
+              styles.label,
+              { fontSize: rFont(15, screenWidth), color: colors.label },
+            ]}
+          >
+            {t('confirmPasswordLabel')}
           </Text>
           <View
             style={[
               styles.confirmWrapper,
               {
+                backgroundColor: colors.inputBg,
                 paddingLeft: inputPadH,
                 paddingRight: rScale(12, screenWidth),
                 marginBottom: rScale(isSmallScreen ? 20 : 28, screenWidth),
@@ -386,12 +492,13 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
               style={[
                 styles.passwordField,
                 {
+                  color: colors.textInput,
                   paddingVertical: inputPadV,
                   fontSize: rFont(15, screenWidth),
                 },
               ]}
-              placeholder="Please enter password again"
-              placeholderTextColor="#9CA3AF"
+              placeholder={t('confirmPasswordPlaceholder')}
+              placeholderTextColor={colors.placeholder}
               secureTextEntry={!showConfirmPassword}
               value={confirmPassword}
               onChangeText={setConfirmPassword}
@@ -405,6 +512,7 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
               <EyeToggleIcon
                 visible={showConfirmPassword}
                 size={rScale(24, screenWidth)}
+                color={colors.iconTint}
               />
             </TouchableOpacity>
           </View>
@@ -413,22 +521,28 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
           <TouchableOpacity
             style={[
               styles.primaryButton,
-              { paddingVertical: rScale(15, screenWidth) },
+              {
+                backgroundColor: colors.primary,
+                paddingVertical: rScale(15, screenWidth),
+              },
               loading && styles.disabledButton,
             ]}
             onPress={handleSignUp}
             disabled={loading}
           >
             {loading ? (
-              <ActivityIndicator color="#FFFFFF" />
+              <ActivityIndicator color={colors.primaryText} />
             ) : (
               <Text
                 style={[
                   styles.primaryButtonText,
-                  { fontSize: rFont(16, screenWidth) },
+                  {
+                    fontSize: rFont(16, screenWidth),
+                    color: colors.primaryText,
+                  },
                 ]}
               >
-                Sign up
+                {t('signUpButton')}
               </Text>
             )}
           </TouchableOpacity>
@@ -444,6 +558,8 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
               style={[
                 styles.googleButton,
                 {
+                  backgroundColor: colors.cardBg,
+                  borderColor: colors.border,
                   paddingVertical: rScale(13, screenWidth),
                   marginBottom: rScale(16, screenWidth),
                 },
@@ -461,10 +577,13 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
               <Text
                 style={[
                   styles.googleButtonText,
-                  { fontSize: rFont(16, screenWidth) },
+                  {
+                    fontSize: rFont(16, screenWidth),
+                    color: colors.label,
+                  },
                 ]}
               >
-                Google
+                {t('googleButton')}
               </Text>
             </TouchableOpacity>
 
@@ -472,22 +591,29 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
               style={[
                 styles.termsText,
                 {
+                  color: colors.muted,
                   fontSize: rFont(13, screenWidth),
                   lineHeight: rFont(19, screenWidth),
                 },
               ]}
             >
-              By signing up, you agree to the{' '}
+              {t('termsPrefix')}{' '}
               <Text
-                style={[styles.termsLink, { fontSize: rFont(13, screenWidth) }]}
+                style={[
+                  styles.termsLink,
+                  { fontSize: rFont(13, screenWidth), color: colors.primary },
+                ]}
               >
-                Terms of Service
+                {t('termsOfService')}
               </Text>{' '}
-              and{' '}
+              {t('andText')}{' '}
               <Text
-                style={[styles.termsLink, { fontSize: rFont(13, screenWidth) }]}
+                style={[
+                  styles.termsLink,
+                  { fontSize: rFont(13, screenWidth), color: colors.primary },
+                ]}
               >
-                Privacy Policy
+                {t('privacyPolicy')}
               </Text>
             </Text>
           </View>
@@ -503,7 +629,6 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
   },
   flexOne: {
     flex: 1,
@@ -516,19 +641,26 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
+  switchersRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pillBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  pillText: {
+    fontWeight: '600',
+  },
   iconButton: {
     padding: 4,
   },
-  backIcon: {
-    color: '#1F2937',
-  },
-  dotsIcon: {
-    color: '#1F2937',
-    letterSpacing: 2,
-  },
+  backIcon: {},
   title: {
     fontWeight: '700',
-    color: '#1F2937',
     marginBottom: 8,
   },
   subtitleRow: {
@@ -536,38 +668,29 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexWrap: 'wrap',
   },
-  subtitleText: {
-    color: '#6B7280',
-  },
+  subtitleText: {},
   linkText: {
-    color: '#3B66F5',
     fontWeight: '500',
   },
   label: {
     fontWeight: '600',
-    color: '#374151',
     marginBottom: 8,
   },
   input: {
-    backgroundColor: '#F3F4F6',
     borderRadius: 10,
-    color: '#111827',
   },
   passwordWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F3F4F6',
     borderRadius: 10,
   },
   confirmWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F3F4F6',
     borderRadius: 10,
   },
   passwordField: {
     flex: 1,
-    color: '#111827',
   },
   eyeButton: {
     padding: 6,
@@ -580,24 +703,17 @@ const styles = StyleSheet.create({
   },
   eyeOuter: {
     borderWidth: 1.8,
-    borderColor: '#6B7280',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  eyePupil: {
-    backgroundColor: '#6B7280',
-  },
+  eyePupil: {},
   eyeSlash: {
     position: 'absolute',
     height: 1.8,
-    backgroundColor: '#6B7280',
     transform: [{ rotate: '-45deg' }],
   },
-  helperText: {
-    color: '#6B7280',
-  },
+  helperText: {},
   primaryButton: {
-    backgroundColor: '#3B66F5',
     borderRadius: 28,
     alignItems: 'center',
     justifyContent: 'center',
@@ -606,7 +722,6 @@ const styles = StyleSheet.create({
     opacity: 0.7,
   },
   primaryButtonText: {
-    color: '#FFFFFF',
     fontWeight: '600',
   },
   bottomSection: {
@@ -617,9 +732,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: '#E5E7EB',
     borderRadius: 28,
-    backgroundColor: '#FFFFFF',
   },
   googleIcon: {
     fontWeight: '700',
@@ -628,13 +741,9 @@ const styles = StyleSheet.create({
   },
   googleButtonText: {
     fontWeight: '600',
-    color: '#374151',
   },
-  termsText: {
-    color: '#6B7280',
-  },
+  termsText: {},
   termsLink: {
-    color: '#3B66F5',
     fontWeight: '500',
   },
 });

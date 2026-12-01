@@ -7,7 +7,31 @@
 
 // ─── Primitive Color Palette ───────────────────────────────
 export const palette = {
-  // Blues
+  // Brand Primary — Violet (#8774E1)
+  violet50: '#F4F2FD',
+  violet100: '#E8E3FB',
+  violet200: '#D2CAF7',
+  violet300: '#B5A8F0',
+  violet400: '#9B8AE8',
+  violet500: '#8774E1', // Main Brand Color
+  violet600: '#6F59D4',
+  violet700: '#5842B8',
+  violet800: '#453394',
+  violet900: '#2E2266',
+
+  // Brand Secondary — Mint (#C9E8DE)
+  mint50: '#F4FBF9',
+  mint100: '#E4F5EF',
+  mint200: '#C9E8DE', // Second Color
+  mint300: '#A3D5C5',
+  mint400: '#76BEA8',
+  mint500: '#4FA389',
+  mint600: '#39836C',
+  mint700: '#2B6654',
+  mint800: '#214E41',
+  mint900: '#16362D',
+
+  // Blues (Supporting / Info)
   blue50: '#EFF6FF',
   blue100: '#DBEAFE',
   blue200: '#BFDBFE',
@@ -22,9 +46,9 @@ export const palette = {
   indigo600: '#4F46E5',
 
   // Sky
+  sky50: '#E0F2FE',
   sky500: '#0EA5E9',
   sky600: '#0284C7',
-  sky50: '#E0F2FE',
 
   // Slate (Neutrals)
   slate50: '#F8FAFC',
@@ -83,17 +107,46 @@ export const palette = {
   // Rose
   rose50: '#FFE4E6',
 
-  // Dark backgrounds
-  darkBg: '#0B1220',
-  darkSurface: '#111C2E',
-  darkMuted: '#1E293B',
-  darkBorder: '#253349',
-  darkPrimarySoft: '#1E3A5F',
+  // Night Mode Backgrounds & Surfaces (Deep Violet-Slate)
+  nightBg: '#0B0A12',
+  nightSurface: '#13111F',
+  nightSurfaceElevated: '#1A172A',
+  nightMuted: '#221E36',
+  nightBorder: '#2C2744',
+  nightPrimarySoft: '#251F47',
+  nightMintSoft: '#142923',
+
+  // Legacy Dark Aliases (Backward Compatibility)
+  darkBg: '#0B0A12',
+  darkSurface: '#13111F',
+  darkMuted: '#221E36',
+  darkBorder: '#2C2744',
+  darkPrimarySoft: '#251F47',
 
   // Pure
   white: '#FFFFFF',
   black: '#000000',
   transparent: 'transparent',
+} as const;
+
+// ─── Responsive Breakpoints & Containers ───────────────────
+export const breakpoints = {
+  xs: 360,
+  sm: 640,
+  md: 768,
+  lg: 1024,
+  xl: 1280,
+  '2xl': 1536,
+} as const;
+
+export const containers = {
+  sm: 640,
+  md: 768,
+  lg: 1024,
+  xl: 1200,
+  '2xl': 1400,
+  formMaxWidth: 480,
+  drawerWidth: 280,
 } as const;
 
 // ─── Spacing Scale (4px base) ──────────────────────────────
@@ -109,6 +162,15 @@ export const spacing = {
   '4xl': 40,
   '5xl': 48,
   '6xl': 64,
+} as const;
+
+// ─── Fluid Spacing (Responsive Web / CSS clamp) ──────────
+export const fluidSpacing = {
+  pageX: 'clamp(1rem, 3vw, 2.5rem)',
+  pageY: 'clamp(1rem, 2.5vw, 2rem)',
+  sectionGap: 'clamp(1.5rem, 4vw, 3.5rem)',
+  cardPad: 'clamp(0.875rem, 2vw, 1.5rem)',
+  gridGap: 'clamp(0.75rem, 1.8vw, 1.5rem)',
 } as const;
 
 // ─── Border Radius ─────────────────────────────────────────
@@ -138,37 +200,58 @@ export const fontSizes = {
   '4xl': 28,
 } as const;
 
+// ─── Fluid Typography (Responsive Web / CSS clamp) ─────────
+export const fluidFontSizes = {
+  xs: 'clamp(0.6875rem, 0.2vw + 0.65rem, 0.75rem)',
+  sm: 'clamp(0.75rem, 0.25vw + 0.7rem, 0.875rem)',
+  base: 'clamp(0.875rem, 0.35vw + 0.8rem, 1rem)',
+  lg: 'clamp(1rem, 0.45vw + 0.9rem, 1.125rem)',
+  xl: 'clamp(1.125rem, 0.6vw + 1rem, 1.25rem)',
+  '2xl': 'clamp(1.25rem, 0.9vw + 1.05rem, 1.5rem)',
+  '3xl': 'clamp(1.5rem, 1.4vw + 1.15rem, 2rem)',
+  '4xl': 'clamp(1.75rem, 2vw + 1.25rem, 2.5rem)',
+} as const;
+
+export const lineHeights = {
+  tight: 1.2,
+  snug: 1.35,
+  normal: 1.5,
+  relaxed: 1.65,
+  bangla: 1.75,
+} as const;
+
 export const fontWeights = {
   normal: '400' as const,
   medium: '500' as const,
   semibold: '600' as const,
   bold: '700' as const,
   extrabold: '800' as const,
-};
+} as const;
 
 export const fontFamily = {
-  sans: 'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+  sans: '"Inter", "Noto Sans Bengali", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+  bangla: '"Noto Sans Bengali", "Hind Siliguri", ui-sans-serif, system-ui, sans-serif',
   mono: '"SF Mono", "Fira Code", "Fira Mono", "Roboto Mono", Menlo, monospace',
-};
+} as const;
 
 // ─── Shadows (iOS / web) ───────────────────────────────────
 export const shadows = {
   sm: {
-    shadowColor: palette.slate900,
+    shadowColor: palette.nightBg,
     shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
+    shadowOpacity: 0.04,
     shadowRadius: 4,
   },
   md: {
-    shadowColor: palette.slate900,
+    shadowColor: palette.nightBg,
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.04,
+    shadowOpacity: 0.06,
     shadowRadius: 12,
   },
   lg: {
-    shadowColor: palette.slate900,
+    shadowColor: palette.nightBg,
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.04,
+    shadowOpacity: 0.08,
     shadowRadius: 16,
   },
 } as const;

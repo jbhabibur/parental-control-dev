@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -9,13 +9,30 @@ import {
   StyleSheet,
   ScrollView,
   Modal,
+  StatusBar,
+  useWindowDimensions,
+  PixelRatio,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import DeviceInfo from 'react-native-device-info';
+import {
+  ArrowLeft,
+  RefreshCw,
+  Share2,
+  Smartphone,
+  KeyRound,
+  CheckCircle2,
+  Clock,
+} from 'lucide-react-native';
 import apiClient from '../api/client';
 import { socket } from '../services/socketService';
 import { RootStackParamList } from '../navigation/AppNavigator';
+import { useTheme } from '../theme/theme';
+import { useLanguage } from '../i18n/LanguageContext';
 
 // ==========================================
 // 1. TYPES (Matched with Backend Controller)
@@ -30,7 +47,22 @@ interface GenerateCodeResponse {
 type Props = NativeStackScreenProps<RootStackParamList, 'AddChildDevice'>;
 
 // ==========================================
-// 2. SERVICE (API Logic)
+// 2. RESPONSIVE HELPERS
+// ==========================================
+const BASE_WIDTH = 390;
+
+const rScale = (size: number, screenWidth: number, factor = 0.25): number => {
+  const scaled = (screenWidth / BASE_WIDTH) * size;
+  return Math.round(size + (scaled - size) * factor);
+};
+
+const rFont = (size: number, screenWidth: number): number => {
+  const scaledSize = rScale(size, screenWidth, 0.25);
+  return Math.round(PixelRatio.roundToNearestPixel(scaledSize));
+};
+
+// ==========================================
+// 3. SERVICE (API Logic)
 // ==========================================
 const generateBindingCodeService = async (): Promise<GenerateCodeResponse> => {
   let parentHardwareId: string | undefined;
@@ -45,9 +77,38 @@ const generateBindingCodeService = async (): Promise<GenerateCodeResponse> => {
 };
 
 // ==========================================
-// 3. UI COMPONENT
+// 4. UI COMPONENT
 // ==========================================
 const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
+  const { width: screenWidth } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const { theme, themeMode } = useTheme();
+  const { t } = useLanguage();
+
+  const isSmallScreen = screenWidth < 360;
+  const isTablet = screenWidth >= 768;
+  const contentMaxWidth = isTablet ? 640 : undefined;
+  const hPad = rScale(isSmallScreen ? 14 : 18, screenWidth);
+  const topInsetPad = Math.max(insets.top, StatusBar.currentHeight || 0);
+
+  const colors = {
+    bg: theme.bg,
+    cardBg: theme.surface,
+    surfaceMuted: theme.surfaceMuted,
+    textPrimary: theme.textPrimary,
+    textSecondary: theme.textSecondary,
+    border: theme.border,
+    primary: theme.primary,
+    primarySoft: theme.primarySoft,
+    onPrimary: theme.onPrimary,
+    secondary: theme.secondary,
+    secondarySoft: theme.secondarySoft,
+    onSecondary: theme.onSecondary,
+    success: theme.success,
+    successSoft: theme.successSoft,
+    danger: theme.danger,
+  };
+
   const [code, setCode] = useState<string>('');
   const [expiresAt, setExpiresAt] = useState<Date | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
@@ -55,7 +116,7 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
   const [bindingInProgress, setBindingInProgress] = useState<boolean>(false);
   const [loadingDashboard, setLoadingDashboard] = useState<boolean>(false);
   const [boundDeviceName, setBoundDeviceName] = useState<string | null>(null);
-  const hasCompletedRef = React.useRef<boolean>(false);
+  const hasCompletedRef = useRef<boolean>(false);
 
   const fetchNewCode = useCallback(async () => {
     try {
@@ -76,12 +137,13 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
     } catch (error: any) {
       const message =
         error.response?.data?.message ||
+        t('failedGenerateCodeMsg') ||
         'Failed to generate binding code. Please try again.';
-      Alert.alert('Error', message);
+      Alert.alert(t('errorTitle') || 'Error', message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     fetchNewCode();
@@ -91,7 +153,7 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
     async (devName: string) => {
       if (hasCompletedRef.current) return;
       hasCompletedRef.current = true;
-      setBoundDeviceName(devName || 'Child Device');
+      setBoundDeviceName(devName || t('childDeviceDefault') || 'Child Device');
       setBindingInProgress(false);
       setLoadingDashboard(true);
       try {
@@ -109,7 +171,7 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
       setLoadingDashboard(false);
       navigation.goBack();
     },
-    [navigation],
+    [navigation, t],
   );
 
   useEffect(() => {
@@ -122,7 +184,9 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
     const handleDeviceBound = (payload: {
       device?: { deviceName?: string };
     }) => {
-      completeAndRedirectHome(payload?.device?.deviceName || 'Child Device');
+      completeAndRedirectHome(
+        payload?.device?.deviceName || t('childDeviceDefault') || 'Child Device',
+      );
     };
 
     socket.on('parent:binding_in_progress', handleBindingInProgress);
@@ -131,7 +195,7 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
       socket.off('parent:binding_in_progress', handleBindingInProgress);
       socket.off('parent:device_bound', handleDeviceBound);
     };
-  }, [completeAndRedirectHome]);
+  }, [completeAndRedirectHome, t]);
 
   // Reliable 2-second status poller fallback alongside Socket.IO
   useEffect(() => {
@@ -146,13 +210,15 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
         } else if (st === 'COMPLETED') {
           clearInterval(poller);
           completeAndRedirectHome(
-            res.data?.device?.deviceName || 'Child Device',
+            res.data?.device?.deviceName ||
+            t('childDeviceDefault') ||
+            'Child Device',
           );
         }
       } catch { }
     }, 2000);
     return () => clearInterval(poller);
-  }, [code, completeAndRedirectHome]);
+  }, [code, completeAndRedirectHome, t]);
 
   useEffect(() => {
     if (!expiresAt) return;
@@ -188,9 +254,9 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
     if (!code) return;
     try {
       await Share.share({
-        message: `Use this 9-digit binding code to connect your child device: ${formattedCodeGroups.join(
-          ' ',
-        )}`,
+        message: `${t('shareBindingPrefix') ||
+          'Use this 9-digit binding code to connect your child device:'
+          } ${formattedCodeGroups.join(' ')}`,
       });
     } catch (error) {
       console.log('Share error:', error);
@@ -202,59 +268,259 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
     navigation.goBack();
   };
 
+  const steps = [
+    {
+      num: '1',
+      text:
+        t('bindingStep1') ||
+        "Install and open the Child App on your child's Android phone.",
+    },
+    {
+      num: '2',
+      text:
+        t('bindingStep2') ||
+        'Enter the 9-digit binding code shown above and tap OK.',
+    },
+    {
+      num: '3',
+      text:
+        t('bindingStep3') ||
+        'Grant the required permissions on the child device to start monitoring.',
+    },
+  ];
+
   return (
-    <SafeAreaView style={styles.container}>
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: colors.bg }]}
+      edges={['left', 'right', 'bottom']}
+    >
+      <StatusBar barStyle={themeMode === 'dark' ? 'light-content' : 'dark-content'} />
+
+      {/* Top Bar */}
+      <View
+        style={[
+          styles.topHeader,
+          {
+            backgroundColor: colors.primary,
+            paddingTop: topInsetPad + rScale(10, screenWidth),
+            paddingBottom: rScale(14, screenWidth),
+            paddingHorizontal: hPad,
+          },
+        ]}
       >
-        {/* Top Bar */}
-        <View style={styles.topBar}>
+        <View
+          style={[
+            styles.headerInner,
+            contentMaxWidth
+              ? { maxWidth: contentMaxWidth, alignSelf: 'center' }
+              : null,
+          ]}
+        >
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             style={styles.backButton}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
-            <Text style={styles.backIcon}>←</Text>
+            <ArrowLeft
+              size={rFont(22, screenWidth)}
+              color={colors.onPrimary}
+              strokeWidth={2.2}
+            />
           </TouchableOpacity>
-          <Text style={styles.headerTitle}>Add Child Device</Text>
+          <Text
+            style={[
+              styles.headerTitle,
+              {
+                color: colors.onPrimary,
+                fontSize: rFont(18, screenWidth),
+              },
+            ]}
+            numberOfLines={1}
+          >
+            {t('addChildDeviceTitle') || 'Add Child Device'}
+          </Text>
           <View style={styles.placeholderSpace} />
         </View>
+      </View>
 
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          {
+            paddingHorizontal: hPad,
+            paddingTop: rScale(18, screenWidth),
+            paddingBottom: rScale(28, screenWidth),
+            maxWidth: contentMaxWidth,
+            width: '100%',
+            alignSelf: 'center',
+          },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Main Code Card */}
-        <View style={styles.card}>
-          <Text style={styles.cardBadge}>BINDING CODE</Text>
-          <Text style={styles.cardTitle}>Link Child's Phone</Text>
-          <Text style={styles.cardSubtitle}>
-            Open the Child App (or SafeBrowser if Child App is not installed) on
-            your child’s device and enter this 9-digit code to pair it.
+        <View
+          style={[
+            styles.card,
+            {
+              backgroundColor: colors.cardBg,
+              borderColor: colors.border,
+              padding: rScale(isSmallScreen ? 18 : 22, screenWidth),
+              marginBottom: rScale(16, screenWidth),
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.cardBadgeRow,
+              {
+                backgroundColor: colors.primarySoft,
+              },
+            ]}
+          >
+            <KeyRound
+              size={rFont(13, screenWidth)}
+              color={colors.primary}
+              strokeWidth={2.2}
+            />
+            <Text
+              style={[
+                styles.cardBadgeText,
+                {
+                  color: colors.primary,
+                  fontSize: rFont(11, screenWidth),
+                },
+              ]}
+            >
+              {t('bindingCodeBadge') || 'BINDING CODE'}
+            </Text>
+          </View>
+
+          <Text
+            style={[
+              styles.cardTitle,
+              {
+                color: colors.textPrimary,
+                fontSize: rFont(20, screenWidth),
+              },
+            ]}
+          >
+            {t('linkChildsPhoneTitle') || "Link Child's Phone"}
+          </Text>
+          <Text
+            style={[
+              styles.cardSubtitle,
+              {
+                color: colors.textSecondary,
+                fontSize: rFont(13.5, screenWidth),
+                lineHeight: rFont(20, screenWidth),
+              },
+            ]}
+          >
+            {t('linkChildsPhoneSubtitle') ||
+              'Open the Child App on your child’s device and enter this 9-digit code to pair it.'}
           </Text>
 
           {/* 9-Digit Display Box (3 - 3 - 3) */}
-          <View style={styles.codeBox}>
+          <View
+            style={[
+              styles.codeBox,
+              {
+                backgroundColor: colors.surfaceMuted,
+                borderColor: colors.border,
+                paddingVertical: rScale(18, screenWidth),
+                paddingHorizontal: rScale(14, screenWidth),
+                marginBottom: rScale(14, screenWidth),
+              },
+            ]}
+          >
             {loading ? (
-              <ActivityIndicator size="large" color="#3B66F5" />
+              <ActivityIndicator size="large" color={colors.primary} />
             ) : (
               <View style={styles.codeRow}>
-                <Text style={styles.codeGroup}>{formattedCodeGroups[0]}</Text>
-                <Text style={styles.codeGroup}>{formattedCodeGroups[1]}</Text>
-                <Text style={styles.codeGroup}>{formattedCodeGroups[2]}</Text>
+                <Text
+                  style={[
+                    styles.codeGroup,
+                    {
+                      color: colors.textPrimary,
+                      fontSize: rFont(isSmallScreen ? 23 : 27, screenWidth),
+                    },
+                  ]}
+                >
+                  {formattedCodeGroups[0]}
+                </Text>
+                <Text
+                  style={[
+                    styles.codeGroup,
+                    {
+                      color: colors.textPrimary,
+                      fontSize: rFont(isSmallScreen ? 23 : 27, screenWidth),
+                    },
+                  ]}
+                >
+                  {formattedCodeGroups[1]}
+                </Text>
+                <Text
+                  style={[
+                    styles.codeGroup,
+                    {
+                      color: colors.textPrimary,
+                      fontSize: rFont(isSmallScreen ? 23 : 27, screenWidth),
+                    },
+                  ]}
+                >
+                  {formattedCodeGroups[2]}
+                </Text>
               </View>
             )}
           </View>
 
           {/* Expiration Timer or Expired Notice */}
           {!loading && (
-            <View style={styles.timerContainer}>
+            <View
+              style={[
+                styles.timerContainer,
+                { marginBottom: rScale(20, screenWidth) },
+              ]}
+            >
               {secondsLeft > 0 ? (
-                <Text style={styles.timerText}>
-                  Code expires in{' '}
-                  <Text style={styles.timerBold}>
-                    {formatTime(secondsLeft)}
+                <View style={styles.timerInlineRow}>
+                  <Clock
+                    size={rFont(14, screenWidth)}
+                    color={colors.primary}
+                    strokeWidth={2.2}
+                  />
+                  <Text
+                    style={[
+                      styles.timerText,
+                      {
+                        color: colors.textSecondary,
+                        fontSize: rFont(13.5, screenWidth),
+                      },
+                    ]}
+                  >
+                    {t('codeExpiresInPrefix') || 'Code expires in'}{' '}
+                    <Text
+                      style={[
+                        styles.timerBold,
+                        { color: colors.primary },
+                      ]}
+                    >
+                      {formatTime(secondsLeft)}
+                    </Text>
                   </Text>
-                </Text>
+                </View>
               ) : (
-                <Text style={styles.expiredText}>
-                  This binding code has expired. Generate a new one.
+                <Text
+                  style={[
+                    styles.expiredText,
+                    {
+                      color: colors.danger,
+                      fontSize: rFont(13.5, screenWidth),
+                    },
+                  ]}
+                >
+                  {t('bindingCodeExpiredMsg') ||
+                    'This binding code has expired. Generate a new one.'}
                 </Text>
               )}
             </View>
@@ -263,66 +529,153 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
           {/* Share & Refresh Actions */}
           <View style={styles.actionRow}>
             <TouchableOpacity
-              style={[styles.secondaryBtn, loading && styles.disabledBtn]}
+              style={[
+                styles.secondaryBtn,
+                {
+                  backgroundColor: colors.cardBg,
+                  borderColor: colors.border,
+                  paddingVertical: rScale(12, screenWidth),
+                },
+                loading && styles.disabledBtn,
+              ]}
               onPress={fetchNewCode}
               disabled={loading}
+              activeOpacity={0.8}
             >
-              <Text style={styles.secondaryBtnText}>↻ New Code</Text>
+              <RefreshCw
+                size={rFont(15, screenWidth)}
+                color={colors.textPrimary}
+                strokeWidth={2.2}
+              />
+              <Text
+                style={[
+                  styles.secondaryBtnText,
+                  {
+                    color: colors.textPrimary,
+                    fontSize: rFont(14, screenWidth),
+                  },
+                ]}
+              >
+                {t('newCodeButton') || 'New Code'}
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               style={[
                 styles.primaryBtn,
+                {
+                  backgroundColor: colors.primary,
+                  paddingVertical: rScale(12, screenWidth),
+                },
                 (loading || secondsLeft === 0) && styles.disabledBtn,
               ]}
               onPress={handleShareCode}
               disabled={loading || secondsLeft === 0}
+              activeOpacity={0.85}
             >
-              <Text style={styles.primaryBtnText}>Share Code</Text>
+              <Share2
+                size={rFont(15, screenWidth)}
+                color={colors.onPrimary}
+                strokeWidth={2.2}
+              />
+              <Text
+                style={[
+                  styles.primaryBtnText,
+                  {
+                    color: colors.onPrimary,
+                    fontSize: rFont(14, screenWidth),
+                  },
+                ]}
+              >
+                {t('shareCodeButton') || 'Share Code'}
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
 
         {/* Step-by-Step Instructions */}
-        <View style={styles.stepsContainer}>
-          <Text style={styles.stepsHeading}>How to connect:</Text>
+        <View
+          style={[
+            styles.stepsContainer,
+            {
+              backgroundColor: colors.cardBg,
+              borderColor: colors.border,
+              padding: rScale(18, screenWidth),
+              marginBottom: rScale(20, screenWidth),
+            },
+          ]}
+        >
+          <Text
+            style={[
+              styles.stepsHeading,
+              {
+                color: colors.textPrimary,
+                fontSize: rFont(15, screenWidth),
+              },
+            ]}
+          >
+            {t('howToConnectTitle') || 'How to connect:'}
+          </Text>
 
-          <View style={styles.stepRow}>
-            <View style={styles.stepCircle}>
-              <Text style={styles.stepNumber}>1</Text>
+          {steps.map(step => (
+            <View key={step.num} style={styles.stepRow}>
+              <View
+                style={[
+                  styles.stepCircle,
+                  { backgroundColor: colors.primarySoft },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.stepNumber,
+                    {
+                      color: colors.primary,
+                      fontSize: rFont(12, screenWidth),
+                    },
+                  ]}
+                >
+                  {step.num}
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.stepText,
+                  {
+                    color: colors.textSecondary,
+                    fontSize: rFont(13.5, screenWidth),
+                    lineHeight: rFont(20, screenWidth),
+                  },
+                ]}
+              >
+                {step.text}
+              </Text>
             </View>
-            <Text style={styles.stepText}>
-              Install and open the Child App on your child's Android phone.
-            </Text>
-          </View>
-
-          <View style={styles.stepRow}>
-            <View style={styles.stepCircle}>
-              <Text style={styles.stepNumber}>2</Text>
-            </View>
-            <Text style={styles.stepText}>
-              Enter the 9-digit binding code shown above and tap OK.
-            </Text>
-          </View>
-
-          <View style={styles.stepRow}>
-            <View style={styles.stepCircle}>
-              <Text style={styles.stepNumber}>3</Text>
-            </View>
-            <Text style={styles.stepText}>
-              Grant the required permissions on the child device to start
-              monitoring.
-            </Text>
-          </View>
+          ))}
         </View>
 
         {/* Done Button */}
         <TouchableOpacity
-          style={styles.doneButton}
+          style={[
+            styles.doneButton,
+            {
+              backgroundColor: colors.primary,
+              paddingVertical: rScale(15, screenWidth),
+            },
+          ]}
           onPress={handleDone}
           activeOpacity={0.85}
         >
-          <Text style={styles.doneButtonText}>Done</Text>
+          <Text
+            style={[
+              styles.doneButtonText,
+              {
+                color: colors.onPrimary,
+                fontSize: rFont(15.5, screenWidth),
+              },
+            ]}
+          >
+            {t('doneButton') || 'Done'}
+          </Text>
         </TouchableOpacity>
       </ScrollView>
 
@@ -337,19 +690,78 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
           <View
             style={[
               styles.modalCard,
-              { maxWidth: 310, paddingVertical: 26, borderRadius: 20 },
+              {
+                backgroundColor: colors.cardBg,
+                borderColor: colors.border,
+                maxWidth: 320,
+                paddingVertical: rScale(24, screenWidth),
+                paddingHorizontal: rScale(20, screenWidth),
+              },
             ]}
           >
-            <ActivityIndicator size="large" color="#2563EB" />
-            <Text style={[styles.modalTitle, { marginTop: 14 }]}>
+            {loadingDashboard ? (
+              <View
+                style={[
+                  styles.modalIconCircle,
+                  { backgroundColor: colors.successSoft },
+                ]}
+              >
+                <CheckCircle2
+                  size={rFont(30, screenWidth)}
+                  color={colors.success}
+                  strokeWidth={2.2}
+                />
+              </View>
+            ) : (
+              <View
+                style={[
+                  styles.modalIconCircle,
+                  { backgroundColor: colors.primarySoft },
+                ]}
+              >
+                <Smartphone
+                  size={rFont(28, screenWidth)}
+                  color={colors.primary}
+                  strokeWidth={2.2}
+                />
+              </View>
+            )}
+
+            <ActivityIndicator
+              size="small"
+              color={colors.primary}
+              style={{ marginBottom: 10 }}
+            />
+
+            <Text
+              style={[
+                styles.modalTitle,
+                {
+                  color: colors.textPrimary,
+                  fontSize: rFont(18, screenWidth),
+                },
+              ]}
+            >
               {loadingDashboard
-                ? `${boundDeviceName || 'Child Device'} Added!`
-                : 'Linking Child Device...'}
+                ? `${boundDeviceName || t('childDeviceDefault') || 'Child Device'} ${t('addedSuffix') || 'Added!'
+                }`
+                : t('linkingChildDeviceTitle') || 'Linking Child Device...'}
             </Text>
-            <Text style={styles.modalSubtitle}>
+            <Text
+              style={[
+                styles.modalSubtitle,
+                {
+                  color: colors.textSecondary,
+                  fontSize: rFont(13.5, screenWidth),
+                  lineHeight: rFont(20, screenWidth),
+                },
+              ]}
+            >
               {loadingDashboard
-                ? 'Loading Parent Dashboard data before opening Home...'
-                : 'Please wait while the child device completes setup.'}
+                ? t('loadingDashboardBeforeHomeMsg') ||
+                'Loading Parent Dashboard data before opening Home...'
+                : t('waitChildSetupMsg') ||
+                'Please wait while the child device completes setup.'}
             </Text>
           </View>
         </View>
@@ -359,109 +771,93 @@ const AddChildDeviceScreen: React.FC<Props> = ({ navigation }) => {
 };
 
 // ==========================================
-// 4. STYLES
+// 5. STYLES
 // ==========================================
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F9FAFB',
   },
-  scrollContent: {
-    flexGrow: 1,
-    padding: 20,
+  topHeader: {
+    width: '100%',
   },
-  topBar: {
+  headerInner: {
+    width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 24,
+  },
+  scrollContent: {
+    flexGrow: 1,
   },
   backButton: {
     padding: 4,
   },
-  backIcon: {
-    fontSize: 24,
-    color: '#1F2937',
-  },
   headerTitle: {
-    fontSize: 18,
     fontWeight: '700',
-    color: '#111827',
   },
   placeholderSpace: {
     width: 28,
   },
   card: {
-    backgroundColor: '#FFFFFF',
     borderRadius: 16,
-    padding: 24,
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: '#E5E7EB',
-    marginBottom: 24,
   },
-  cardBadge: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#3B66F5',
-    backgroundColor: '#EEF2FF',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-    letterSpacing: 1,
+  cardBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 14,
     marginBottom: 12,
   },
-  cardTitle: {
-    fontSize: 20,
+  cardBadgeText: {
     fontWeight: '700',
-    color: '#111827',
+    letterSpacing: 0.8,
+  },
+  cardTitle: {
+    fontWeight: '700',
     marginBottom: 8,
+    textAlign: 'center',
   },
   cardSubtitle: {
-    fontSize: 13.5,
-    color: '#6B7280',
     textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: 24,
+    marginBottom: 22,
   },
   codeBox: {
     width: '100%',
-    backgroundColor: '#F3F4F6',
     borderRadius: 12,
-    paddingVertical: 18,
-    paddingHorizontal: 16,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: 72,
-    marginBottom: 14,
   },
   codeRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 18,
+    gap: 16,
   },
   codeGroup: {
-    fontSize: 28,
     fontWeight: '800',
-    color: '#111827',
     letterSpacing: 3,
   },
   timerContainer: {
-    marginBottom: 22,
+    alignItems: 'center',
   },
-  timerText: {
-    fontSize: 13.5,
-    color: '#6B7280',
+  timerInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
+  timerText: {},
   timerBold: {
     fontWeight: '700',
-    color: '#3B66F5',
   },
   expiredText: {
-    fontSize: 13.5,
-    color: '#DC2626',
-    fontWeight: '500',
+    fontWeight: '600',
+    textAlign: 'center',
   },
   actionRow: {
     flexDirection: 'row',
@@ -470,45 +866,36 @@ const styles = StyleSheet.create({
   },
   secondaryBtn: {
     flex: 1,
-    borderWidth: 1,
-    borderColor: '#D1D5DB',
-    borderRadius: 24,
-    paddingVertical: 12,
+    flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    justifyContent: 'center',
+    gap: 7,
+    borderWidth: 1,
+    borderRadius: 24,
   },
   secondaryBtnText: {
-    fontSize: 14,
     fontWeight: '600',
-    color: '#374151',
   },
   primaryBtn: {
     flex: 1,
-    backgroundColor: '#3B66F5',
-    borderRadius: 24,
-    paddingVertical: 12,
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    borderRadius: 24,
   },
   primaryBtnText: {
-    fontSize: 14,
     fontWeight: '600',
-    color: '#FFFFFF',
   },
   disabledBtn: {
     opacity: 0.5,
   },
   stepsContainer: {
-    backgroundColor: '#FFFFFF',
     borderRadius: 16,
-    padding: 20,
     borderWidth: 1,
-    borderColor: '#E5E7EB',
-    marginBottom: 24,
   },
   stepsHeading: {
-    fontSize: 15,
     fontWeight: '700',
-    color: '#1F2937',
     marginBottom: 14,
   },
   stepRow: {
@@ -521,110 +908,53 @@ const styles = StyleSheet.create({
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: '#EEF2FF',
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 1,
   },
   stepNumber: {
-    fontSize: 12,
     fontWeight: '700',
-    color: '#3B66F5',
   },
   stepText: {
     flex: 1,
-    fontSize: 13.5,
-    color: '#4B5563',
-    lineHeight: 20,
   },
   doneButton: {
     marginTop: 'auto',
-    backgroundColor: '#111827',
     borderRadius: 28,
-    paddingVertical: 15,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   doneButtonText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    backgroundColor: 'rgba(15, 23, 42, 0.58)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
   },
   modalCard: {
     width: '100%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    padding: 24,
+    borderRadius: 22,
+    borderWidth: 1,
     alignItems: 'center',
   },
   modalIconCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: '#ECFDF5',
+    width: 60,
+    height: 60,
+    borderRadius: 30,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 14,
-  },
-  modalIconText: {
-    fontSize: 30,
+    marginBottom: 12,
   },
   modalTitle: {
-    fontSize: 20,
     fontWeight: '800',
-    color: '#111827',
     marginBottom: 6,
     textAlign: 'center',
   },
   modalSubtitle: {
-    fontSize: 13.5,
-    color: '#6B7280',
     textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: 18,
-  },
-  modalInfoCard: {
-    width: '100%',
-    backgroundColor: '#F8FAFC',
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 20,
-    gap: 8,
-  },
-  modalInfoRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  modalInfoLabel: {
-    fontSize: 13,
-    color: '#64748B',
-    fontWeight: '600',
-  },
-  modalInfoValue: {
-    fontSize: 13.5,
-    color: '#0F172A',
-    fontWeight: '700',
-  },
-  modalDoneBtn: {
-    width: '100%',
-    backgroundColor: '#3B66F5',
-    borderRadius: 28,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  modalDoneText: {
-    color: '#FFFFFF',
-    fontSize: 15.5,
-    fontWeight: '700',
   },
 });
 

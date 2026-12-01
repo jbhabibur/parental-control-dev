@@ -3,8 +3,8 @@ set -Eeuo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-CHILD_DEVICE="147823857M003972"
-SAFEBROWSER_PACKAGE="com.safebrowser"
+PARENT_DEVICE="9a8a11cb"
+PARENT_PACKAGE="com.parentapp"
 
 # ----------------------------------------
 # 0. Sync Environment
@@ -32,50 +32,50 @@ CONNECTED_DEVICES=$(adb devices | awk 'NR>1 && $2=="device" {print $1}')
 
 echo "${CONNECTED_DEVICES:-No devices connected}"
 
-if ! echo "$CONNECTED_DEVICES" | grep -qx "$CHILD_DEVICE"; then
-  echo "ERROR: Child device not connected: $CHILD_DEVICE"
+if ! echo "$CONNECTED_DEVICES" | grep -qx "$PARENT_DEVICE"; then
+  echo "ERROR: Parent device not connected: $PARENT_DEVICE"
   exit 1
 fi
 
 # ----------------------------------------
-# 2. SafeBrowser Build
+# 2. Parent Build
 # ----------------------------------------
 
 echo ""
-echo "========== 1. SAFEBROWSER BUILD =========="
+echo "========== 1. PARENT BUILD =========="
 
-cd "$PROJECT_ROOT/safebrowser/android"
+cd "$PROJECT_ROOT/parent/android"
 
 ./gradlew assembleRelease
 
-SAFEBROWSER_APK="$PROJECT_ROOT/safebrowser/android/app/build/outputs/apk/release/app-release.apk"
+PARENT_APK="$PROJECT_ROOT/parent/android/app/build/outputs/apk/release/app-release.apk"
 
-if [ ! -f "$SAFEBROWSER_APK" ]; then
-  echo "ERROR: SafeBrowser APK not found."
+if [ ! -f "$PARENT_APK" ]; then
+  echo "ERROR: Parent APK not found."
   exit 1
 fi
 
 # ----------------------------------------
-# 3. SafeBrowser Install
+# 3. Parent Install
 # ----------------------------------------
 
 echo ""
-echo "========== 2. SAFEBROWSER INSTALL =========="
+echo "========== 2. PARENT INSTALL =========="
 
-adb -s "$CHILD_DEVICE" install -r "$SAFEBROWSER_APK"
+adb -s "$PARENT_DEVICE" install -r "$PARENT_APK"
 
 # ----------------------------------------
-# 4. SafeBrowser Run
+# 4. Parent Run
 # ----------------------------------------
 
 echo ""
-echo "========== 3. SAFEBROWSER RUN =========="
+echo "========== 3. PARENT RUN =========="
 
-adb -s "$CHILD_DEVICE" shell monkey -p "$SAFEBROWSER_PACKAGE" 1
+adb -s "$PARENT_DEVICE" shell monkey -p "$PARENT_PACKAGE" 1
 
 echo ""
 echo "=========================================="
-echo "SAFEBROWSER BUILD, INSTALL AND RUN COMPLETED!"
+echo "PARENT BUILD, INSTALL AND RUN COMPLETED!"
 echo "=========================================="
-echo "SafeBrowser APK : $SAFEBROWSER_APK"
+echo "Parent APK : $PARENT_APK"
 echo ""
