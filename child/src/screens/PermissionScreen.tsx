@@ -16,6 +16,7 @@ import {
   ActivityIndicator,
   useWindowDimensions,
   PixelRatio,
+  StatusBar,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -23,18 +24,18 @@ import { RootStackParamList, ChildDeviceData } from '../navigation/AppNavigator'
 import { getChildSession, saveChildSession } from '../utils/childSession';
 import apiClient from '../api/client';
 import { SERVER_URL } from '@env';
-
-// Build API base URL from root .env SERVER_URL.
-const normalizedServerUrl = String(SERVER_URL || "")
-  .trim()
-  .replace(/\/+$/, "")
-  .replace(/\/api$/, "");
-const API_BASE_URL = `${normalizedServerUrl}/api`;
 import { getDevicePayload } from '../utils/deviceInfo';
+import { useTheme } from '../theme/theme';
+import { useLanguage } from '../i18n/LanguageContext';
+
+const normalizedServerUrl = String(SERVER_URL || '')
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/api$/, '');
+const API_BASE_URL = `${normalizedServerUrl}/api`;
 
 const { InstalledAppsModule } = NativeModules;
 
-// Responsive helpers matching parent/src/screens/SignUpScreen.tsx
 const BASE_WIDTH = 375;
 
 const rScale = (size: number, screenWidth: number, factor = 0.5): number => {
@@ -62,12 +63,7 @@ export interface PermissionStatusMap {
   deviceAdmin: boolean;
 }
 
-interface StepItem {
-  id: string;
-  isInstruction?: boolean;
-  isOptional?: boolean;
-  permKey?: keyof PermissionStatusMap;
-  nativeType?:
+type NativePermType =
   | 'DEVICE_OWNER'
   | 'USAGE_STATS'
   | 'OVERLAY'
@@ -79,178 +75,118 @@ interface StepItem {
   | 'CALL_LOG'
   | 'SMS'
   | 'DEVICE_ADMIN';
-  badge: string;
-  title: string;
-  subtitle: string;
-  content: string;
-  toggleLabel: string;
+
+interface StepItem {
+  id: string;
+  permKey: keyof PermissionStatusMap;
+  nativeType: NativePermType;
+  badgeKey: string;
+  titleKey: string;
+  subtitleKey: string;
+  contentKey: string;
+  actionLabelKey: string;
 }
 
 const STEPS: StepItem[] = [
   {
-    id: 'parent_instruction',
-    isInstruction: true,
-    isOptional: true,
-    badge: 'Parent Setup Guide • Optional',
-    title: 'Enterprise Control Setup',
-    subtitle:
-      'Review how Device Owner works, or skip straight to standard permission toggles.',
-    content:
-      'Provisioning Options (2 Methods):\n\n' +
-      '• Option 1 (New or Factory-Reset Device):\n' +
-      'On the Android Welcome screen, tap any blank area 6 times to open the QR scanner and enroll this app as Device Owner.\n\n' +
-      '• Option 2 (ADB Method Without Reset):\n' +
-      '1. Temporarily remove Google / OEM accounts in Settings -> Accounts.\n' +
-      '2. Connect via USB debugging and run:\n' +
-      '   adb shell dpm set-device-owner com.childapp/.ChildDeviceAdminReceiver\n' +
-      '3. Once active, sign back into your accounts.',
-    toggleLabel: 'I have reviewed the setup guide',
-  },
-  {
-    id: 'device_owner_check',
-    permKey: 'deviceOwner',
-    nativeType: 'DEVICE_OWNER',
-    isOptional: true,
-    badge: 'Enterprise DPC • Optional',
-    title: 'Device Owner Privilege',
-    subtitle:
-      'Optional OS-level lock for app installation, uninstallation, and Clear Storage.',
-    content:
-      'When Device Owner is active:\n' +
-      '• App installation and uninstallation are locked at the Android OS level.\n' +
-      '• Clear Storage and Force Stop are disabled for this app.\n' +
-      '• If you did not run ADB provisioning, you can skip this step.',
-    toggleLabel: 'Enable / Verify Device Owner',
-  },
-  {
     id: 'overlay',
     permKey: 'overlay',
     nativeType: 'OVERLAY',
-    isOptional: false,
-    badge: 'Core Protection • Required',
-    title: 'Display Over Other Apps',
-    subtitle:
-      'Required to show the real-time block screen when restricted apps or time limits are triggered.',
-    content:
-      'Turn on the toggle below, locate Parental Control Child in the list, and switch ON "Allow display over other apps".',
-    toggleLabel: 'Allow Display Over Other Apps',
+    badgeKey: 'requiredBadge',
+    titleKey: 'overlayTitle',
+    subtitleKey: 'overlaySubtitle',
+    contentKey: 'overlayContent',
+    actionLabelKey: 'openSettingsButton',
   },
   {
     id: 'accessibility',
     permKey: 'accessibility',
     nativeType: 'ACCESSIBILITY',
-    isOptional: false,
-    badge: 'Real-Time Guard • Required',
-    title: 'Accessibility Service',
-    subtitle:
-      'Required to detect active apps in real time and enforce Parent app rules.',
-    content:
-      'Turn on the toggle below, open "Downloaded Apps" or "Installed Services", and switch ON Parental Control Child.',
-    toggleLabel: 'Enable Accessibility Service',
+    badgeKey: 'requiredBadge',
+    titleKey: 'accessibilityTitle',
+    subtitleKey: 'accessibilitySubtitle',
+    contentKey: 'accessibilityContent',
+    actionLabelKey: 'openSettingsButton',
   },
   {
     id: 'usage_stats',
     permKey: 'usageStats',
     nativeType: 'USAGE_STATS',
-    isOptional: true,
-    badge: 'Screen Time • Optional',
-    title: 'App Usage Access',
-    subtitle:
-      'Tracks daily screen time and per-app usage sessions for Parent reports.',
-    content:
-      'Turn on the toggle below, select this app in Usage Access settings, and enable "Permit usage access".',
-    toggleLabel: 'Permit Usage Access',
+    badgeKey: 'requiredBadge',
+    titleKey: 'usageStatsTitle',
+    subtitleKey: 'usageStatsSubtitle',
+    contentKey: 'usageStatsContent',
+    actionLabelKey: 'openSettingsButton',
   },
   {
     id: 'battery',
     permKey: 'batteryOptimization',
     nativeType: 'BATTERY',
-    isOptional: true,
-    badge: 'Background Sync • Optional',
-    title: 'Unrestricted Battery',
-    subtitle:
-      'Prevents Android from pausing real-time parental sync in the background.',
-    content:
-      'Turn on the toggle below and select "Allow" so protection stays active continuously.',
-    toggleLabel: 'Allow Unrestricted Battery',
+    badgeKey: 'requiredBadge',
+    titleKey: 'batteryTitle',
+    subtitleKey: 'batterySubtitle',
+    contentKey: 'batteryContent',
+    actionLabelKey: 'openSettingsButton',
   },
   {
     id: 'notifications',
     permKey: 'notifications',
     nativeType: 'NOTIFICATIONS',
-    isOptional: true,
-    badge: 'Status Alert • Optional',
-    title: 'Notification Permission',
-    subtitle:
-      'Shows the persistent protection status notification and Parent approval alerts.',
-    content:
-      'Turn on the toggle below and allow notifications on the system prompt.',
-    toggleLabel: 'Allow Notifications',
+    badgeKey: 'requiredBadge',
+    titleKey: 'notificationsTitle',
+    subtitleKey: 'notificationsSubtitle',
+    contentKey: 'notificationsContent',
+    actionLabelKey: 'openSettingsButton',
   },
   {
     id: 'camera',
     permKey: 'camera',
     nativeType: 'CAMERA',
-    isOptional: true,
-    badge: 'Remote Safety • Optional',
-    title: 'Camera Permission',
-    subtitle:
-      'Allows Parent to check surroundings safely via Remote Camera supervision.',
-    content:
-      'Turn on the toggle below and select "While using the app" or "Allow" on the system prompt.',
-    toggleLabel: 'Allow Camera Access',
+    badgeKey: 'requiredBadge',
+    titleKey: 'cameraTitle',
+    subtitleKey: 'cameraSubtitle',
+    contentKey: 'cameraContent',
+    actionLabelKey: 'openSettingsButton',
   },
   {
     id: 'location',
     permKey: 'location',
     nativeType: 'LOCATION',
-    isOptional: true,
-    badge: 'Geofencing • Optional',
-    title: 'Location Permission',
-    subtitle:
-      'Shares live device location and geofence safety alerts with Parent.',
-    content:
-      'Turn on the toggle below and allow location access on the system prompt.',
-    toggleLabel: 'Allow Location Access',
+    badgeKey: 'requiredBadge',
+    titleKey: 'locationTitle',
+    subtitleKey: 'locationSubtitle',
+    contentKey: 'locationContent',
+    actionLabelKey: 'openSettingsButton',
   },
   {
     id: 'call_log',
     permKey: 'callLog',
     nativeType: 'CALL_LOG',
-    isOptional: true,
-    badge: 'Call Safety • Optional',
-    title: 'Call Logs Permission',
-    subtitle:
-      'Syncs incoming, outgoing, and missed call logs to Parent in real time.',
-    content:
-      'Turn on the toggle below and allow Call Logs & Contacts access on the system prompt.',
-    toggleLabel: 'Allow Call Logs Access',
+    badgeKey: 'requiredBadge',
+    titleKey: 'callLogTitle',
+    subtitleKey: 'callLogSubtitle',
+    contentKey: 'callLogContent',
+    actionLabelKey: 'openSettingsButton',
   },
   {
     id: 'sms',
     permKey: 'sms',
     nativeType: 'SMS',
-    isOptional: true,
-    badge: 'Message Safety • Optional',
-    title: 'SMS Messages Permission',
-    subtitle:
-      'Syncs incoming and sent SMS messages to Parent in real time.',
-    content:
-      'Turn on the toggle below and allow SMS access on the system prompt.',
-    toggleLabel: 'Allow SMS Access',
+    badgeKey: 'requiredBadge',
+    titleKey: 'smsTitle',
+    subtitleKey: 'smsSubtitle',
+    contentKey: 'smsContent',
+    actionLabelKey: 'openSettingsButton',
   },
   {
     id: 'admin',
     permKey: 'deviceAdmin',
     nativeType: 'DEVICE_ADMIN',
-    isOptional: true,
-    badge: 'Remote Lock • Optional',
-    title: 'Device Administrator',
-    subtitle:
-      'Enables instant remote screen locking when Parent locks the device.',
-    content:
-      'Turn on the toggle below and tap "Activate this device admin app" on the system screen.',
-    toggleLabel: 'Activate Device Admin',
+    badgeKey: 'requiredBadge',
+    titleKey: 'adminTitle',
+    subtitleKey: 'adminSubtitle',
+    contentKey: 'adminContent',
+    actionLabelKey: 'openSettingsButton',
   },
 ];
 
@@ -260,6 +196,8 @@ export default function PermissionScreen({
   navigation,
   route,
 }: Props): React.JSX.Element {
+  const { theme } = useTheme();
+  const { t, formatNumber } = useLanguage();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const isSmallScreen = screenWidth < 360 || screenHeight < 680;
   const isTablet = screenWidth >= 768;
@@ -280,20 +218,14 @@ export default function PermissionScreen({
   } | null>(null);
   const isFinalizingRef = useRef(false);
   const flatListRef = useRef<FlatList>(null);
-  const [currentIndex, setCurrentIndex] = useState<number>(
+
+  const clampedInitialIndex =
     initialStepIndex >= 0 && initialStepIndex < STEPS.length
       ? initialStepIndex
-      : 0,
-  );
+      : 0;
+  const [currentIndex, setCurrentIndex] = useState<number>(clampedInitialIndex);
   const currentIndexRef = useRef<number>(currentIndex);
   currentIndexRef.current = currentIndex;
-
-  const [guideAcknowledged, setGuideAcknowledged] = useState<boolean>(false);
-  const [skippedStepIds, setSkippedStepIds] = useState<Record<string, boolean>>(
-    {},
-  );
-  const skippedStepIdsRef = useRef<Record<string, boolean>>({});
-  skippedStepIdsRef.current = skippedStepIds;
 
   const [perms, setPerms] = useState<PermissionStatusMap>({
     deviceOwner: false,
@@ -325,6 +257,33 @@ export default function PermissionScreen({
       flatListRef.current?.scrollToIndex({ index: idx, animated: true });
     }
   }, []);
+
+  const checkAllPermissions =
+    useCallback(async (): Promise<PermissionStatusMap | null> => {
+      try {
+        if (!InstalledAppsModule?.checkPermissions) return null;
+        const instPerms = await InstalledAppsModule.checkPermissions();
+
+        const updated: PermissionStatusMap = {
+          deviceOwner: Boolean(instPerms?.isDeviceOwner),
+          usageStats: Boolean(instPerms?.canUsageStats),
+          overlay: Boolean(instPerms?.canDrawOverlays),
+          accessibility: Boolean(instPerms?.canAccessibility),
+          batteryOptimization: Boolean(instPerms?.isBatteryOptimizationIgnored),
+          notifications: Boolean(instPerms?.canPostNotifications),
+          camera: Boolean(instPerms?.canCamera),
+          location: Boolean(instPerms?.canLocation),
+          callLog: Boolean(instPerms?.canCallLog),
+          sms: Boolean(instPerms?.canSms),
+          deviceAdmin: Boolean(instPerms?.isDeviceAdmin),
+        };
+
+        setPerms(updated);
+        return updated;
+      } catch {
+        return null;
+      }
+    }, []);
 
   const finalizeOrNavigateHome = useCallback(
     async (latestPerms: PermissionStatusMap) => {
@@ -366,21 +325,26 @@ export default function PermissionScreen({
                   hardwareId: data.child.hardwareId,
                   sessionToken: tokenToSave,
                 });
-              } catch { }
+              } catch {}
             }
             setBoundConfirmation({
               child: data.child,
-              parentEmail: data.parent?.email || parentEmailParam || 'Parent',
-              parentName: data.parent?.name || parentNameParam || 'Parent',
+              parentEmail:
+                data.parent?.email ||
+                parentEmailParam ||
+                t('parentDefaultLabel'),
+              parentName:
+                data.parent?.name ||
+                parentNameParam ||
+                t('parentDefaultLabel'),
             });
             return;
           }
         } catch (err: any) {
           isFinalizingRef.current = false;
           Alert.alert(
-            'Binding Error',
-            err?.response?.data?.message ||
-            'Could not complete final binding. Please try again.',
+            t('bindingErrorTitle'),
+            err?.response?.data?.message || t('bindingErrorFallbackMsg'),
           );
         } finally {
           setFinalizingBinding(false);
@@ -411,34 +375,10 @@ export default function PermissionScreen({
       navigation,
       parentEmailParam,
       parentNameParam,
+      canReturnToPreviousRoute,
+      t,
     ],
   );
-
-  const checkAllPermissions = useCallback(async (): Promise<PermissionStatusMap | null> => {
-    try {
-      if (!InstalledAppsModule?.checkPermissions) return null;
-      const instPerms = await InstalledAppsModule.checkPermissions();
-
-      const updated: PermissionStatusMap = {
-        deviceOwner: Boolean(instPerms?.isDeviceOwner),
-        usageStats: Boolean(instPerms?.canUsageStats),
-        overlay: Boolean(instPerms?.canDrawOverlays),
-        accessibility: Boolean(instPerms?.canAccessibility),
-        batteryOptimization: Boolean(instPerms?.isBatteryOptimizationIgnored),
-        notifications: Boolean(instPerms?.canPostNotifications),
-        camera: Boolean(instPerms?.canCamera),
-        location: Boolean(instPerms?.canLocation),
-        callLog: Boolean(instPerms?.canCallLog),
-        sms: Boolean(instPerms?.canSms),
-        deviceAdmin: Boolean(instPerms?.isDeviceAdmin),
-      };
-
-      setPerms(updated);
-      return updated;
-    } catch {
-      return null;
-    }
-  }, []);
 
   useEffect(() => {
     checkAllPermissions();
@@ -458,7 +398,6 @@ export default function PermissionScreen({
         navigation.goBack();
         return true;
       }
-      // Stay on PermissionScreen when in binding setup so back never returns to JoinFamily
       return true;
     };
     const backHandler = BackHandler.addEventListener(
@@ -472,31 +411,8 @@ export default function PermissionScreen({
     };
   }, [checkAllPermissions, goToIndex, canReturnToPreviousRoute, navigation]);
 
-  const handleTogglePermission = async (step: StepItem) => {
-    if (step.isInstruction) {
-      setGuideAcknowledged(prev => !prev);
-      return;
-    }
-
-    if (step.permKey && perms[step.permKey]) {
-      return;
-    }
-
-    if (step.nativeType === 'DEVICE_OWNER') {
-      const latest = await checkAllPermissions();
-      if (!latest?.deviceOwner) {
-        Alert.alert(
-          'Device Owner Not Active',
-          'Device Owner is set via ADB:\nadb shell dpm set-device-owner com.childapp/.ChildDeviceAdminReceiver\n\nSince this is optional, you can tap "Skip this step" below to continue without Device Owner.',
-          [
-            { text: 'Check Again', onPress: () => checkAllPermissions() },
-            {
-              text: 'Skip Step',
-              onPress: () => handleSkipStep(step, currentIndex),
-            },
-          ],
-        );
-      }
+  const handleRequestPermission = async (step: StepItem) => {
+    if (perms[step.permKey]) {
       return;
     }
 
@@ -528,7 +444,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch { }
+        } catch {}
       }
       InstalledAppsModule?.openNotificationSettings?.();
       return;
@@ -542,7 +458,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch { }
+        } catch {}
       }
       return;
     }
@@ -555,7 +471,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch { }
+        } catch {}
       }
       return;
     }
@@ -569,7 +485,7 @@ export default function PermissionScreen({
           ]);
           await checkAllPermissions();
           return;
-        } catch { }
+        } catch {}
       }
       return;
     }
@@ -582,7 +498,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch { }
+        } catch {}
       }
       return;
     }
@@ -594,21 +510,33 @@ export default function PermissionScreen({
 
   const handleNextStep = async (index: number) => {
     const latest = (await checkAllPermissions()) || perms;
+    const currentStep = STEPS[index];
+
+    if (!latest[currentStep.permKey]) {
+      Alert.alert(
+        t('requiredPermMissingTitle'),
+        `${t('requiredPermMissingPrefix')} "${t(currentStep.titleKey)}" ${t('requiredPermMissingSuffix')}`,
+      );
+      return;
+    }
+
     if (index < STEPS.length - 1) {
       goToIndex(index + 1);
       return;
     }
 
-    // Final step: verify required permissions (Overlay & Accessibility)
-    const missingRequiredIdx = STEPS.findIndex(
-      s => !s.isOptional && s.permKey && !latest[s.permKey],
-    );
+    const missingRequiredIdx = STEPS.findIndex(s => !latest[s.permKey]);
     if (missingRequiredIdx !== -1) {
       const missingStep = STEPS[missingRequiredIdx];
       Alert.alert(
-        'Required Permission Missing',
-        `Please turn ON "${missingStep.title}" before finishing setup.`,
-        [{ text: 'Go to Step', onPress: () => goToIndex(missingRequiredIdx) }],
+        t('requiredPermMissingTitle'),
+        `${t('requiredPermMissingPrefix')} "${t(missingStep.titleKey)}" ${t('requiredPermMissingSuffix')}`,
+        [
+          {
+            text: t('goToStepButton'),
+            onPress: () => goToIndex(missingRequiredIdx),
+          },
+        ],
       );
       return;
     }
@@ -616,34 +544,8 @@ export default function PermissionScreen({
     await finalizeOrNavigateHome(latest);
   };
 
-  const handleSkipStep = async (step: StepItem, index: number) => {
-    setSkippedStepIds(prev => ({ ...prev, [step.id]: true }));
-    if (index < STEPS.length - 1) {
-      goToIndex(index + 1);
-    } else {
-      const latest = (await checkAllPermissions()) || perms;
-      const missingRequiredIdx = STEPS.findIndex(
-        s => !s.isOptional && s.permKey && !latest[s.permKey],
-      );
-      if (missingRequiredIdx !== -1) {
-        const missingStep = STEPS[missingRequiredIdx];
-        Alert.alert(
-          'Required Permission Missing',
-          `Please turn ON "${missingStep.title}" before finishing setup.`,
-          [{ text: 'Go to Step', onPress: () => goToIndex(missingRequiredIdx) }],
-        );
-        return;
-      }
-      await finalizeOrNavigateHome(latest);
-    }
-  };
-
   const renderStep = ({ item, index }: { item: StepItem; index: number }) => {
-    const isGranted = item.isInstruction
-      ? guideAcknowledged
-      : item.permKey
-        ? perms[item.permKey]
-        : false;
+    const isGranted = Boolean(perms[item.permKey]);
     const isLastStep = index === STEPS.length - 1;
 
     return (
@@ -653,7 +555,7 @@ export default function PermissionScreen({
             styles.scrollContent,
             {
               paddingHorizontal: hPad,
-              paddingTop: rScale(8, screenWidth),
+              paddingTop: rScale(10, screenWidth),
               paddingBottom: rScale(isSmallScreen ? 24 : 32, screenWidth),
               maxWidth: contentMaxWidth,
               width: '100%',
@@ -662,204 +564,160 @@ export default function PermissionScreen({
           ]}
           showsVerticalScrollIndicator={false}
         >
-          {/* Step Category / Optional Pill */}
-          <View style={styles.subtitleRow}>
-            <Text
+          <View style={styles.metaRow}>
+            <View
               style={[
-                styles.linkText,
+                styles.badgePill,
+                { backgroundColor: theme.dangerSoft },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.badgeText,
+                  { fontSize: rFont(12, screenWidth), color: theme.danger },
+                ]}
+              >
+                {t(item.badgeKey)}
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.statusPill,
                 {
-                  fontSize: rFont(13.5, screenWidth),
-                  color: item.isOptional ? '#3B66F5' : '#059669',
+                  backgroundColor: isGranted
+                    ? theme.successSoft
+                    : theme.surfaceElevated,
                 },
               ]}
             >
-              {item.badge}
-            </Text>
+              <Text
+                style={[
+                  styles.statusText,
+                  {
+                    fontSize: rFont(12, screenWidth),
+                    color: isGranted ? theme.success : theme.textMuted,
+                  },
+                ]}
+              >
+                {isGranted ? t('statusGranted') : t('statusPending')}
+              </Text>
+            </View>
           </View>
 
-          {/* Main Title & Subtitle matching SignUpScreen */}
           <Text
             style={[
               styles.title,
-              { fontSize: rFont(isSmallScreen ? 24 : 27, screenWidth) },
+              {
+                fontSize: rFont(isSmallScreen ? 23 : 26, screenWidth),
+                color: theme.textPrimary,
+              },
             ]}
           >
-            {item.title}
+            {t(item.titleKey)}
           </Text>
+
           <Text
             style={[
               styles.subtitleText,
               {
                 fontSize: rFont(14.5, screenWidth),
                 lineHeight: rFont(21, screenWidth),
+                color: theme.textSecondary,
                 marginBottom: rScale(18, screenWidth),
               },
             ]}
           >
-            {item.subtitle}
+            {t(item.subtitleKey)}
           </Text>
 
-          {/* Instruction / Details Section styled like SignUpScreen input fields */}
-          <Text style={[styles.label, { fontSize: rFont(14.5, screenWidth) }]}>
-            How to Enable
-          </Text>
           <View
             style={[
-              styles.inputCard,
+              styles.card,
               {
-                paddingHorizontal: rScale(16, screenWidth),
-                paddingVertical: rScale(14, screenWidth),
-                marginBottom: rScale(18, screenWidth),
+                backgroundColor: theme.cardBg,
+                borderColor: theme.border,
+                padding: rScale(16, screenWidth),
+                marginBottom: rScale(22, screenWidth),
               },
             ]}
           >
             <Text
               style={[
-                styles.helperText,
+                styles.contentText,
                 {
                   fontSize: rFont(13.5, screenWidth),
                   lineHeight: rFont(20, screenWidth),
-                  color: '#374151',
+                  color: theme.textSecondary,
                 },
               ]}
             >
-              {item.content}
+              {t(item.contentKey)}
             </Text>
           </View>
 
-          {/* Toggle Switch Card */}
-          <Text style={[styles.label, { fontSize: rFont(14.5, screenWidth) }]}>
-            Permission Toggle
-          </Text>
-          <TouchableOpacity
-            activeOpacity={0.85}
-            onPress={() => handleTogglePermission(item)}
-            style={[
-              styles.toggleRowCard,
-              {
-                paddingHorizontal: rScale(16, screenWidth),
-                paddingVertical: rScale(15, screenWidth),
-                marginBottom: rScale(22, screenWidth),
-                borderColor: isGranted ? '#3B66F5' : '#E5E7EB',
-                backgroundColor: isGranted ? '#EEF2FF' : '#F3F4F6',
-              },
-            ]}
-          >
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text
-                style={{
-                  fontSize: rFont(15, screenWidth),
-                  fontWeight: '600',
-                  color: '#111827',
-                }}
-              >
-                {item.toggleLabel}
-              </Text>
-              <Text
-                style={{
-                  fontSize: rFont(12.5, screenWidth),
-                  color: isGranted ? '#3B66F5' : '#6B7280',
-                  marginTop: 3,
-                  fontWeight: isGranted ? '600' : '400',
-                }}
-              >
-                {isGranted
-                  ? '✓ Enabled & Verified — Ready to continue'
-                  : 'Tap toggle switch to turn ON'}
-              </Text>
-            </View>
-
-            {/* Custom Toggle Switch */}
-            <View
-              style={[
-                styles.switchTrack,
-                {
-                  backgroundColor: isGranted ? '#3B66F5' : '#D1D5DB',
-                  justifyContent: 'center',
-                  alignItems: isGranted ? 'flex-end' : 'flex-start',
-                },
-              ]}
-            >
-              <View style={styles.switchThumb} />
-            </View>
-          </TouchableOpacity>
-
-          {/* Primary Action Button: Next Button appears when Toggle is ON / Success */}
-          {isGranted ? (
-            <TouchableOpacity
-              style={[
-                styles.primaryButton,
-                {
-                  paddingVertical: rScale(15, screenWidth),
-                  marginBottom: rScale(12, screenWidth),
-                },
-              ]}
-              activeOpacity={0.85}
-              onPress={() => handleNextStep(index)}
-            >
-              <Text
-                style={[
-                  styles.primaryButtonText,
-                  { fontSize: rFont(16, screenWidth) },
-                ]}
-              >
-                {isLastStep ? 'Complete Setup ✓' : 'Next ➔'}
-              </Text>
-            </TouchableOpacity>
-          ) : (
-            <TouchableOpacity
-              style={[
-                styles.primaryButton,
-                {
-                  paddingVertical: rScale(15, screenWidth),
-                  marginBottom: rScale(12, screenWidth),
-                },
-              ]}
-              activeOpacity={0.85}
-              onPress={() => handleTogglePermission(item)}
-            >
-              <Text
-                style={[
-                  styles.primaryButtonText,
-                  { fontSize: rFont(16, screenWidth) },
-                ]}
-              >
-                Turn On Permission
-              </Text>
-            </TouchableOpacity>
-          )}
-
-          {/* Optional Skip Button (matching SignUpScreen googleButton secondary pill style) */}
-          {item.isOptional && !isGranted && (
+          {!isGranted && (
             <TouchableOpacity
               style={[
                 styles.secondaryButton,
                 {
-                  paddingVertical: rScale(13, screenWidth),
+                  borderColor: theme.border,
+                  backgroundColor: theme.surface,
+                  paddingVertical: rScale(14, screenWidth),
                   marginBottom: rScale(12, screenWidth),
                 },
               ]}
               activeOpacity={0.8}
-              onPress={() => handleSkipStep(item, index)}
+              onPress={() => handleRequestPermission(item)}
             >
               <Text
                 style={[
                   styles.secondaryButtonText,
-                  { fontSize: rFont(15, screenWidth) },
+                  {
+                    fontSize: rFont(15, screenWidth),
+                    color: theme.textPrimary,
+                  },
                 ]}
               >
-                {isLastStep ? 'Skip & Finish Setup' : 'Skip this step'}
+                {t(item.actionLabelKey)}
               </Text>
             </TouchableOpacity>
           )}
+
+          <TouchableOpacity
+            style={[
+              styles.primaryButton,
+              {
+                backgroundColor: isGranted ? theme.primary : theme.surfaceElevated,
+                borderColor: isGranted ? theme.primary : theme.border,
+                borderWidth: isGranted ? 0 : 1,
+                paddingVertical: rScale(15, screenWidth),
+              },
+            ]}
+            activeOpacity={0.85}
+            onPress={() => handleNextStep(index)}
+          >
+            <Text
+              style={[
+                styles.primaryButtonText,
+                {
+                  fontSize: rFont(15.5, screenWidth),
+                  color: isGranted ? '#FFFFFF' : theme.textMuted,
+                },
+              ]}
+            >
+              {isLastStep ? t('completeSetupButton') : t('nextButton')}
+            </Text>
+          </TouchableOpacity>
         </ScrollView>
       </View>
     );
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Top Header Bar matching SignUpScreen */}
+    <SafeAreaView style={[styles.container, { backgroundColor: theme.screenBg }]}>
+      <StatusBar barStyle={theme.statusBarStyle} />
+
       <View
         style={[
           styles.topBar,
@@ -882,12 +740,18 @@ export default function PermissionScreen({
           style={[
             styles.iconButton,
             currentIndex === 0 &&
-            !canReturnToPreviousRoute() && { opacity: 0 },
+              !canReturnToPreviousRoute() && { opacity: 0 },
           ]}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
           <Text
-            style={[styles.backIcon, { fontSize: rFont(24, screenWidth) }]}
+            style={[
+              styles.backIcon,
+              {
+                fontSize: rFont(22, screenWidth),
+                color: theme.textPrimary,
+              },
+            ]}
           >
             ←
           </Text>
@@ -897,41 +761,31 @@ export default function PermissionScreen({
           style={{
             fontSize: rFont(13.5, screenWidth),
             fontWeight: '600',
-            color: '#6B7280',
+            color: theme.textMuted,
           }}
         >
-          Step {currentIndex + 1} of {STEPS.length}
+          {t('stepPrefix')} {formatNumber(currentIndex + 1)} {t('ofWord')}{' '}
+          {formatNumber(STEPS.length)}
         </Text>
 
-        <TouchableOpacity
-          onPress={() => checkAllPermissions()}
-          style={styles.iconButton}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-        >
-          <Text
-            style={[styles.dotsIcon, { fontSize: rFont(16, screenWidth) }]}
-          >
-            •••
-          </Text>
-        </TouchableOpacity>
+        <View style={styles.iconPlaceholder} />
       </View>
 
-      {/* Progress Dots */}
       <View style={styles.dotsRow}>
         {STEPS.map((step, idx) => {
-          const isDone = step.isInstruction
-            ? guideAcknowledged || Boolean(skippedStepIds[step.id])
-            : step.permKey
-              ? perms[step.permKey] || Boolean(skippedStepIds[step.id])
-              : idx < currentIndex;
+          const isGranted = Boolean(perms[step.permKey]);
           return (
             <TouchableOpacity
               key={step.id}
               onPress={() => goToIndex(idx)}
               style={[
                 styles.dot,
-                currentIndex === idx && styles.activeDot,
-                isDone && currentIndex !== idx && styles.doneDot,
+                { backgroundColor: theme.border },
+                isGranted && { backgroundColor: theme.success },
+                currentIndex === idx && {
+                  width: 22,
+                  backgroundColor: theme.primary,
+                },
               ]}
             />
           );
@@ -945,7 +799,7 @@ export default function PermissionScreen({
         horizontal
         pagingEnabled
         scrollEnabled={false}
-        initialScrollIndex={currentIndex}
+        initialScrollIndex={clampedInitialIndex}
         getItemLayout={(_, index) => ({
           length: screenWidth,
           offset: screenWidth * index,
@@ -959,30 +813,26 @@ export default function PermissionScreen({
         visible={finalizingBinding}
         transparent
         animationType="fade"
-        onRequestClose={() => { }}
+        onRequestClose={() => {}}
       >
-        <View style={styles.overlayLoading}>
-          <View style={styles.overlayCard}>
-            <ActivityIndicator size="large" color="#3B66F5" />
+        <View style={styles.backdrop}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
+            <ActivityIndicator size="large" color={theme.primary} />
             <Text
-              style={{
-                marginTop: 14,
-                fontSize: 16,
-                fontWeight: '800',
-                color: '#111827',
-              }}
+              style={[
+                styles.modalTitle,
+                { color: theme.textPrimary, marginTop: 14 },
+              ]}
             >
-              Completing Binding...
+              {t('completingBindingTitle')}
             </Text>
-            <Text
-              style={{
-                marginTop: 6,
-                fontSize: 13,
-                color: '#6B7280',
-                textAlign: 'center',
-              }}
-            >
-              Please wait while we link your device with Parent.
+            <Text style={[styles.modalDesc, { color: theme.textMuted }]}>
+              {t('completingBindingSubtitle')}
             </Text>
           </View>
         </View>
@@ -991,7 +841,7 @@ export default function PermissionScreen({
       <Modal
         visible={Boolean(boundConfirmation)}
         transparent
-        animationType="slide"
+        animationType="fade"
         onRequestClose={() => {
           if (boundConfirmation) {
             const target = boundConfirmation.child;
@@ -1003,40 +853,20 @@ export default function PermissionScreen({
           }
         }}
       >
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            justifyContent: 'flex-end',
-          }}
-        >
+        <View style={styles.backdrop}>
           <View
-            style={{
-              backgroundColor: '#FFFFFF',
-              borderTopLeftRadius: 26,
-              borderTopRightRadius: 26,
-              paddingHorizontal: 22,
-              paddingTop: 12,
-              paddingBottom: 28,
-              alignItems: 'center',
-            }}
+            style={[
+              styles.modalCard,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
           >
-            <View
-              style={{
-                width: 42,
-                height: 4,
-                borderRadius: 2,
-                backgroundColor: '#CBD5E1',
-                marginBottom: 18,
-              }}
-            />
-            <Text style={{ fontSize: 42, marginBottom: 10 }}>✅</Text>
-            <Text style={styles.modalTitle}>
-              {boundConfirmation?.parentEmail || 'Parent'} added
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+              {boundConfirmation?.parentEmail || t('parentDefaultLabel')}{' '}
+              {t('addedSuffix')}
             </Text>
-            <Text style={styles.modalDesc}>
-              This device is now linked with parent:{'\n'}
-              <Text style={{ fontWeight: '700', color: '#3B66F5' }}>
+            <Text style={[styles.modalDesc, { color: theme.textSecondary }]}>
+              {t('linkedWithPrefix')}{' '}
+              <Text style={{ fontWeight: '700', color: theme.primary }}>
                 {boundConfirmation?.parentEmail}
               </Text>
             </Text>
@@ -1044,6 +874,7 @@ export default function PermissionScreen({
               style={[
                 styles.primaryButton,
                 {
+                  backgroundColor: theme.primary,
                   marginTop: 20,
                   width: '100%',
                   paddingVertical: 14,
@@ -1060,7 +891,9 @@ export default function PermissionScreen({
                 }
               }}
             >
-              <Text style={styles.primaryButtonText}>Continue to Home</Text>
+              <Text style={[styles.primaryButtonText, { color: '#FFFFFF' }]}>
+                {t('continueToHomeButton')}
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -1072,7 +905,6 @@ export default function PermissionScreen({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
   },
   scrollContent: {
     flexGrow: 1,
@@ -1084,17 +916,18 @@ const styles = StyleSheet.create({
   },
   iconButton: {
     padding: 4,
+    minWidth: 32,
+  },
+  iconPlaceholder: {
+    minWidth: 32,
   },
   backIcon: {
-    color: '#1F2937',
-  },
-  dotsIcon: {
-    color: '#1F2937',
-    letterSpacing: 2,
+    fontWeight: '600',
   },
   dotsRow: {
     flexDirection: 'row',
     justifyContent: 'center',
+    alignItems: 'center',
     paddingVertical: 10,
     gap: 6,
   },
@@ -1102,128 +935,78 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: '#E5E7EB',
   },
-  activeDot: {
-    width: 24,
-    backgroundColor: '#3B66F5',
-  },
-  doneDot: {
-    backgroundColor: '#93C5FD',
-  },
-  title: {
-    fontWeight: '700',
-    color: '#1F2937',
-    marginBottom: 8,
-  },
-  subtitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 6,
-  },
-  subtitleText: {
-    color: '#6B7280',
-  },
-  linkText: {
-    color: '#3B66F5',
-    fontWeight: '600',
-  },
-  label: {
-    fontWeight: '600',
-    color: '#374151',
-    marginBottom: 8,
-  },
-  inputCard: {
-    backgroundColor: '#F3F4F6',
-    borderRadius: 10,
-  },
-  toggleRowCard: {
+  metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#F3F4F6',
-    borderRadius: 12,
+    marginBottom: 10,
+    gap: 8,
+  },
+  badgePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  badgeText: {
+    fontWeight: '600',
+  },
+  statusPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  statusText: {
+    fontWeight: '600',
+  },
+  title: {
+    fontWeight: '700',
+    marginBottom: 8,
+  },
+  subtitleText: {},
+  card: {
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#E5E7EB',
   },
-  switchTrack: {
-    width: 52,
-    height: 30,
-    borderRadius: 15,
-    paddingHorizontal: 3,
-  },
-  switchThumb: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: '#FFFFFF',
-    elevation: 2,
-  },
-  helperText: {
-    color: '#6B7280',
-  },
+  contentText: {},
   primaryButton: {
-    backgroundColor: '#3B66F5',
     borderRadius: 28,
     alignItems: 'center',
     justifyContent: 'center',
   },
   primaryButtonText: {
-    color: '#FFFFFF',
     fontWeight: '600',
   },
   secondaryButton: {
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: '#E5E7EB',
     borderRadius: 28,
-    backgroundColor: '#FFFFFF',
   },
   secondaryButtonText: {
     fontWeight: '600',
-    color: '#374151',
   },
-  overlayLoading: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    backgroundColor: 'rgba(15,23,42,0.45)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  overlayCard: {
-    backgroundColor: '#FFFFFF',
-    padding: 24,
-    borderRadius: 16,
-    alignItems: 'center',
-  },
-  modalBackdrop: {
+  backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15,23,42,0.55)',
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
   },
   modalCard: {
     width: '100%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
+    borderRadius: 18,
+    borderWidth: 1,
     padding: 24,
     alignItems: 'center',
   },
   modalTitle: {
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: '700',
-    color: '#1F2937',
     textAlign: 'center',
   },
   modalDesc: {
     fontSize: 14,
-    color: '#6B7280',
     textAlign: 'center',
     marginTop: 8,
     lineHeight: 20,

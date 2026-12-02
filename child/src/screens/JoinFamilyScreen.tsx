@@ -13,6 +13,7 @@ import {
   TextInputKeyPressEvent,
   Modal,
   NativeModules,
+  StatusBar,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -23,6 +24,8 @@ import {
   RootStackParamList,
   ChildDeviceData,
 } from '../navigation/AppNavigator';
+import { useTheme } from '../theme/theme';
+import { useLanguage } from '../i18n/LanguageContext';
 
 const { InstalledAppsModule } = NativeModules;
 
@@ -76,6 +79,9 @@ const bindChildDeviceService = async (
 // 3. UI COMPONENT
 // ==========================================
 const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
+  const { theme } = useTheme();
+  const { language, setLanguage, t, formatNumber } = useLanguage();
+
   const [digits, setDigits] = useState<string[]>(Array(9).fill(''));
   const [loading, setLoading] = useState<boolean>(false);
   const [pairedInfo, setPairedInfo] = useState<{
@@ -83,6 +89,12 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
     parentName: string;
   } | null>(null);
   const inputRefs = useRef<Array<TextInputInstance | null>>([]);
+
+  const isBn = language === 'bn';
+
+  const handleToggleLanguage = (): void => {
+    setLanguage(isBn ? 'en' : 'bn');
+  };
 
   // Safety net: whenever JoinFamily (unbound binding screen) is shown, ensure all protections & session are reset
   React.useEffect(() => {
@@ -131,8 +143,10 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
 
     if (fullCode.length !== 9) {
       Alert.alert(
-        'Incomplete Code',
-        'Please enter the full 9-digit binding code from the parent app.',
+        isBn ? 'অসম্পূর্ণ কোড' : 'Incomplete Code',
+        isBn
+          ? `অনুগ্রহ করে ${formatNumber(9)} ডিজিটের সম্পূর্ণ বাইন্ডিং কোডটি লিখুন।`
+          : `Please enter the full ${formatNumber(9)}-digit binding code from the parent app.`,
       );
       return;
     }
@@ -154,7 +168,8 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
               params: {
                 bindingCode: fullCode,
                 parentEmail: verifyRes.data?.parent?.email || '',
-                parentName: verifyRes.data?.parent?.name || 'Parent',
+                parentName:
+                  verifyRes.data?.parent?.name || t('parentDefaultLabel'),
               },
             },
           ],
@@ -162,9 +177,8 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
       }
     } catch (error: any) {
       const message =
-        error.response?.data?.message ||
-        'Invalid or expired binding code. Please try again.';
-      Alert.alert('Binding Failed', message);
+        error.response?.data?.message || t('bindingErrorFallbackMsg');
+      Alert.alert(t('bindingErrorTitle'), message);
     } finally {
       setLoading(false);
     }
@@ -172,8 +186,12 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
 
   const handleHelpPress = (): void => {
     Alert.alert(
-      'Where to find the binding code?',
-      'Open the Parent App on the guardian’s phone, sign in, and tap "+ Add Child Device" to generate a 9-digit code.',
+      isBn
+        ? 'বাইন্ডিং কোড কোথায় পাবেন?'
+        : 'Where to find the binding code?',
+      isBn
+        ? `অভিভাবকের ফোনে Parent App খুলে সাইন ইন করুন এবং "+ Add Child Device" চাপলে ${formatNumber(9)} ডিজিটের কোড পাবেন।`
+        : `Open the Parent App on the guardian’s phone, sign in, and tap "+ Add Child Device" to generate a ${formatNumber(9)}-digit code.`,
     );
   };
 
@@ -181,6 +199,9 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
     <View style={styles.digitGroup}>
       {[0, 1, 2].map(offset => {
         const idx = startIndex + offset;
+        const hasValue = Boolean(digits[idx]);
+        const displayDigit =
+          hasValue && isBn ? formatNumber(Number(digits[idx])) : digits[idx];
         return (
           <TextInput
             key={idx}
@@ -189,9 +210,12 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
             }}
             style={[
               styles.digitInput,
-              digits[idx] ? styles.digitInputFilled : null,
+              {
+                color: theme.textPrimary,
+                borderBottomColor: hasValue ? theme.primary : theme.border,
+              },
             ]}
-            value={digits[idx]}
+            value={displayDigit}
             onChangeText={text => handleChangeText(text, idx)}
             onKeyPress={e => handleKeyPress(e, idx)}
             keyboardType="number-pad"
@@ -207,7 +231,9 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
   const isCodeComplete = digits.join('').length === 9;
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, { backgroundColor: theme.screenBg }]}>
+      <StatusBar barStyle={theme.statusBarStyle} />
+
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.flexOne}
@@ -216,30 +242,62 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
-          {/* Top Right Menu Dots */}
+          {/* Top Bar with Language Toggle */}
           <View style={styles.topBar}>
-            <TouchableOpacity style={styles.dotsButton}>
-              <Text style={styles.dotsText}>•••</Text>
+            <TouchableOpacity
+              style={[
+                styles.langToggleBtn,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.border,
+                },
+              ]}
+              onPress={handleToggleLanguage}
+              activeOpacity={0.8}
+            >
+              <Text style={[styles.langToggleText, { color: theme.textPrimary }]}>
+                {isBn ? 'EN' : 'বাংলা'}
+              </Text>
+              <View
+                style={[styles.langBadge, { backgroundColor: theme.primarySoft }]}
+              >
+                <Text style={[styles.langBadgeText, { color: theme.primary }]}>
+                  {isBn ? 'বাংলা' : 'EN'}
+                </Text>
+              </View>
             </TouchableOpacity>
           </View>
 
-          {/* Center Illustration Placeholder */}
+          {/* Center Illustration */}
           <View style={styles.illustrationWrapper}>
-            <View style={styles.illustrationCircle}>
-              <View style={styles.badgeLeft}>
-                <Text style={styles.badgeText}>Join!</Text>
+            <View
+              style={[
+                styles.illustrationCircle,
+                { backgroundColor: theme.primarySoft },
+              ]}
+            >
+              <View style={[styles.badgeLeft, { backgroundColor: theme.warning }]}>
+                <Text style={styles.badgeText}>
+                  {isBn ? 'যুক্ত!' : 'Join!'}
+                </Text>
               </View>
               <Text style={styles.illustrationEmoji}>👨‍👩‍👧</Text>
-              <View style={styles.badgeRight}>
-                <Text style={styles.badgeText}>Hi</Text>
+              <View style={[styles.badgeRight, { backgroundColor: theme.primary }]}>
+                <Text style={styles.badgeText}>
+                  {isBn ? 'হাই' : 'Hi'}
+                </Text>
               </View>
             </View>
           </View>
 
           {/* Title & Subtitle */}
-          <Text style={styles.title}>Join Your Family Group</Text>
-          <Text style={styles.subtitle}>
-            Enter the binding code from the guardian's Parental Control app
+          <Text style={[styles.title, { color: theme.textPrimary }]}>
+            {isBn ? 'আপনার ফ্যামিলি গ্রুপে যুক্ত হন' : 'Join Your Family Group'}
+          </Text>
+          <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
+            {isBn
+              ? 'অভিভাবকের Parental Control অ্যাপ থেকে পাওয়া বাইন্ডিং কোডটি লিখুন'
+              : "Enter the binding code from the guardian's Parental Control app"}
           </Text>
 
           {/* 9-Digit Binding Code Inputs (3 - 3 - 3) */}
@@ -255,8 +313,10 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
             style={styles.helpLinkContainer}
             activeOpacity={0.7}
           >
-            <Text style={styles.helpLinkText}>
-              Where can I get the binding code?
+            <Text style={[styles.helpLinkText, { color: theme.primary }]}>
+              {isBn
+                ? 'বাইন্ডিং কোড কোথায় পাব?'
+                : 'Where can I get the binding code?'}
             </Text>
           </TouchableOpacity>
 
@@ -265,6 +325,7 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
             <TouchableOpacity
               style={[
                 styles.okButton,
+                { backgroundColor: theme.primary },
                 (!isCodeComplete || loading) && styles.okButtonDisabled,
               ]}
               onPress={handleSubmit}
@@ -274,7 +335,9 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
               {loading ? (
                 <ActivityIndicator color="#FFFFFF" />
               ) : (
-                <Text style={styles.okButtonText}>OK</Text>
+                <Text style={styles.okButtonText}>
+                  {isBn ? 'ঠিক আছে' : 'OK'}
+                </Text>
               )}
             </TouchableOpacity>
           </View>
@@ -289,19 +352,35 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
         onRequestClose={() => {}}
       >
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { maxWidth: 300, paddingVertical: 26 }]}>
-            <ActivityIndicator size="large" color="#3B66F5" />
-            <Text style={[styles.modalTitle, { marginTop: 14 }]}>
-              Joining Family Group...
+          <View
+            style={[
+              styles.modalCard,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+                borderWidth: 1,
+                maxWidth: 300,
+                paddingVertical: 26,
+              },
+            ]}
+          >
+            <ActivityIndicator size="large" color={theme.primary} />
+            <Text
+              style={[
+                styles.modalTitle,
+                { color: theme.textPrimary, marginTop: 14 },
+              ]}
+            >
+              {t('completingBindingTitle')}
             </Text>
-            <Text style={styles.modalSubtitle}>
-              Please wait while we verify your 9-digit binding code.
+            <Text style={[styles.modalSubtitle, { color: theme.textMuted }]}>
+              {t('completingBindingSubtitle')}
             </Text>
           </View>
         </View>
       </Modal>
 
-      {/* Device Added / Connected Half-Bottom Modal */}
+      {/* Device Added / Connected Modal */}
       <Modal
         visible={Boolean(pairedInfo)}
         transparent
@@ -317,64 +396,67 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
           }
         }}
       >
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            justifyContent: 'flex-end',
-          }}
-        >
+        <View style={styles.sheetBackdrop}>
           <View
-            style={{
-              backgroundColor: '#FFFFFF',
-              borderTopLeftRadius: 26,
-              borderTopRightRadius: 26,
-              paddingHorizontal: 22,
-              paddingTop: 12,
-              paddingBottom: 28,
-              alignItems: 'center',
-            }}
+            style={[
+              styles.sheetCard,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
           >
+            <View style={[styles.sheetHandle, { backgroundColor: theme.border }]} />
             <View
-              style={{
-                width: 42,
-                height: 4,
-                borderRadius: 2,
-                backgroundColor: '#CBD5E1',
-                marginBottom: 18,
-              }}
-            />
-            <View style={styles.modalIconCircle}>
-              <Text style={styles.modalIconText}>✅</Text>
+              style={[
+                styles.modalIconCircle,
+                { backgroundColor: theme.successSoft },
+              ]}
+            >
+              <Text style={styles.modalIconText}>✓</Text>
             </View>
-            <Text style={styles.modalTitle}>Device Added Successfully</Text>
-            <Text style={styles.modalSubtitle}>
-              This device is now paired with {pairedInfo?.parentName || 'Parent'}'s family group.
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+              {isBn ? 'ডিভাইস সফলভাবে যুক্ত হয়েছে' : 'Device Added Successfully'}
+            </Text>
+            <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
+              {`${t('linkedWithPrefix')} ${pairedInfo?.parentName || t('parentDefaultLabel')}`}
             </Text>
 
-            <View style={styles.modalInfoCard}>
+            <View
+              style={[
+                styles.modalInfoCard,
+                {
+                  backgroundColor: theme.cardBg,
+                  borderColor: theme.border,
+                },
+              ]}
+            >
               <View style={styles.modalInfoRow}>
-                <Text style={styles.modalInfoLabel}>Device Name</Text>
-                <Text style={styles.modalInfoValue}>
-                  {pairedInfo?.child.deviceName || 'Child Device'}
+                <Text style={[styles.modalInfoLabel, { color: theme.textMuted }]}>
+                  {isBn ? 'ডিভাইসের নাম' : 'Device Name'}
+                </Text>
+                <Text style={[styles.modalInfoValue, { color: theme.textPrimary }]}>
+                  {pairedInfo?.child.deviceName ||
+                    (isBn ? 'চাইল্ড ডিভাইস' : 'Child Device')}
                 </Text>
               </View>
               <View style={styles.modalInfoRow}>
-                <Text style={styles.modalInfoLabel}>Model</Text>
-                <Text style={styles.modalInfoValue}>
+                <Text style={[styles.modalInfoLabel, { color: theme.textMuted }]}>
+                  {isBn ? 'মডেল' : 'Model'}
+                </Text>
+                <Text style={[styles.modalInfoValue, { color: theme.textPrimary }]}>
                   {pairedInfo?.child.deviceModel || 'Android'}
                 </Text>
               </View>
               <View style={styles.modalInfoRow}>
-                <Text style={styles.modalInfoLabel}>Status</Text>
-                <Text style={[styles.modalInfoValue, { color: '#059669' }]}>
-                  Paired & Protected
+                <Text style={[styles.modalInfoLabel, { color: theme.textMuted }]}>
+                  {isBn ? 'স্ট্যাটাস' : 'Status'}
+                </Text>
+                <Text style={[styles.modalInfoValue, { color: theme.success }]}>
+                  {t('statusGranted')}
                 </Text>
               </View>
             </View>
 
             <TouchableOpacity
-              style={styles.modalContinueBtn}
+              style={[styles.modalContinueBtn, { backgroundColor: theme.primary }]}
               activeOpacity={0.85}
               onPress={() => {
                 if (pairedInfo) {
@@ -387,7 +469,9 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
                 }
               }}
             >
-              <Text style={styles.modalContinueText}>Setup Permissions ➔</Text>
+              <Text style={styles.modalContinueText}>
+                {t('completeSetupButton')}
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -402,7 +486,6 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
   },
   flexOne: {
     flex: 1,
@@ -419,14 +502,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 16,
   },
-  dotsButton: {
-    padding: 6,
+  langToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 12,
+    paddingRight: 6,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    gap: 8,
   },
-  dotsText: {
-    fontSize: 18,
+  langToggleText: {
+    fontSize: 12.5,
     fontWeight: '700',
-    color: '#1F2937',
-    letterSpacing: 2,
+  },
+  langBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  langBadgeText: {
+    fontSize: 11.5,
+    fontWeight: '700',
   },
   illustrationWrapper: {
     alignItems: 'center',
@@ -437,7 +534,6 @@ const styles = StyleSheet.create({
     width: 170,
     height: 150,
     borderRadius: 32,
-    backgroundColor: '#EEF4FF',
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -449,7 +545,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 18,
     left: -14,
-    backgroundColor: '#D9A05B',
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 12,
@@ -459,7 +554,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 16,
     right: -10,
-    backgroundColor: '#6BA4F8',
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 12,
@@ -473,13 +567,11 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 24,
     fontWeight: '700',
-    color: '#1F2937',
     textAlign: 'center',
     marginBottom: 12,
   },
   subtitle: {
     fontSize: 14,
-    color: '#6B7280',
     textAlign: 'center',
     lineHeight: 20,
     paddingHorizontal: 12,
@@ -499,14 +591,9 @@ const styles = StyleSheet.create({
     width: 28,
     height: 44,
     borderBottomWidth: 2,
-    borderBottomColor: '#CBD5E1',
     fontSize: 24,
     fontWeight: '700',
-    color: '#111827',
     paddingVertical: 4,
-  },
-  digitInputFilled: {
-    borderBottomColor: '#4F74E3',
   },
   helpLinkContainer: {
     alignSelf: 'flex-start',
@@ -514,7 +601,6 @@ const styles = StyleSheet.create({
   },
   helpLinkText: {
     fontSize: 13.5,
-    color: '#4F74E3',
     fontWeight: '500',
   },
   bottomSection: {
@@ -522,14 +608,13 @@ const styles = StyleSheet.create({
     paddingTop: 40,
   },
   okButton: {
-    backgroundColor: '#4F74E3',
     borderRadius: 28,
     paddingVertical: 15,
     alignItems: 'center',
     justifyContent: 'center',
   },
   okButtonDisabled: {
-    opacity: 0.75,
+    opacity: 0.6,
   },
   okButtonText: {
     color: '#FFFFFF',
@@ -545,44 +630,59 @@ const styles = StyleSheet.create({
   },
   modalCard: {
     width: '100%',
-    backgroundColor: '#FFFFFF',
     borderRadius: 24,
     padding: 24,
     alignItems: 'center',
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'flex-end',
+  },
+  sheetCard: {
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    borderTopWidth: 1,
+    paddingHorizontal: 22,
+    paddingTop: 12,
+    paddingBottom: 28,
+    alignItems: 'center',
+  },
+  sheetHandle: {
+    width: 42,
+    height: 4,
+    borderRadius: 2,
+    marginBottom: 18,
   },
   modalIconCircle: {
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: '#ECFDF5',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 14,
   },
   modalIconText: {
     fontSize: 30,
+    fontWeight: '800',
   },
   modalTitle: {
     fontSize: 20,
     fontWeight: '800',
-    color: '#111827',
     marginBottom: 6,
     textAlign: 'center',
   },
   modalSubtitle: {
     fontSize: 13.5,
-    color: '#6B7280',
     textAlign: 'center',
     lineHeight: 20,
     marginBottom: 18,
   },
   modalInfoCard: {
     width: '100%',
-    backgroundColor: '#F8FAFC',
     borderRadius: 14,
     padding: 14,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
     marginBottom: 20,
     gap: 8,
   },
@@ -593,17 +693,14 @@ const styles = StyleSheet.create({
   },
   modalInfoLabel: {
     fontSize: 13,
-    color: '#64748B',
     fontWeight: '600',
   },
   modalInfoValue: {
     fontSize: 13.5,
-    color: '#0F172A',
     fontWeight: '700',
   },
   modalContinueBtn: {
     width: '100%',
-    backgroundColor: '#4F74E3',
     borderRadius: 28,
     paddingVertical: 14,
     alignItems: 'center',

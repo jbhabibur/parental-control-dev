@@ -1,4 +1,3 @@
-import crypto from "crypto";
 import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
 import { computeEffectiveAppLists } from "../utils/app-policy.helper.js";
@@ -53,11 +52,11 @@ export const checkDeviceRole = async (req, res, next) => {
   }
 };
 
-// @desc    Verify child device session & hardwareId on app launch (auto-recovers session if cleared)
+// @desc    Verify child device binding purely by hardwareId until parent unbinds
 // @route   POST /api/device/verify-child
 export const verifyChildDevice = async (req, res, next) => {
   try {
-    const { hardwareId, sessionToken } = req.body;
+    const { hardwareId } = req.body;
 
     if (!hardwareId) {
       return res.status(400).json({
@@ -79,7 +78,7 @@ export const verifyChildDevice = async (req, res, next) => {
       });
     }
 
-    // 2. Find ChildDevice by hardwareId
+    // 2. Find bound ChildDevice by hardwareId
     const child = await prisma.childDevice.findUnique({
       where: { hardwareId },
     });
@@ -92,17 +91,9 @@ export const verifyChildDevice = async (req, res, next) => {
       });
     }
 
-    const hasValidSession = Boolean(
-      sessionToken && child.sessionToken && child.sessionToken === sessionToken,
-    );
-    const resolvedSessionToken = hasValidSession
-      ? child.sessionToken
-      : crypto.randomBytes(32).toString("hex");
-
     const activeChild = await prisma.childDevice.update({
       where: { id: child.id },
       data: {
-        sessionToken: resolvedSessionToken,
         isActive: true,
         lastSyncedAt: new Date(),
       },
@@ -126,7 +117,6 @@ export const verifyChildDevice = async (req, res, next) => {
       success: true,
       isPaired: true,
       role: "CHILD",
-      sessionToken: resolvedSessionToken,
       child: activeChild,
       policy: {
         isLocked: Boolean(activeChild.isLocked),
@@ -244,7 +234,7 @@ export const unbindChildDevice = async (req, res, next) => {
 // @route   POST /api/device/permission-status
 export const reportMissingPermissions = async (req, res, next) => {
   try {
-    const { hardwareId, sessionToken, missingPermissions = [] } = req.body;
+    const { hardwareId, missingPermissions = [] } = req.body;
 
     if (!hardwareId) {
       return res.status(400).json({
@@ -260,7 +250,6 @@ export const reportMissingPermissions = async (req, res, next) => {
         hardwareId: true,
         deviceName: true,
         parentId: true,
-        sessionToken: true,
       },
     });
 
@@ -268,17 +257,6 @@ export const reportMissingPermissions = async (req, res, next) => {
       return res.status(404).json({
         success: false,
         message: "Child device not found.",
-      });
-    }
-
-    if (
-      sessionToken &&
-      childDevice.sessionToken &&
-      childDevice.sessionToken !== sessionToken
-    ) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid child device session token.",
       });
     }
 

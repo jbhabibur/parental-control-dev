@@ -139,10 +139,28 @@ export default function WebsiteRestrictionsScreen({
 
   const fetchPolicyAndRules = useCallback(
     async (opts?: { isPullRefresh?: boolean; silent?: boolean }) => {
-      if (!device?.id) return;
+      console.log('[DEBUG][PARENT_UI][FETCH_POLICY_START]', {
+        deviceId: device?.id,
+        deviceName: device?.deviceName,
+        baseURL: apiClient.defaults?.baseURL,
+      });
+
+      if (!device?.id) {
+        console.warn('[DEBUG][PARENT_UI][MISSING_DEVICE_ID]', { device });
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
+
       if (opts?.isPullRefresh) setRefreshing(true);
       try {
         const res = await apiClient.get(`/safe-browsing/${device.id}/policy`);
+        console.log('[DEBUG][PARENT_UI][FETCH_POLICY_RES]', {
+          status: res.status,
+          success: res.data?.success,
+          cfg: res.data?.data?.config,
+        });
+
         if (res.data?.success && res.data?.data) {
           const d = res.data.data;
           if (d.config) {
@@ -160,6 +178,11 @@ export default function WebsiteRestrictionsScreen({
           setRules(nextRules);
         }
       } catch (err: any) {
+        console.error('[DEBUG][PARENT_UI][FETCH_POLICY_ERR]', {
+          status: err?.response?.status,
+          data: err?.response?.data,
+          message: err?.message,
+        });
         if (!opts?.silent) {
           Alert.alert(
             'Load Failed',
@@ -172,7 +195,7 @@ export default function WebsiteRestrictionsScreen({
         setRefreshing(false);
       }
     },
-    [device?.id],
+    [device?.id, device?.deviceName],
   );
 
   useFocusEffect(
@@ -396,6 +419,12 @@ export default function WebsiteRestrictionsScreen({
         : null;
       const normalizedDot = rawDot || null;
 
+      console.log('[DEBUG][PARENT_UI][SAVE_DNS_REQ]', {
+        deviceId: device.id,
+        dohEndpoint: normalizedDoh,
+        dotHostname: normalizedDot,
+      });
+
       const res = await apiClient.patch(`/safe-browsing/${device.id}/config`, {
         dnsProvider:
           normalizedDoh || normalizedDot ? 'POWERDNS_DOH' : 'SYSTEM_DEFAULT',
@@ -403,10 +432,13 @@ export default function WebsiteRestrictionsScreen({
         dotHostname: normalizedDot,
       });
 
-      if (res.data?.data) {
-        setConfig(prev => ({ ...prev, ...res.data.data }));
-        setDohInput(res.data.data.dohEndpoint || '');
-        setDotInput(res.data.data.dotHostname || '');
+      console.log('[DEBUG][PARENT_UI][SAVE_DNS_RES]', res.data);
+
+      const savedConfig = res.data?.data?.config || res.data?.data;
+      if (savedConfig && typeof savedConfig === 'object') {
+        setConfig(prev => ({ ...prev, ...savedConfig }));
+        setDohInput(savedConfig.dohEndpoint || '');
+        setDotInput(savedConfig.dotHostname || '');
       }
       await fetchPolicyAndRules({ silent: true });
 
@@ -419,6 +451,11 @@ export default function WebsiteRestrictionsScreen({
           : 'Reverted to default DNS filtering.',
       );
     } catch (err: any) {
+      console.error('[DEBUG][PARENT_UI][SAVE_DNS_ERR]', {
+        status: err?.response?.status,
+        data: err?.response?.data,
+        message: err?.message,
+      });
       Alert.alert(
         'Error',
         err?.response?.data?.message || 'Failed to save PowerDNS settings.',
@@ -448,8 +485,9 @@ export default function WebsiteRestrictionsScreen({
                   dotHostname: null,
                 },
               );
-              if (res.data?.data) {
-                setConfig(prev => ({ ...prev, ...res.data.data }));
+              const savedConfig = res.data?.data?.config || res.data?.data;
+              if (savedConfig && typeof savedConfig === 'object') {
+                setConfig(prev => ({ ...prev, ...savedConfig }));
               }
               setDohInput('');
               setDotInput('');

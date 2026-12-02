@@ -315,6 +315,15 @@ export const buildSafeBrowsingPolicyPayload = async (childDeviceId) => {
     });
   }
 
+  console.log("[DEBUG][SAFE_BROWSING][DB_CONFIG]", {
+    childDeviceId,
+    configId: config.id,
+    dnsProvider: config.dnsProvider,
+    dohEndpoint: config.dohEndpoint,
+    dotHostname: config.dotHostname,
+    updatedAt: config.updatedAt,
+  });
+
   const now = new Date();
   const allActiveRules = await prisma.websiteRule.findMany({
     where: { childDeviceId, isActive: true },
@@ -536,11 +545,28 @@ export const getParentSafeBrowsingPolicy = async (req, res, next) => {
     const { deviceId } = req.params;
     const parentId = req.parent?.id || req.user?.id;
 
+    console.log("[DEBUG][SAFE_BROWSING][GET_POLICY_REQ]", {
+      deviceId,
+      parentId,
+      authUserId: req.user?.id || null,
+      authParentId: req.parent?.id || null,
+    });
+
     const device = await prisma.childDevice.findFirst({
       where: { id: deviceId, parentId },
-      select: { id: true, hardwareId: true, deviceName: true },
+      select: { id: true, hardwareId: true, deviceName: true, parentId: true },
     });
+
     if (!device) {
+      const anyDevice = await prisma.childDevice.findUnique({
+        where: { id: deviceId },
+        select: { id: true, hardwareId: true, parentId: true },
+      });
+      console.warn("[DEBUG][SAFE_BROWSING][GET_POLICY_404]", {
+        requestedDeviceId: deviceId,
+        requestParentId: parentId,
+        foundDeviceParentId: anyDevice?.parentId || null,
+      });
       return res.status(404).json({
         success: false,
         message: "Child device not found or unauthorized.",
@@ -556,6 +582,7 @@ export const getParentSafeBrowsingPolicy = async (req, res, next) => {
       },
     });
   } catch (error) {
+    console.error("[DEBUG][SAFE_BROWSING][GET_POLICY_ERR]", error);
     next(error);
   }
 };
@@ -566,10 +593,20 @@ export const updateSafeBrowsingConfig = async (req, res, next) => {
     const { deviceId } = req.params;
     const parentId = req.parent?.id || req.user?.id;
 
+    console.log("[DEBUG][SAFE_BROWSING][UPDATE_CONFIG_REQ]", {
+      deviceId,
+      parentId,
+      body: req.body,
+    });
+
     const device = await prisma.childDevice.findFirst({
       where: { id: deviceId, parentId },
     });
     if (!device) {
+      console.warn("[DEBUG][SAFE_BROWSING][UPDATE_CONFIG_404]", {
+        deviceId,
+        parentId,
+      });
       return res.status(404).json({
         success: false,
         message: "Child device not found or unauthorized.",
@@ -632,6 +669,13 @@ export const updateSafeBrowsingConfig = async (req, res, next) => {
       },
     });
 
+    console.log("[DEBUG][SAFE_BROWSING][UPDATE_CONFIG_SAVED]", {
+      childDeviceId: device.id,
+      dohEndpoint: config.dohEndpoint,
+      dotHostname: config.dotHostname,
+      dnsProvider: config.dnsProvider,
+    });
+
     await broadcastSafeBrowsingPolicy(req, device);
 
     return res.status(200).json({
@@ -640,6 +684,7 @@ export const updateSafeBrowsingConfig = async (req, res, next) => {
       data: config,
     });
   } catch (error) {
+    console.error("[DEBUG][SAFE_BROWSING][UPDATE_CONFIG_ERR]", error);
     next(error);
   }
 };

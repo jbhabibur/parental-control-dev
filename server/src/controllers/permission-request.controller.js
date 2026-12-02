@@ -43,10 +43,10 @@ const resolveMainDomainSafe = (rawInput = "") => {
 };
 
 /**
- * Sweep and expire:
- * 1) Temporary APP_ACCESS unlocks whose temporaryUnlockUntil timestamp has passed (restores BLOCK).
- * 2) Temporary APP_UNINSTALL approvals whose 10-minute uninstallUnlockUntil / expiresAt has passed
- *    without the app being uninstalled (restores setUninstallBlocked and marks request EXPIRED).
+- Sweep and expire:
+- 1) Temporary APP_ACCESS unlocks whose temporaryUnlockUntil timestamp has passed (restores BLOCK).
+- 2) Temporary APP_UNINSTALL approvals whose 10-minute uninstallUnlockUntil / expiresAt has passed
+-    without the app being uninstalled (restores setUninstallBlocked and marks request EXPIRED).
  */
 export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
   try {
@@ -360,7 +360,6 @@ export const createPermissionRequest = async (req, res, next) => {
     const {
       childDeviceId,
       hardwareId,
-      sessionToken,
       type = "APP_ACCESS",
       packageName,
       appName,
@@ -392,7 +391,6 @@ export const createPermissionRequest = async (req, res, next) => {
       select: {
         id: true,
         hardwareId: true,
-        sessionToken: true,
         deviceName: true,
         deviceModel: true,
         parentId: true,
@@ -405,17 +403,6 @@ export const createPermissionRequest = async (req, res, next) => {
       return res.status(404).json({
         success: false,
         message: "Child device not found.",
-      });
-    }
-
-    if (
-      sessionToken &&
-      childDevice.sessionToken &&
-      childDevice.sessionToken !== sessionToken
-    ) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid child device session token.",
       });
     }
 
@@ -579,7 +566,7 @@ export const createPermissionRequest = async (req, res, next) => {
             alertPayload,
           );
         }
-      } catch { }
+      } catch {}
 
       return res.status(200).json({
         success: true,

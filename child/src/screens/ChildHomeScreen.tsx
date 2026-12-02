@@ -6,22 +6,19 @@ import React, {
   useRef,
 } from 'react';
 import { SERVER_URL } from '@env';
-const normalizedServerUrl = String(SERVER_URL || "")
+const normalizedServerUrl = String(SERVER_URL || '')
   .trim()
-  .replace(/\/+$/, "")
-  .replace(/\/api$/, "");
+  .replace(/\/+$/, '')
+  .replace(/\/api$/, '');
 const API_BASE_URL = `${normalizedServerUrl}/api`;
 
 import {
   View,
   Text,
-  FlatList,
-  Image,
   NativeModules,
   StyleSheet,
   ActivityIndicator,
   TouchableOpacity,
-  RefreshControl,
   StatusBar,
   AppState,
   TextInput,
@@ -35,7 +32,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import apiClient from '../api/client';
-import { useTheme, AppThemeMode } from '../theme/theme';
+import { useTheme } from '../theme/theme';
 import { useLanguage } from '../i18n/LanguageContext';
 import { socket, connectChildSocket } from '../services/socketService';
 import { getDevicePayload } from '../utils/deviceInfo';
@@ -160,7 +157,6 @@ interface InstalledAppsNativeModule {
   syncCallsAndSmsNow?(): Promise<boolean>;
 }
 
-type FilterTab = 'ALL' | 'BLOCKED' | 'ALWAYS_ALLOWED' | 'LIMITED' | 'SAFE_CORE';
 type Props = NativeStackScreenProps<RootStackParamList, 'ChildHome'>;
 
 const { InstalledAppsModule } = NativeModules as {
@@ -171,15 +167,14 @@ export default function ChildHomeScreen({
   navigation,
   route,
 }: Props): React.JSX.Element {
-  const { themeMode, theme, setThemeMode } = useTheme();
-  const { language, setLanguage, t } = useLanguage();
+  const { theme } = useTheme();
+  const { language, setLanguage } = useLanguage();
   const initialChild = route.params?.child || null;
+  const isBn = language === 'bn';
 
   const [apps, setApps] = useState<InstalledAppItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<FilterTab>('ALL');
   const [perms, setPerms] = useState<PermissionStatus>({
     canDrawOverlays: false,
     canAccessibility: false,
@@ -200,6 +195,7 @@ export default function ChildHomeScreen({
   // Live cached policy state
   const [hasServerPolicy, setHasServerPolicy] = useState<boolean>(false);
   const [isDeviceLocked, setIsDeviceLocked] = useState<boolean>(false);
+  const [isInternetBlocked, setIsInternetBlocked] = useState<boolean>(false);
   const [alwaysAllowedPackages, setAlwaysAllowedPackages] = useState<string[]>(
     [],
   );
@@ -213,9 +209,6 @@ export default function ChildHomeScreen({
     (initialChild?.installMode as AppManagementMode) || 'BLOCK_ALL',
   );
   const [installUnlockUntilMs, setInstallUnlockUntilMs] = useState<number>(0);
-  const [installRequestStatus, setInstallRequestStatus] = useState<
-    string | null
-  >(null);
   const [uninstallMode, setUninstallMode] = useState<AppManagementMode>(
     (initialChild?.uninstallMode as AppManagementMode) || 'BLOCK_ALL',
   );
@@ -320,7 +313,6 @@ export default function ChildHomeScreen({
     }
   }, []);
 
-  // Push incoming server policy into React state AND Native SharedPreferences cache
   const applyAndCacheServerPolicy = useCallback(async (policy: any) => {
     if (!policy) return;
 
@@ -332,7 +324,6 @@ export default function ChildHomeScreen({
 
     const alwaysSet = new Set(nextAlwaysAllowed);
 
-    // AlwaysAllowed apps can never be in blockedPackages
     const nextBlocked: string[] = Array.isArray(policy.blockedPackages)
       ? policy.blockedPackages.filter((pkg: string) => !alwaysSet.has(pkg))
       : [];
@@ -347,7 +338,6 @@ export default function ChildHomeScreen({
     const nextAllowInstall = Boolean(policy.allowAppInstall);
     const nextAllowUninstall = Boolean(policy.allowUninstall);
 
-    // Limits only apply to apps neither in AlwaysAllowed nor in Blocked
     const rawRules = Array.isArray(policy.appLimitRules)
       ? policy.appLimitRules
       : policy.rule
@@ -358,8 +348,8 @@ export default function ChildHomeScreen({
       .map((r: any) => {
         const targets = Array.isArray(r.targetPackages)
           ? r.targetPackages.filter(
-            (pkg: string) => !alwaysSet.has(pkg) && !blockedSet.has(pkg),
-          )
+              (pkg: string) => !alwaysSet.has(pkg) && !blockedSet.has(pkg),
+            )
           : [];
         return { ...r, targetPackages: targets };
       })
@@ -380,13 +370,13 @@ export default function ChildHomeScreen({
 
     const nextInstallMode: AppManagementMode =
       policy.installMode === 'ALLOW_ALL' ||
-        (!policy.installMode && nextAllowInstall)
+      (!policy.installMode && nextAllowInstall)
         ? 'ALLOW_ALL'
         : 'BLOCK_ALL';
 
     const nextUninstallMode: AppManagementMode =
       policy.uninstallMode === 'ALLOW_ALL' ||
-        (!policy.uninstallMode && nextAllowUninstall)
+      (!policy.uninstallMode && nextAllowUninstall)
         ? 'ALLOW_ALL'
         : 'BLOCK_ALL';
 
@@ -404,22 +394,25 @@ export default function ChildHomeScreen({
 
     const nextUninstallStatuses: Record<string, UninstallRequestStatus> =
       policy.uninstallRequestStatusByPkg &&
-        typeof policy.uninstallRequestStatusByPkg === 'object'
+      typeof policy.uninstallRequestStatusByPkg === 'object'
         ? { ...policy.uninstallRequestStatusByPkg }
         : {};
 
     setHasServerPolicy(true);
     setIsDeviceLocked(nextLocked);
+    if (typeof policy.isInternetBlocked === 'boolean') {
+      setIsInternetBlocked(Boolean(policy.isInternetBlocked));
+    }
     setInstallMode(nextInstallMode);
-    const nextInstallUnlockUntilMs = Number((policy as any).installUnlockUntilMs || 0);
+    const nextInstallUnlockUntilMs = Number(
+      (policy as any).installUnlockUntilMs || 0,
+    );
     setInstallUnlockUntilMs(
-      Number.isFinite(nextInstallUnlockUntilMs) && nextInstallUnlockUntilMs > nowMs
+      Number.isFinite(nextInstallUnlockUntilMs) &&
+        nextInstallUnlockUntilMs > nowMs
         ? nextInstallUnlockUntilMs
         : 0,
     );
-    if ((policy as any).installRequestStatus !== undefined) {
-      setInstallRequestStatus((policy as any).installRequestStatus || null);
-    }
     setUninstallMode(nextUninstallMode);
     setAlwaysAllowedPackages(nextAlwaysAllowed);
     setBlockedPackages(nextBlocked);
@@ -445,7 +438,7 @@ export default function ChildHomeScreen({
           uninstallMode: nextUninstallMode,
           installUnlockUntilMs:
             Number.isFinite(nextInstallUnlockUntilMs) &&
-              nextInstallUnlockUntilMs > nowMs
+            nextInstallUnlockUntilMs > nowMs
               ? nextInstallUnlockUntilMs
               : 0,
           alwaysAllowedPackages: nextAlwaysAllowed,
@@ -510,7 +503,6 @@ export default function ChildHomeScreen({
     }
   }, []);
 
-  // Sync installed apps & usage sessions to Server so Parent Dashboard gets them in real time
   const syncAppsToBackend = useCallback(
     async (
       deviceData: ChildDeviceData,
@@ -540,9 +532,7 @@ export default function ChildHomeScreen({
           if (syncRes.data?.policy) {
             await applyAndCacheServerPolicy(syncRes.data.policy);
           }
-        } catch {
-          // Will sync via socket when connected
-        }
+        } catch {}
       }
 
       if (InstalledAppsModule?.getTodayUsageSessions) {
@@ -560,7 +550,7 @@ export default function ChildHomeScreen({
                 .catch(() => null);
             }
           }
-        } catch { }
+        } catch {}
       }
 
       if (
@@ -584,7 +574,7 @@ export default function ChildHomeScreen({
                 .catch(() => null);
             }
           }
-        } catch { }
+        } catch {}
       }
       if (InstalledAppsModule?.syncCallsAndSmsNow) {
         InstalledAppsModule.syncCallsAndSmsNow().catch(() => null);
@@ -617,9 +607,8 @@ export default function ChildHomeScreen({
               pendingDeleteIds.length > 0 &&
               InstalledAppsModule?.deleteGalleryPhotos
             ) {
-              const deletedIds = await InstalledAppsModule.deleteGalleryPhotos(
-                pendingDeleteIds,
-              );
+              const deletedIds =
+                await InstalledAppsModule.deleteGalleryPhotos(pendingDeleteIds);
               if (deletedIds.length > 0) {
                 await apiClient
                   .post('/device/gallery-delete-confirm', {
@@ -631,15 +620,12 @@ export default function ChildHomeScreen({
               }
             }
           }
-        } catch {
-          // Gallery permission or sync skipped
-        }
+        } catch {}
       }
     },
     [applyAndCacheServerPolicy],
   );
 
-  // Load initial cached policy from Native SharedPreferences, then verify pairing & connect Socket
   useEffect(() => {
     let mounted = true;
 
@@ -661,10 +647,10 @@ export default function ChildHomeScreen({
             if (cached.appLimitRulesJson) {
               try {
                 setAppLimitRules(JSON.parse(cached.appLimitRulesJson));
-              } catch { }
+              } catch {}
             }
           }
-        } catch { }
+        } catch {}
       }
 
       try {
@@ -681,11 +667,7 @@ export default function ChildHomeScreen({
           sessionToken: localSession?.sessionToken || null,
         });
 
-        if (
-          verifyRes.data?.isPaired &&
-          verifyRes.data?.child &&
-          mounted
-        ) {
+        if (verifyRes.data?.isPaired && verifyRes.data?.child && mounted) {
           const childObj: ChildDeviceData = verifyRes.data.child;
           const token =
             verifyRes.data.sessionToken || localSession?.sessionToken || '';
@@ -694,7 +676,6 @@ export default function ChildHomeScreen({
           }
           setBoundChild(childObj);
 
-          // Fetch cached/latest policies from Server REST endpoint
           try {
             const policyRes = await apiClient.get(
               `/app-management/child-policy/${encodeURIComponent(hardwareId)}`,
@@ -702,20 +683,24 @@ export default function ChildHomeScreen({
             if (policyRes.data?.success && policyRes.data?.data) {
               await applyAndCacheServerPolicy(policyRes.data.data);
             }
-          } catch { }
+          } catch {}
 
           connectChildSocket(hardwareId);
           await syncAppsToBackend(childObj, scannedApps);
-        } else if (verifyRes.data && verifyRes.data.isPaired === false && mounted) {
+        } else if (
+          verifyRes.data &&
+          verifyRes.data.isPaired === false &&
+          mounted
+        ) {
           try {
             await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
-          } catch { }
+          } catch {}
           try {
             await clearChildSession();
-          } catch { }
+          } catch {}
           try {
             socket.disconnect();
-          } catch { }
+          } catch {}
           navigation.reset({
             index: 0,
             routes: [{ name: 'JoinFamily' }],
@@ -725,7 +710,6 @@ export default function ChildHomeScreen({
           await syncAppsToBackend(activeChild, scannedApps);
         }
       } catch {
-        // Offline mode: use initialChild or localSession + native SharedPreferences cache
         const localSession = await getChildSession();
         const offlineChild = initialChild || localSession?.child;
         if (offlineChild && mounted) {
@@ -764,7 +748,7 @@ export default function ChildHomeScreen({
                 .catch(() => null);
               setActiveUninstallingPkg(null);
             }
-          } catch { }
+          } catch {}
         }
         const latestApps = await fetchApps();
         if (boundChildRef.current) {
@@ -792,7 +776,7 @@ export default function ChildHomeScreen({
               }
               setBoundChild(vRes.data.child);
             }
-          } catch { }
+          } catch {}
           await syncAppsToBackend(boundChildRef.current, latestApps);
         }
       }
@@ -812,7 +796,6 @@ export default function ChildHomeScreen({
     activeUninstallingPkg,
   ]);
 
-  // Real-time Socket.IO listeners for instant lock/unlock & policy cache updates
   useEffect(() => {
     const handleConnect = () => {
       setIsSocketConnected(true);
@@ -887,13 +870,13 @@ export default function ChildHomeScreen({
     const handleDeviceUnbound = async () => {
       try {
         await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
-      } catch { }
+      } catch {}
       try {
         await clearChildSession();
-      } catch { }
+      } catch {}
       try {
         socket.disconnect();
-      } catch { }
+      } catch {}
       navigation.reset({
         index: 0,
         routes: [{ name: 'JoinFamily' }],
@@ -912,20 +895,24 @@ export default function ChildHomeScreen({
       screenAction?: string | null;
     }) => {
       try {
+        const nextLocked = Boolean(payload?.isLocked);
+        const nextNetBlocked = Boolean(payload?.isInternetBlocked);
+        setIsDeviceLocked(nextLocked);
+        setIsInternetBlocked(nextNetBlocked);
         await InstalledAppsModule?.applyRemoteDeviceControls?.(
-          Boolean(payload?.isLocked),
-          Boolean(payload?.isInternetBlocked),
+          nextLocked,
+          nextNetBlocked,
           payload?.screenAction || null,
           payload?.lockPin || null,
         );
-        if (payload?.isLocked) {
+        if (nextLocked) {
           showParentStateToast('Parent locked this device', '🔒');
-        } else if (payload?.isInternetBlocked) {
+        } else if (nextNetBlocked) {
           showParentStateToast('Parent paused internet access', '🌐');
         } else {
           showParentStateToast('Parent updated device controls', '🔓');
         }
-      } catch { }
+      } catch {}
     };
 
     const handleGalleryHighResRequest = async (payload: {
@@ -933,7 +920,12 @@ export default function ChildHomeScreen({
     }) => {
       try {
         const mediaId = payload?.mediaId;
-        if (!mediaId || !boundChild || !InstalledAppsModule?.getGalleryPhotoHighRes) return;
+        if (
+          !mediaId ||
+          !boundChild ||
+          !InstalledAppsModule?.getGalleryPhotoHighRes
+        )
+          return;
         const isVideo = String(mediaId).startsWith('vid_');
         const highResBase64 = await InstalledAppsModule.getGalleryPhotoHighRes(
           String(mediaId),
@@ -948,7 +940,7 @@ export default function ChildHomeScreen({
             highResBase64,
           });
         }
-      } catch { }
+      } catch {}
     };
 
     const handleDeleteGalleryPhotos = async (payload: {
@@ -965,9 +957,8 @@ export default function ChildHomeScreen({
         ) {
           return;
         }
-        const deletedIds = await InstalledAppsModule.deleteGalleryPhotos(
-          mediaIds,
-        );
+        const deletedIds =
+          await InstalledAppsModule.deleteGalleryPhotos(mediaIds);
         await apiClient
           .post('/device/gallery-delete-confirm', {
             hardwareId: boundChild.hardwareId,
@@ -975,7 +966,7 @@ export default function ChildHomeScreen({
             mediaIds: deletedIds.length > 0 ? deletedIds : mediaIds,
           })
           .catch(() => null);
-      } catch { }
+      } catch {}
     };
 
     const handleRemoteMediaStart = (payload: {
@@ -1015,21 +1006,28 @@ export default function ChildHomeScreen({
         String(payload?.cameraFacing || 'BACK'),
       ).catch(() => null);
       showParentStateToast(
-        `Parent switched to ${payload?.cameraFacing === 'FRONT' ? 'Front' : 'Rear'
+        `Parent switched to ${
+          payload?.cameraFacing === 'FRONT' ? 'Front' : 'Rear'
         } camera`,
         '🔄',
       );
     };
 
-    // Sync SafeBrowsing policy payload or fetch latest policy from backend for the bound child device.
     const syncSafeBrowsingToNative = async (payload?: any): Promise<void> => {
       try {
         const nativeModule = InstalledAppsModule as
-          | { applySafeBrowsingPolicy?: (policyJson: string) => Promise<boolean> | void }
+          | {
+              applySafeBrowsingPolicy?: (
+                policyJson: string,
+              ) => Promise<boolean> | void;
+            }
           | null
           | undefined;
 
-        if (payload && (payload.config || Array.isArray(payload.blockedDomains))) {
+        if (
+          payload &&
+          (payload.config || Array.isArray(payload.blockedDomains))
+        ) {
           await nativeModule?.applySafeBrowsingPolicy?.(JSON.stringify(payload));
           return;
         }
@@ -1042,11 +1040,11 @@ export default function ChildHomeScreen({
         );
 
         if (res.data?.success && res.data?.data) {
-          await nativeModule?.applySafeBrowsingPolicy?.(JSON.stringify(res.data.data));
+          await nativeModule?.applySafeBrowsingPolicy?.(
+            JSON.stringify(res.data.data),
+          );
         }
-      } catch {
-        // Ignore transient sync errors so background/UI flow is not interrupted
-      }
+      } catch {}
     };
 
     const handleSafeBrowsingUpdated = (payload?: any) => {
@@ -1102,9 +1100,15 @@ export default function ChildHomeScreen({
       socket.off('APP_UNINSTALL_APPROVAL_EXPIRED', handleUninstallExpired);
       socket.off('APP_UNINSTALL_COMPLETED', handleUninstallCompleted);
     };
-  }, [boundChild, applyAndCacheServerPolicy, syncAppsToBackend, fetchApps, navigation, showParentStateToast]);
+  }, [
+    boundChild,
+    applyAndCacheServerPolicy,
+    syncAppsToBackend,
+    fetchApps,
+    navigation,
+    showParentStateToast,
+  ]);
 
-  // Report native Device Owner status to backend whenever permissions or boundChild updates
   useEffect(() => {
     if (!boundChild?.hardwareId) return;
     apiClient
@@ -1120,8 +1124,10 @@ export default function ChildHomeScreen({
     if (!targetApp) return;
     if (uninstallMode === 'BLOCK_ALL') {
       Alert.alert(
-        'Uninstallation Blocked',
-        'Your Parent has set App Uninstallation to BLOCK_ALL.',
+        isBn ? 'আনইনস্টল ব্লক করা আছে' : 'Uninstallation Blocked',
+        isBn
+          ? 'আপনার অভিভাবক অ্যাপ আনইনস্টল বন্ধ রেখেছেন।'
+          : 'Your Parent has set App Uninstallation to BLOCK_ALL.',
       );
       return;
     }
@@ -1148,34 +1154,27 @@ export default function ChildHomeScreen({
         }));
         Alert.alert(
           res.data?.alreadyPending
-            ? 'Request Already Pending'
-            : 'Uninstall Request Sent ✅',
-          `Your request to uninstall "${targetApp.appName}" has been sent to your Parent. Status: PENDING.`,
+            ? isBn
+              ? 'অনুরোধটি পেন্ডিং আছে'
+              : 'Request Already Pending'
+            : isBn
+              ? 'আনইনস্টল অনুরোধ পাঠানো হয়েছে'
+              : 'Uninstall Request Sent',
+          isBn
+            ? `"${targetApp.appName}" আনইনস্টলের অনুরোধ অভিভাবকের কাছে পাঠানো হয়েছে।`
+            : `Your request to uninstall "${targetApp.appName}" has been sent to your Parent. Status: PENDING.`,
         );
       }
     } catch (err: any) {
       Alert.alert(
-        'Request Failed',
+        isBn ? 'অনুরোধ ব্যর্থ হয়েছে' : 'Request Failed',
         err?.response?.data?.message ||
-        'Could not submit uninstall request. Make sure device is paired with Parent.',
+          (isBn
+            ? 'আনইনস্টল অনুরোধ পাঠানো যায়নি।'
+            : 'Could not submit uninstall request. Make sure device is paired with Parent.'),
       );
     } finally {
       setSubmittingUninstallPkg(null);
-    }
-  };
-
-  const handleExecuteApprovedUninstall = async (item: InstalledAppItem) => {
-    if (!InstalledAppsModule?.requestSystemUninstall) return;
-    try {
-      setActiveUninstallingPkg(item.packageName);
-      await InstalledAppsModule.requestSystemUninstall(item.packageName);
-    } catch (err: any) {
-      setActiveUninstallingPkg(null);
-      Alert.alert(
-        'Cannot Uninstall',
-        err?.message ||
-        'Parent approval is required before uninstalling this application.',
-      );
     }
   };
 
@@ -1183,8 +1182,10 @@ export default function ChildHomeScreen({
     const clean = bindingCode.replace(/[^0-9]/g, '');
     if (clean.length !== 9) {
       Alert.alert(
-        'Invalid Code',
-        'Please enter the 9-digit binding code from the Parent App.',
+        isBn ? 'ভুল কোড' : 'Invalid Code',
+        isBn
+          ? 'অনুগ্রহ করে Parent App থেকে ৯ ডিজিটের বাইন্ডিং কোড লিখুন।'
+          : 'Please enter the 9-digit binding code from the Parent App.',
       );
       return;
     }
@@ -1219,22 +1220,25 @@ export default function ChildHomeScreen({
           await applyAndCacheServerPolicy(policyRes.data.data);
         }
         Alert.alert(
-          'Connected to Parent ✅',
-          'All installed apps have been synced to the Parent Dashboard.',
+          isBn ? 'অভিভাবকের সাথে যুক্ত হয়েছে' : 'Connected to Parent',
+          isBn
+            ? 'ইনস্টল থাকা সব অ্যাপ অভিভাবকের ড্যাশবোর্ডে সিঙ্ক হয়েছে।'
+            : 'All installed apps have been synced to the Parent Dashboard.',
         );
       }
     } catch (err: any) {
       Alert.alert(
-        'Pairing Failed',
+        isBn ? 'যুক্ত করা যায়নি' : 'Pairing Failed',
         err?.response?.data?.message ||
-        'Could not pair with Parent. Check the 9-digit code and server connection.',
+          (isBn
+            ? 'কোড এবং সার্ভার সংযোগ যাচাই করে আবার চেষ্টা করুন।'
+            : 'Could not pair with Parent. Check the 9-digit code and server connection.'),
       );
     } finally {
       setIsBinding(false);
     }
   };
 
-  // Compute effective status for each app based on the 5-level policy hierarchy
   const limitedPackagesSet = useMemo(() => {
     const set = new Set<string>();
     const alwaysSet = new Set(alwaysAllowedPackages);
@@ -1307,71 +1311,167 @@ export default function ChildHomeScreen({
     return { blocked, always, limited, safe };
   }, [apps, getAppEffectiveState]);
 
-  const filteredApps = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return apps.filter(item => {
-      const st = getAppEffectiveState(item);
-      if (activeTab === 'BLOCKED' && st !== 'BLOCKED') return false;
-      if (activeTab === 'ALWAYS_ALLOWED' && st !== 'ALWAYS_ALLOWED')
-        return false;
-      if (activeTab === 'LIMITED' && st !== 'LIMITED') return false;
-      if (activeTab === 'SAFE_CORE' && st !== 'SAFE_CORE') return false;
-      if (!q) return true;
-      return (
-        item.appName.toLowerCase().includes(q) ||
-        item.packageName.toLowerCase().includes(q)
-      );
-    });
-  }, [apps, activeTab, searchQuery, getAppEffectiveState]);
-
   const handleOpenSafeBrowser = async () => {
     try {
       const res = await InstalledAppsModule?.openSafeBrowser?.();
       if (!res?.launched) {
         Alert.alert(
-          'SafeBrowser Not Installed',
-          'SafeBrowser is not installed on this device yet.',
+          isBn ? 'SafeBrowser ইনস্টল নেই' : 'SafeBrowser Not Installed',
+          isBn
+            ? 'এই ডিভাইসে SafeBrowser এখনো ইনস্টল করা হয়নি।'
+            : 'SafeBrowser is not installed on this device yet.',
         );
       }
     } catch {
-      Alert.alert('Error', 'Could not open SafeBrowser.');
+      Alert.alert(
+        isBn ? 'ত্রুটি' : 'Error',
+        isBn
+          ? 'SafeBrowser চালু করা যায়নি।'
+          : 'Could not open SafeBrowser.',
+      );
     }
   };
 
   if (loading && !refreshing) {
     return (
-      <SafeAreaView style={styles.center}>
-        <ActivityIndicator size="large" color="#2563eb" />
-        <Text style={styles.loadingLabel}>Loading protection status...</Text>
+      <SafeAreaView style={[styles.center, { backgroundColor: theme.bg }]}>
+        <ActivityIndicator size="large" color={theme.primary} />
+        <Text style={[styles.loadingLabel, { color: theme.textSecondary }]}>
+          {isBn
+            ? 'সুরক্ষা স্ট্যাটাস লোড হচ্ছে...'
+            : 'Loading protection status...'}
+        </Text>
       </SafeAreaView>
     );
   }
 
   const allReady = perms.canDrawOverlays && perms.canAccessibility;
+  const activeTempUnlockCount = Object.values(temporaryUnlocks).filter(
+    until => Number(until) > nowEpochMs,
+  ).length;
+  const installTemporarilyAllowed =
+    installMode === 'ALLOW_ALL' || installUnlockUntilMs > nowEpochMs;
+
+  const statusChips = [
+    {
+      id: 'guard',
+      label: allReady
+        ? isBn
+          ? 'গার্ড সক্রিয়'
+          : 'Guard Active'
+        : isBn
+          ? 'পারমিশন বাকি'
+          : 'Needs Setup',
+      bg: allReady ? theme.successSoft : theme.warningSoft,
+      border: allReady ? theme.success : theme.warning,
+      color: allReady ? theme.success : theme.warning,
+    },
+    {
+      id: 'lock',
+      label: isDeviceLocked
+        ? isBn
+          ? 'ডিভাইস লকড'
+          : 'Device Locked'
+        : isBn
+          ? 'আনলকড'
+          : 'Unlocked',
+      bg: isDeviceLocked ? theme.dangerSoft : theme.surfaceElevated,
+      border: isDeviceLocked ? theme.danger : theme.border,
+      color: isDeviceLocked ? theme.danger : theme.textSecondary,
+    },
+    {
+      id: 'apps',
+      label: isBn
+        ? `ব্লক ${counts.blocked} • সীমিত ${counts.limited}`
+        : `Blocked ${counts.blocked} • Limited ${counts.limited}`,
+      bg: counts.blocked > 0 ? theme.warningSoft : theme.surfaceElevated,
+      border: counts.blocked > 0 ? theme.warning : theme.border,
+      color: counts.blocked > 0 ? theme.warning : theme.textSecondary,
+    },
+    {
+      id: 'install',
+      label: installTemporarilyAllowed
+        ? isBn
+          ? 'ইনস্টল চালু'
+          : 'Install On'
+        : isBn
+          ? 'ইনস্টল ব্লকড'
+          : 'Install Blocked',
+      bg: installTemporarilyAllowed ? theme.successSoft : theme.surfaceElevated,
+      border: installTemporarilyAllowed ? theme.success : theme.border,
+      color: installTemporarilyAllowed ? theme.success : theme.textSecondary,
+    },
+    {
+      id: 'net',
+      label: isInternetBlocked
+        ? isBn
+          ? 'ইন্টারনেট পজড'
+          : 'Net Paused'
+        : isBn
+          ? 'ইন্টারনেট চালু'
+          : 'Net Active',
+      bg: isInternetBlocked ? theme.dangerSoft : theme.successSoft,
+      border: isInternetBlocked ? theme.danger : theme.success,
+      color: isInternetBlocked ? theme.danger : theme.success,
+    },
+    {
+      id: 'dpc',
+      label: perms.isDeviceOwner
+        ? 'Device Owner'
+        : perms.canUsageStats
+          ? isBn
+            ? 'Usage চালু'
+            : 'Usage On'
+          : isBn
+            ? 'স্ট্যান্ডার্ড'
+            : 'Standard',
+      bg: perms.isDeviceOwner ? theme.successSoft : theme.surfaceElevated,
+      border: perms.isDeviceOwner ? theme.success : theme.border,
+      color: perms.isDeviceOwner ? theme.success : theme.textSecondary,
+    },
+  ];
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: '#F8FAFC' }]}>
-      <StatusBar barStyle="dark-content" />
+    <SafeAreaView style={[styles.container, { backgroundColor: theme.screenBg }]}>
+      <StatusBar barStyle={theme.statusBarStyle} />
 
-      {/* Minimal Header */}
+      {/* Top Header */}
       <View style={styles.cleanHeader}>
         <View style={styles.cleanHeaderLeft}>
-          <View style={styles.cleanShieldPill}>
+          <View
+            style={[
+              styles.cleanShieldPill,
+              {
+                backgroundColor: theme.primarySoft,
+                borderColor: theme.border,
+              },
+            ]}
+          >
             <Text style={{ fontSize: 15 }}>🛡️</Text>
           </View>
           <View>
-            <Text style={styles.cleanHeaderTitle}>Parental Control</Text>
+            <Text style={[styles.cleanHeaderTitle, { color: theme.textPrimary }]}>
+              {isBn ? 'প্যারেন্টাল কন্ট্রোল' : 'Parental Control'}
+            </Text>
             <View style={styles.cleanConnRow}>
               <View
                 style={[
                   styles.cleanConnDot,
                   {
-                    backgroundColor: isSocketConnected ? '#10B981' : '#94A3B8',
+                    backgroundColor: isSocketConnected
+                      ? theme.success
+                      : theme.textMuted,
                   },
                 ]}
               />
-              <Text style={styles.cleanConnText}>
-                {isSocketConnected ? 'Connected' : 'Syncing...'}
+              <Text style={[styles.cleanConnText, { color: theme.textMuted }]}>
+                {isSocketConnected
+                  ? isBn
+                    ? 'লাইভ যুক্ত'
+                    : 'Connected'
+                  : isBn
+                    ? 'সিঙ্ক হচ্ছে...'
+                    : 'Syncing...'}
               </Text>
             </View>
           </View>
@@ -1386,13 +1486,16 @@ export default function ChildHomeScreen({
                 onPress={() => setLanguage(lang)}
                 style={[
                   styles.cleanLangPill,
-                  active && styles.cleanLangPillActive,
+                  {
+                    backgroundColor: active ? theme.primary : theme.surface,
+                    borderColor: active ? theme.primary : theme.border,
+                  },
                 ]}
               >
                 <Text
                   style={[
                     styles.cleanLangText,
-                    active && styles.cleanLangTextActive,
+                    { color: active ? '#FFFFFF' : theme.textSecondary },
                   ]}
                 >
                   {lang === 'en' ? 'EN' : 'বাংলা'}
@@ -1403,54 +1506,92 @@ export default function ChildHomeScreen({
         </View>
       </View>
 
-      <View style={styles.cleanBody}>
-        {/* Main Monitoring Status Card */}
-        <View style={styles.monitorCard}>
-          <View
-            style={[
-              styles.monitorIconCircle,
-              { backgroundColor: isDeviceLocked ? '#FEF2F2' : '#EFF6FF' },
-            ]}
-          >
-            <Text style={{ fontSize: 34 }}>{isDeviceLocked ? '🔒' : '🛡️'}</Text>
-          </View>
-          <Text style={styles.monitorTitle}>
-            Your parent is monitoring you
-          </Text>
-          <Text style={styles.monitorSubtitle}>
-            {isDeviceLocked
-              ? 'This device is currently locked by your parent.'
-              : 'This device is protected. App usage, screen time, and browsing are managed by your parent.'}
-          </Text>
-
-          <View
-            style={[
-              styles.monitorBadge,
-              {
-                backgroundColor: allReady ? '#DCFCE7' : '#FEF3C7',
-              },
-            ]}
-          >
+      {/* Main Content Area: Compact Monitoring Banner + Live Status Strip */}
+      <View style={styles.mainContent}>
+        <View
+          style={[
+            styles.compactMonitorCard,
+            {
+              backgroundColor: theme.cardBg,
+              borderColor: theme.border,
+            },
+          ]}
+        >
+          <View style={styles.compactMonitorTop}>
             <View
               style={[
-                styles.monitorBadgeDot,
-                { backgroundColor: allReady ? '#16A34A' : '#D97706' },
-              ]}
-            />
-            <Text
-              style={[
-                styles.monitorBadgeText,
-                { color: allReady ? '#15803D' : '#B45309' },
+                styles.compactIconBox,
+                {
+                  backgroundColor: isDeviceLocked
+                    ? theme.dangerSoft
+                    : theme.primarySoft,
+                },
               ]}
             >
-              {allReady ? 'Protection Active' : 'Permissions Needed'}
-            </Text>
+              <Text style={{ fontSize: 20 }}>
+                {isDeviceLocked ? '🔒' : '🛡️'}
+              </Text>
+            </View>
+            <View style={styles.compactMonitorTextWrap}>
+              <Text
+                style={[
+                  styles.compactMonitorTitle,
+                  { color: theme.textPrimary },
+                ]}
+              >
+                {isBn
+                  ? 'আপনার অভিভাবক আপনাকে পর্যবেক্ষণ করছেন'
+                  : 'Your parent is monitoring you'}
+              </Text>
+              <Text
+                style={[
+                  styles.compactMonitorSubtitle,
+                  { color: theme.textSecondary },
+                ]}
+                numberOfLines={2}
+              >
+                {isDeviceLocked
+                  ? isBn
+                    ? 'অভিভাবক ডিভাইসটি লক করেছেন।'
+                    : 'This device is currently locked by your parent.'
+                  : isBn
+                    ? 'অ্যাপ, স্ক্রিন টাইম ও নিরাপদ ব্রাউজিং সুরক্ষিত আছে।'
+                    : 'Apps, screen time, and safe browsing are active.'}
+              </Text>
+            </View>
           </View>
+
+          <View style={styles.statusChipsWrap}>
+            {statusChips.map(chip => (
+              <View
+                key={chip.id}
+                style={[
+                  styles.statusChip,
+                  {
+                    backgroundColor: chip.bg,
+                    borderColor: chip.border,
+                  },
+                ]}
+              >
+                <Text style={[styles.statusChipText, { color: chip.color }]}>
+                  {chip.label}
+                </Text>
+              </View>
+            ))}
+          </View>
+
+          {activeTempUnlockCount > 0 && (
+            <Text style={[styles.tempUnlockNote, { color: theme.primary }]}>
+              {isBn
+                ? `${activeTempUnlockCount}টি অ্যাপ সাময়িকভাবে আনলক করা আছে`
+                : `${activeTempUnlockCount} app(s) temporarily unlocked`}
+            </Text>
+          )}
 
           {!allReady && (
             <TouchableOpacity
               activeOpacity={0.85}
-              style={styles.rebindBtn}
+              style={[styles.rebindBtn, { backgroundColor: theme.primary }]}
               onPress={() =>
                 navigation.navigate('ChildPermissions', {
                   child: boundChild || undefined,
@@ -1458,32 +1599,55 @@ export default function ChildHomeScreen({
               }
             >
               <Text style={styles.rebindBtnText}>
-                Restore Required Permissions
+                {isBn
+                  ? 'প্রয়োজনীয় পারমিশন চালু করুন'
+                  : 'Restore Required Permissions'}
               </Text>
             </TouchableOpacity>
           )}
         </View>
+      </View>
 
-        {/* SafeBrowser Search Bar Card */}
-        <View style={styles.browserCard}>
-          <Text style={styles.browserCardLabel}>SafeBrowser</Text>
-          <TouchableOpacity
-            activeOpacity={0.85}
-            onPress={handleOpenSafeBrowser}
-            style={styles.browserSearchBar}
-          >
-            <Text style={styles.browserSearchIcon}>🔍</Text>
-            <Text style={styles.browserSearchPlaceholder} numberOfLines={1}>
-              Search safely with SafeBrowser...
-            </Text>
-            <View style={styles.browserOpenPill}>
-              <Text style={styles.browserOpenPillText}>Open</Text>
+      {/* Bottom Dock: Industry-Standard Thumb-Zone SafeBrowser Launcher */}
+      <View
+        style={[
+          styles.bottomDock,
+          {
+            backgroundColor: theme.screenBg,
+            borderTopColor: theme.border,
+          },
+        ]}
+      >
+        <TouchableOpacity
+          activeOpacity={0.88}
+          onPress={handleOpenSafeBrowser}
+          style={[
+            styles.dockSearchPill,
+            {
+              backgroundColor: theme.surface,
+              borderColor: theme.border,
+            },
+          ]}
+        >
+          <View style={styles.dockSearchLeft}>
+            <Text style={styles.dockSearchIcon}>🔍</Text>
+            <View style={styles.dockTextGroup}>
+              <Text style={[styles.dockTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                Open SafeBrowser
+              </Text>
+              <Text style={[styles.dockSubtitle, { color: theme.textMuted }]} numberOfLines={1}>
+                {isBn
+                  ? 'নিরাপদে ওয়েব সার্চ ও ব্রাউজ করুন'
+                  : 'Search & browse safely'}
+              </Text>
             </View>
-          </TouchableOpacity>
-          <Text style={styles.browserHelperText}>
-            Tap to launch the SafeBrowser app for filtered web browsing.
-          </Text>
-        </View>
+          </View>
+          <View style={[styles.dockActionBtn, { backgroundColor: theme.primary }]}>
+            <Text style={styles.dockActionText}>
+              {isBn ? 'খুলুন' : 'Open'}
+            </Text>
+          </View>
+        </TouchableOpacity>
       </View>
 
       {/* Uninstall Request Confirmation Modal */}
@@ -1494,9 +1658,20 @@ export default function ChildHomeScreen({
         onRequestClose={() => setUninstallConfirmTarget(null)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Request Uninstall Approval?</Text>
-            <Text style={styles.modalSubtitle}>
+          <View
+            style={[
+              styles.modalCard,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+                borderWidth: 1,
+              },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+              Request Uninstall Approval?
+            </Text>
+            <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
               "{uninstallConfirmTarget?.appName}" (
               {uninstallConfirmTarget?.packageName}) is protected against
               uninstallation. Send a request to your Parent for a temporary
@@ -1504,13 +1679,20 @@ export default function ChildHomeScreen({
             </Text>
             <View style={styles.modalActions}>
               <TouchableOpacity
-                style={styles.modalCancelBtn}
+                style={[
+                  styles.modalCancelBtn,
+                  { backgroundColor: theme.surfaceElevated },
+                ]}
                 onPress={() => setUninstallConfirmTarget(null)}
               >
-                <Text style={styles.modalCancelText}>Cancel</Text>
+                <Text
+                  style={[styles.modalCancelText, { color: theme.textSecondary }]}
+                >
+                  Cancel
+                </Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={styles.modalBindBtn}
+                style={[styles.modalBindBtn, { backgroundColor: theme.primary }]}
                 onPress={() => {
                   if (uninstallConfirmTarget) {
                     handleRequestUninstallSubmit(uninstallConfirmTarget);
@@ -1532,20 +1714,36 @@ export default function ChildHomeScreen({
         onRequestClose={() => setIsPairModalVisible(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>
+          <View
+            style={[
+              styles.modalCard,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+                borderWidth: 1,
+              },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
               {boundChild ? 'Parent Connection Status' : 'Pair with Parent App'}
             </Text>
-            <Text style={styles.modalSubtitle}>
+            <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
               {boundChild
                 ? `Connected as "${boundChild.deviceName}". Enter a new 9-digit code below only if you want to re-bind.`
                 : 'Open the Parent App, tap "+ Add Child Device", and enter the 9-digit binding code below:'}
             </Text>
 
             <TextInput
-              style={styles.codeInput}
+              style={[
+                styles.codeInput,
+                {
+                  color: theme.textPrimary,
+                  borderColor: theme.border,
+                  backgroundColor: theme.surfaceElevated,
+                },
+              ]}
               placeholder="Enter 9-digit code"
-              placeholderTextColor="#9ca3af"
+              placeholderTextColor={theme.textMuted}
               keyboardType="number-pad"
               maxLength={9}
               value={bindingCode}
@@ -1554,14 +1752,21 @@ export default function ChildHomeScreen({
 
             <View style={styles.modalActions}>
               <TouchableOpacity
-                style={styles.modalCancelBtn}
+                style={[
+                  styles.modalCancelBtn,
+                  { backgroundColor: theme.surfaceElevated },
+                ]}
                 onPress={() => setIsPairModalVisible(false)}
               >
-                <Text style={styles.modalCancelText}>Close</Text>
+                <Text
+                  style={[styles.modalCancelText, { color: theme.textSecondary }]}
+                >
+                  Close
+                </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
-                style={styles.modalBindBtn}
+                style={[styles.modalBindBtn, { backgroundColor: theme.primary }]}
                 onPress={handleBindWithCode}
                 disabled={isBinding}
               >
@@ -1584,8 +1789,10 @@ export default function ChildHomeScreen({
             position: 'absolute',
             left: 16,
             right: 16,
-            bottom: 22,
-            backgroundColor: '#0F172A',
+            bottom: 92,
+            backgroundColor: theme.surfaceElevated,
+            borderColor: theme.border,
+            borderWidth: 1,
             borderRadius: 14,
             paddingHorizontal: 14,
             paddingVertical: 12,
@@ -1593,7 +1800,7 @@ export default function ChildHomeScreen({
             alignItems: 'center',
             shadowColor: '#000',
             shadowOffset: { width: 0, height: 4 },
-            shadowOpacity: 0.25,
+            shadowOpacity: 0.2,
             shadowRadius: 8,
             elevation: 8,
             opacity: toastAnim,
@@ -1612,7 +1819,7 @@ export default function ChildHomeScreen({
           </Text>
           <Text
             style={{
-              color: '#F8FAFC',
+              color: theme.textPrimary,
               fontSize: 13.5,
               fontWeight: '700',
               flex: 1,
@@ -1628,160 +1835,17 @@ export default function ChildHomeScreen({
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#ffffff' },
+  container: { flex: 1 },
   center: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: '#ffffff',
   },
   loadingLabel: {
     marginTop: 12,
     fontSize: 14,
     fontWeight: '600',
-    color: '#4b5563',
   },
-  topBox: {
-    paddingHorizontal: 14,
-    paddingTop: 12,
-    paddingBottom: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: '#e5e7eb',
-    backgroundColor: '#f9fafb',
-  },
-  headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 4,
-    gap: 8,
-  },
-  header: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#111827',
-  },
-  subHeader: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#4b5563',
-    marginTop: 2,
-  },
-  pairBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  pairBadgeLive: { backgroundColor: '#dcfce7' },
-  pairBadgeCached: { backgroundColor: '#fef3c7' },
-  pairBadgeUnbound: { backgroundColor: '#fee2e2' },
-  pairBadgeText: { fontSize: 11, fontWeight: '800' },
-  statusLine: {
-    fontSize: 12,
-    fontWeight: '600',
-    marginTop: 4,
-    marginBottom: 10,
-  },
-  readyText: { color: '#15803d' },
-  cachedText: { color: '#b45309' },
-  warnText: { color: '#b91c1c' },
-  permRow: { flexDirection: 'row', gap: 6, marginBottom: 10 },
-  permBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 10,
-    alignItems: 'center',
-    borderWidth: 1,
-  },
-  permBtnOk: {
-    backgroundColor: '#dcfce7',
-    borderColor: '#86efac',
-  },
-  permBtnNeed: {
-    backgroundColor: '#2563eb',
-    borderColor: '#1d4ed8',
-  },
-  permBtnOptional: {
-    backgroundColor: '#f3f4f6',
-    borderColor: '#d1d5db',
-  },
-  permText: { fontSize: 11.5, fontWeight: '700' },
-  permTextOk: { color: '#166534' },
-  permTextNeed: { color: '#ffffff' },
-  permTextOptional: { color: '#374151' },
-  searchInput: {
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#d1d5db',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    fontSize: 13.5,
-    color: '#111827',
-    marginBottom: 8,
-  },
-  tabRow: {
-    flexDirection: 'row',
-    gap: 5,
-  },
-  tabBtn: {
-    flex: 1,
-    paddingVertical: 7,
-    paddingHorizontal: 4,
-    borderRadius: 8,
-    backgroundColor: '#e5e7eb',
-    alignItems: 'center',
-  },
-  tabBtnActive: {
-    backgroundColor: '#111827',
-  },
-  tabBtnText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: '#374151',
-  },
-  tabBtnTextActive: {
-    color: '#ffffff',
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f3f4f6',
-  },
-  icon: { width: 42, height: 42, borderRadius: 10, marginRight: 12 },
-  placeholder: {
-    backgroundColor: '#e5e7eb',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  placeholderLetter: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#4b5563',
-  },
-  meta: { flex: 1, paddingRight: 8 },
-  name: { fontSize: 15, fontWeight: '600', color: '#111827' },
-  pkg: { fontSize: 12, color: '#6b7280', marginTop: 2 },
-  statusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-  },
-  blockedBadge: { backgroundColor: '#fee2e2' },
-  alwaysBadge: { backgroundColor: '#d1fae5' },
-  limitedBadge: { backgroundColor: '#fef3c7' },
-  safeBadge: { backgroundColor: '#e0f2fe' },
-  statusBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  blockedBadgeText: { color: '#b91c1c' },
-  alwaysBadgeText: { color: '#047857' },
-  limitedBadgeText: { color: '#b45309' },
-  safeBadgeText: { color: '#0369a1' },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.55)',
@@ -1791,31 +1855,26 @@ const styles = StyleSheet.create({
   },
   modalCard: {
     width: '100%',
-    backgroundColor: '#ffffff',
     borderRadius: 20,
     padding: 20,
   },
   modalTitle: {
     fontSize: 18,
     fontWeight: '800',
-    color: '#111827',
     marginBottom: 6,
   },
   modalSubtitle: {
     fontSize: 13,
-    color: '#4b5563',
     lineHeight: 19,
     marginBottom: 14,
   },
   codeInput: {
     borderWidth: 1,
-    borderColor: '#d1d5db',
     borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 18,
     fontWeight: '700',
-    color: '#111827',
     letterSpacing: 3,
     textAlign: 'center',
     marginBottom: 16,
@@ -1828,19 +1887,16 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: 12,
     borderRadius: 12,
-    backgroundColor: '#f3f4f6',
     alignItems: 'center',
   },
   modalCancelText: {
     fontSize: 14,
     fontWeight: '700',
-    color: '#374151',
   },
   modalBindBtn: {
     flex: 1.5,
     paddingVertical: 12,
     borderRadius: 12,
-    backgroundColor: '#2563eb',
     alignItems: 'center',
   },
   modalBindText: {
@@ -1852,9 +1908,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingTop: 14,
-    paddingBottom: 12,
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    paddingBottom: 10,
   },
   cleanHeaderLeft: {
     flexDirection: 'row',
@@ -1865,16 +1921,13 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 12,
-    backgroundColor: '#EFF6FF',
     borderWidth: 1,
-    borderColor: '#BFDBFE',
     alignItems: 'center',
     justifyContent: 'center',
   },
   cleanHeaderTitle: {
     fontSize: 15,
     fontWeight: '800',
-    color: '#0F172A',
   },
   cleanConnRow: {
     flexDirection: 'row',
@@ -1890,7 +1943,6 @@ const styles = StyleSheet.create({
   cleanConnText: {
     fontSize: 11.5,
     fontWeight: '600',
-    color: '#64748B',
   },
   cleanLangRow: {
     flexDirection: 'row',
@@ -1900,146 +1952,134 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 999,
-    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  cleanLangPillActive: {
-    backgroundColor: '#2563EB',
-    borderColor: '#2563EB',
   },
   cleanLangText: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#475569',
   },
-  cleanLangTextActive: {
-    color: '#FFFFFF',
-  },
-  cleanBody: {
+  mainContent: {
     flex: 1,
-    paddingHorizontal: 20,
-    justifyContent: 'center',
-    gap: 18,
-    paddingBottom: 32,
+    paddingHorizontal: 18,
+    paddingTop: 6,
+    justifyContent: 'flex-start',
   },
-  monitorCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    padding: 24,
-    alignItems: 'center',
+  compactMonitorCard: {
+    borderRadius: 18,
+    padding: 14,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.05,
-    shadowRadius: 14,
-    elevation: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 1,
   },
-  monitorIconCircle: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-  },
-  monitorTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#0F172A',
-    textAlign: 'center',
-  },
-  monitorSubtitle: {
-    fontSize: 13.5,
-    color: '#64748B',
-    textAlign: 'center',
-    lineHeight: 20,
-    marginTop: 8,
-    marginBottom: 16,
-  },
-  monitorBadge: {
+  compactMonitorTop: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
+    gap: 11,
+    marginBottom: 11,
   },
-  monitorBadgeDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
+  compactIconBox: {
+    width: 42,
+    height: 42,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  monitorBadgeText: {
-    fontSize: 12,
+  compactMonitorTextWrap: {
+    flex: 1,
+  },
+  compactMonitorTitle: {
+    fontSize: 14.5,
     fontWeight: '800',
   },
-  rebindBtn: {
-    marginTop: 14,
-    backgroundColor: '#2563EB',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 12,
+  compactMonitorSubtitle: {
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 2,
   },
-  rebindBtnText: {
-    color: '#FFFFFF',
-    fontSize: 13,
+  statusChipsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  statusChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  statusChipText: {
+    fontSize: 10.5,
     fontWeight: '700',
   },
-  browserCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    padding: 18,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.04,
-    shadowRadius: 10,
-    elevation: 2,
+  tempUnlockNote: {
+    marginTop: 8,
+    fontSize: 11,
+    fontWeight: '600',
   },
-  browserCardLabel: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#334155',
-    marginBottom: 10,
-  },
-  browserSearchBar: {
-    flexDirection: 'row',
+  rebindBtn: {
+    marginTop: 11,
+    paddingVertical: 9,
+    borderRadius: 11,
     alignItems: 'center',
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 14,
-    paddingLeft: 14,
-    paddingRight: 8,
-    paddingVertical: 8,
-    gap: 8,
   },
-  browserSearchIcon: {
-    fontSize: 16,
-  },
-  browserSearchPlaceholder: {
-    flex: 1,
-    fontSize: 14,
-    color: '#64748B',
-    fontWeight: '500',
-  },
-  browserOpenPill: {
-    backgroundColor: '#2563EB',
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 10,
-  },
-  browserOpenPillText: {
+  rebindBtnText: {
     color: '#FFFFFF',
     fontSize: 12.5,
     fontWeight: '700',
   },
-  browserHelperText: {
-    fontSize: 11.5,
-    color: '#94A3B8',
-    marginTop: 8,
+  bottomDock: {
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 16,
+    borderTopWidth: 1,
+  },
+  dockSearchPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingLeft: 16,
+    paddingRight: 7,
+    paddingVertical: 7,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 3,
+    gap: 10,
+  },
+  dockSearchLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    gap: 10,
+  },
+  dockSearchIcon: {
+    fontSize: 16,
+  },
+  dockTextGroup: {
+    flex: 1,
+  },
+  dockTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+  },
+  dockSubtitle: {
+    fontSize: 11,
+    marginTop: 1,
+  },
+  dockActionBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 999,
+  },
+  dockActionText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
   },
 });
