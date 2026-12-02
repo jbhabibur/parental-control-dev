@@ -42,7 +42,7 @@ export const protectParent = async (req, res, next) => {
       });
     }
 
-    if (parent.activeSessionId && decoded.sid !== parent.activeSessionId) {
+    if (!parent.activeSessionId || decoded.sid !== parent.activeSessionId) {
       return res.status(401).json({
         success: false,
         code: "SESSION_REVOKED",
@@ -56,6 +56,7 @@ export const protectParent = async (req, res, next) => {
       authProvider: parent.authProvider,
     };
     req.user = req.parent;
+    req.sessionId = decoded.sid || null;
     next();
   } catch (error) {
     if (error.name === "TokenExpiredError") {

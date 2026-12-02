@@ -11,7 +11,7 @@ import {
   cacheDevicePolicy,
   getCachedPolicyByDeviceId,
   getCachedPolicyByHardwareId,
-} from "../utils/policy-cache.util.js";
+} from "../config/redis.js";
 import { expireTemporaryAppUnlocks } from "./permission-request.controller.js";
 
 /**

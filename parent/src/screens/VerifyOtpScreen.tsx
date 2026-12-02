@@ -18,6 +18,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import * as Keychain from 'react-native-keychain';
 import apiClient from '../api/client';
+import { connectParentSocket } from '../services/socketService';
 import { RootStackParamList } from '../navigation/AppNavigator';
 
 // ==========================================
@@ -138,7 +139,14 @@ const VerifyOtpScreen: React.FC<Props> = ({ route, navigation }) => {
       const data = await verifyOtpService(email, otp);
 
       if (data.success) {
-        await Keychain.setGenericPassword('parent_token', data.token);
+        if (data.token) {
+          await Keychain.setGenericPassword('parent_token', data.token);
+        }
+        try {
+          await connectParentSocket();
+        } catch {
+          // Non-fatal: HomeScreen also retries socket connection
+        }
         navigation.reset({
           index: 0,
           routes: [{ name: 'Home', params: { parent: data.parent } }],

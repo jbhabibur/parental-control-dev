@@ -1,9 +1,17 @@
 import axios from 'axios';
 import * as Keychain from 'react-native-keychain';
-import { SERVER_URL } from '@env';
+import { SERVER_URL as ENV_SERVER_URL } from '@env';
+
+const normalizedServerUrl = String(ENV_SERVER_URL || '')
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/api$/, '');
+
+export const SERVER_URL = normalizedServerUrl;
+export const API_BASE_URL = `${normalizedServerUrl}/api`;
 
 const apiClient = axios.create({
-  baseURL: SERVER_URL,
+  baseURL: API_BASE_URL,
   timeout: 45000,
   headers: {
     'Content-Type': 'application/json',

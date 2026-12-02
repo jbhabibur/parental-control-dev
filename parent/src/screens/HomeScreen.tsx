@@ -31,7 +31,11 @@ import * as Keychain from 'react-native-keychain';
 import apiClient from '../api/client';
 import { SERVER_URL } from '@env';
 import { RootStackParamList } from '../navigation/AppNavigator';
-import { socket, connectParentSocket } from '../services/socketService';
+import {
+  socket,
+  connectParentSocket,
+  disconnectParentSocket,
+} from '../services/socketService';
 import {
   useTheme as useGlobalTheme,
   type DashboardThemeKey,
@@ -1380,7 +1384,12 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   const handleLogout = async (): Promise<void> => {
     dashboardMemoryCache = null;
     lastFetchedAtRef.current = 0;
-    socket.disconnect();
+    try {
+      await apiClient.post('/parent-auth/signout');
+    } catch {
+      // Proceed with local logout even if network is unavailable
+    }
+    disconnectParentSocket();
     await clearSessionService();
     navigation.replace('SignIn');
   };

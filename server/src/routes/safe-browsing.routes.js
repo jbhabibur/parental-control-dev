@@ -1,6 +1,7 @@
 import express from "express";
 import { protectParent } from "../middlewares/auth.middleware.js";
 import {
+  checkSafeBrowserBindingLogin,
   getChildSafeBrowsingPolicy,
   getParentSafeBrowsingPolicy,
   updateSafeBrowsingConfig,
@@ -14,7 +15,9 @@ import {
 
 const safeBrowsingRouter = express.Router();
 
-// Child / SafeBrowser endpoints
+// Child / SafeBrowser endpoints (enforces child binding to a parent)
+safeBrowsingRouter.post("/login", checkSafeBrowserBindingLogin);
+safeBrowsingRouter.get("/session-check", checkSafeBrowserBindingLogin);
 safeBrowsingRouter.get("/child-policy/:hardwareId", getChildSafeBrowsingPolicy);
 safeBrowsingRouter.post("/history", logBrowsingHistory);
 safeBrowsingRouter.post("/dns-check", checkDnsAndUrlPolicy);

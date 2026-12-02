@@ -5,6 +5,7 @@ import {
   completeBinding,
   bindChildDevice,
   getBindingStatus,
+  unbindChildDevice,
 } from "../controllers/binding.controller.js";
 import { protectParent } from "../middlewares/auth.middleware.js";
 
@@ -22,5 +23,9 @@ router.post("/complete", completeBinding);
 
 // Legacy single-step bind
 router.post("/bind", bindChildDevice);
+
+// Parent-only unbind: permanently deletes ChildDevice from DB, sends Child to Pairing Code screen & logs out SafeBrowser
+router.post("/unbind", protectParent, unbindChildDevice);
+router.delete("/:childDeviceId", protectParent, unbindChildDevice);
 
 export default router;

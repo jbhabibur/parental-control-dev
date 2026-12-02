@@ -7,7 +7,7 @@ import {
   computeEffectiveAppLists,
   isExemptSystemOrDialerApp,
 } from "../utils/app-policy.helper.js";
-import { cacheDevicePolicy } from "../utils/policy-cache.util.js";
+import { cacheDevicePolicy } from "./redis.js";
 import {
   pruneRestrictedPackagesFromLimitRules,
   upsertAppUsageSessionsAndBuildMaps,
@@ -162,7 +162,7 @@ export const broadcastUpdatedDevicePolicies = async (
         type: { in: ["APP_ACCESS", "APP_UNINSTALL", "APP_INSTALL"] },
       },
       orderBy: { createdAt: "desc" },
-      take: 60,
+      take: env.SOCKET_LIMIT_PENDING_REQUESTS,
       select: { type: true, packageName: true, status: true },
     }),
   ]);
@@ -312,30 +312,36 @@ export const broadcastUpdatedDevicePolicies = async (
 };
 
 /**
- * Initializes and configures the Socket.IO server.
+ * Initializes and configures the Socket.IO server strictly from env.
  */
 const initializeSocket = (httpServer) => {
+  const allowedOrigins = new Set(env.CLIENT_ORIGINS);
+
   const io = new Server(httpServer, {
     transports: ["polling", "websocket"],
-    maxHttpBufferSize: 15 * 1024 * 1024, // 15MB to support app icons in child:sync_apps
-    pingTimeout: 20000,
-    pingInterval: 25000,
+    maxHttpBufferSize: env.SOCKET_MAX_HTTP_BUFFER_SIZE,
+    pingTimeout: env.SOCKET_PING_TIMEOUT,
+    pingInterval: env.SOCKET_PING_INTERVAL,
     cors: {
       origin(origin, callback) {
-        if (
-          !origin ||
-          !env.CLIENT_ORIGINS ||
-          env.CLIENT_ORIGINS.includes("*") ||
-          env.CLIENT_ORIGINS.includes(origin)
-        ) {
+        if (!origin) {
+          if (env.SOCKET_ALLOW_NO_ORIGIN) {
+            return callback(null, true);
+          }
+
+          console.warn("[SOCKET] Blocked missing CORS origin");
+          return callback(new Error("Origin required"));
+        }
+
+        if (allowedOrigins.has(origin)) {
           return callback(null, true);
         }
 
         console.warn("[SOCKET] Blocked by CORS origin:", origin);
         return callback(new Error("Origin not allowed"));
       },
-      methods: ["GET", "POST"],
-      credentials: true,
+      methods: env.SOCKET_METHODS,
+      credentials: env.SOCKET_CREDENTIALS,
     },
   });
 
@@ -494,7 +500,7 @@ const initializeSocket = (httpServer) => {
             },
             permissionRequests: {
               orderBy: { createdAt: "desc" },
-              take: 30,
+              take: env.SOCKET_SYNC_PENDING_REQUESTS_LIMIT,
               select: {
                 id: true,
                 childDeviceId: true,
@@ -520,8 +526,6 @@ const initializeSocket = (httpServer) => {
       }
 
       // 1. Parent updates blocked apps
-      // Rule: Apps in AlwaysAllowed cannot be blocked directly; remove from AlwaysAllowed first.
-      // Emergency/dialer/system apps cannot be blocked.
       socket.on(
         "parent:update_blocked_apps",
         async ({ deviceId, blockedPackages }) => {
@@ -573,8 +577,6 @@ const initializeSocket = (httpServer) => {
             });
 
             await prisma.$transaction(async (tx) => {
-              // Reset non-exempt, non-always-allowed apps to unblocked first,
-              // then apply safeBlockedPackages. AlwaysAllowed apps stay unblocked & untouched.
               await tx.childApp.updateMany({
                 where: {
                   childDeviceId: ownedDevice.id,
@@ -587,7 +589,6 @@ const initializeSocket = (httpServer) => {
                 },
               });
 
-              // Ensure exempt apps are never blocked
               await tx.childApp.updateMany({
                 where: {
                   childDeviceId: ownedDevice.id,
@@ -657,7 +658,6 @@ const initializeSocket = (httpServer) => {
       );
 
       // 2. Parent updates always-allowed apps
-      // Rule: Parent can add or remove apps in AlwaysAllowed, without blocking inside this list.
       socket.on(
         "parent:update_allowed_apps",
         async ({ deviceId, allowedPackages }) => {
@@ -855,10 +855,10 @@ const initializeSocket = (httpServer) => {
           const ruleData = {
             childDeviceId: ownedDevice.id,
             remark: rule.remark || null,
-            limitType: rule.limitType || "TOTAL_TIME",
-            dayPreset: rule.dayPreset || "EVERY_DAY",
+            limitType: rule.limitType,
+            dayPreset: rule.dayPreset,
             customDays: Array.isArray(rule.customDays) ? rule.customDays : [],
-            totalMinutes: Number(rule.totalMinutes) || 60,
+            totalMinutes: Number(rule.totalMinutes ?? env.SOCKET_DEFAULT_LIMIT_MINUTES),
             individualLimits: sanitizedIndividualLimits,
             downtimeStart: rule.downtimeStart || null,
             downtimeEnd: rule.downtimeEnd || null,
@@ -866,7 +866,7 @@ const initializeSocket = (httpServer) => {
             geofenceName: rule.geofenceName || null,
             geofenceLatitude: Boolean(rule.geofenceEnabled) ? parsedLat : null,
             geofenceLongitude: Boolean(rule.geofenceEnabled) ? parsedLng : null,
-            geofenceRadiusMeters: Number(rule.geofenceRadiusMeters) || 200,
+            geofenceRadiusMeters: Number(rule.geofenceRadiusMeters ?? env.SOCKET_DEFAULT_GEOFENCE_RADIUS),
             targetPackages,
             isActive: true,
           };
@@ -952,7 +952,7 @@ const initializeSocket = (httpServer) => {
         }
       });
 
-      // 5. Parent updates Global App Install & Uninstall Protection Modes (4 independent states)
+      // 5. Parent updates Global App Install & Uninstall Protection Modes
       socket.on(
         "parent:update_protection_modes",
         async ({ deviceId, installMode, uninstallMode }) => {
@@ -974,18 +974,14 @@ const initializeSocket = (httpServer) => {
                 ? "ALLOW_ALL"
                 : installMode === "BLOCK_ALL"
                   ? "BLOCK_ALL"
-                  : ownedDevice.installMode === "ALLOW_ALL"
-                    ? "ALLOW_ALL"
-                    : "BLOCK_ALL";
+                  : ownedDevice.installMode;
 
             const nextUninstallMode =
               uninstallMode === "ALLOW_ALL"
                 ? "ALLOW_ALL"
                 : uninstallMode === "BLOCK_ALL"
                   ? "BLOCK_ALL"
-                  : ownedDevice.uninstallMode === "ALLOW_ALL"
-                    ? "ALLOW_ALL"
-                    : "BLOCK_ALL";
+                  : ownedDevice.uninstallMode;
 
             await prisma.childDevice.update({
               where: { id: ownedDevice.id },
@@ -1079,7 +1075,6 @@ const initializeSocket = (httpServer) => {
       });
 
       // 1. Installed apps sync
-      // Default state for newly discovered non-exempt apps: blocked = true, alwaysAllowed = false.
       socket.on("child:sync_apps", async (payload) => {
         const installedApps = payload?.installedApps;
 
@@ -1109,9 +1104,6 @@ const initializeSocket = (httpServer) => {
                 isSystemApp: Boolean(app.isSystemApp),
                 isEmergencyApp: isExempt,
                 isInstalled: true,
-
-                // Exempt emergency/dialer/system apps stay unblocked;
-                // all other newly discovered apps start blocked by default.
                 isBlocked: !isExempt,
                 isAlwaysAllowed: false,
               });
@@ -1128,7 +1120,6 @@ const initializeSocket = (httpServer) => {
 
           await prisma.$transaction(
             async (tx) => {
-              // Remove stale headless system daemon rows that are no longer part of launchable apps
               await tx.childApp.deleteMany({
                 where: {
                   childDeviceId: device.id,
@@ -1188,12 +1179,11 @@ const initializeSocket = (httpServer) => {
               });
             },
             {
-              maxWait: 10000,
-              timeout: 20000,
+              maxWait: env.SOCKET_TX_MAX_WAIT,
+              timeout: env.SOCKET_TX_TIMEOUT,
             },
           );
 
-          // Update appIconUrl in parallel batches outside the transaction for existing apps missing an icon
           const appsWithIcon = sanitizedApps.filter((a) => a.appIconUrl);
           if (appsWithIcon.length > 0) {
             const existingApps = await prisma.childApp.findMany({
@@ -1209,8 +1199,8 @@ const initializeSocket = (httpServer) => {
             const toUpdate = appsWithIcon.filter(
               (a) => !existingIconMap.get(a.packageName),
             );
-            for (let i = 0; i < toUpdate.length; i += 15) {
-              const chunk = toUpdate.slice(i, i + 15);
+            for (let i = 0; i < toUpdate.length; i += env.SOCKET_ICON_BATCH_SIZE) {
+              const chunk = toUpdate.slice(i, i + env.SOCKET_ICON_BATCH_SIZE);
               await Promise.all(
                 chunk.map((appItem) =>
                   prisma.childApp.updateMany({
@@ -1298,7 +1288,6 @@ const initializeSocket = (httpServer) => {
 
       if (role === "CHILD" && device?.id) {
         try {
-          // Only mark child offline if no other socket (e.g. Child App vs SafeBrowser) remains in the device room
           const remainingSockets = await io.in(roomName).fetchSockets();
           if (remainingSockets.length > 0) {
             return;

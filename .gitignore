@@ -12,11 +12,6 @@
 **/ios/Pods/
 **/*.tsbuildinfo
 
-# Environment secrets
-**/.env
-**/.env.*
-!**/.env.example
-
 # Logs
 **/*.log
 npm-debug.log*

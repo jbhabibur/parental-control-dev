@@ -63,7 +63,7 @@ export default function ImageSafetyScreen({ route, navigation }: Props) {
   const handleTogglePreventDelete = async (val: boolean) => {
     setPreventDelete(val);
     try {
-      await apiClient.post(`/device/${device.id}/gallery-delete-protection`, {
+      await apiClient.post(`/device/${device.id}/gallery-protection`, {
         preventGalleryDelete: val,
       });
     } catch {

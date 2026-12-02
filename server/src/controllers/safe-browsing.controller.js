@@ -1,6 +1,8 @@
 import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
 
+export const SAFE_BROWSER_UNBOUND_MESSAGE = "install child and bind you parent";
+
 const SINKHOLE_IPS = new Set([
   "0.0.0.0",
   "127.0.0.1",
@@ -8,6 +10,63 @@ const SINKHOLE_IPS = new Set([
   "::1",
   "14.1.103.98",
 ]);
+
+const assertChildBoundForSafeBrowser = async ({ hardwareId, childDeviceId } = {}) => {
+  const cleanHwId = hardwareId ? String(hardwareId).trim() : "";
+  const cleanDeviceId = childDeviceId ? String(childDeviceId).trim() : "";
+
+  if (!cleanHwId && !cleanDeviceId) {
+    return {
+      ok: false,
+      status: 403,
+      code: "CHILD_NOT_BOUND",
+      message: SAFE_BROWSER_UNBOUND_MESSAGE,
+      child: null,
+    };
+  }
+
+  const child = await prisma.childDevice.findFirst({
+    where: cleanHwId ? { hardwareId: cleanHwId } : { id: cleanDeviceId },
+    select: {
+      id: true,
+      hardwareId: true,
+      deviceName: true,
+      parentId: true,
+      isActive: true,
+      isBound: true,
+    },
+  });
+
+  if (!child || !child.isBound || !child.parentId) {
+    return {
+      ok: false,
+      status: 403,
+      code: "CHILD_NOT_BOUND",
+      message: SAFE_BROWSER_UNBOUND_MESSAGE,
+      child: null,
+    };
+  }
+
+  const registry = await prisma.deviceRegistry.findUnique({
+    where: { hardwareId: child.hardwareId },
+    select: { role: true },
+  });
+
+  if (!registry || registry.role !== "CHILD") {
+    return {
+      ok: false,
+      status: 403,
+      code: "INVALID_DEVICE_ROLE",
+      message: SAFE_BROWSER_UNBOUND_MESSAGE,
+      child: null,
+    };
+  }
+
+  return {
+    ok: true,
+    child,
+  };
+};
 
 export const normalizeDomain = (rawInput = "") => {
   try {
@@ -148,7 +207,7 @@ const isSinkholeValue = (value = "") => {
   }
   return (
     v === "block.circlenetworkbd.net" ||
-    v.endsWith(".circlenetworkbd.net") && v.startsWith("block") ||
+    (v.endsWith(".circlenetworkbd.net") && v.startsWith("block")) ||
     /^(?:block|blocked|sinkhole|rpz)\./i.test(v) ||
     /\.(?:block|blocked|sinkhole)\./i.test(v)
   );
@@ -401,29 +460,68 @@ export const emitWebsiteAccessRequest = async (req, childDevice, requestRecord) 
   }
 };
 
+// POST /api/safe-browsing/login & GET /api/safe-browsing/session-check (SafeBrowser Binding Gate)
+export const checkSafeBrowserBindingLogin = async (req, res, next) => {
+  try {
+    const hardwareId =
+      req.body?.hardwareId ||
+      req.query?.hardwareId ||
+      req.params?.hardwareId ||
+      req.headers["x-hardware-id"];
+    const childDeviceId = req.body?.childDeviceId || req.query?.childDeviceId;
+
+    const guard = await assertChildBoundForSafeBrowser({
+      hardwareId,
+      childDeviceId,
+    });
+
+    if (!guard.ok) {
+      return res.status(guard.status).json({
+        success: false,
+        allowed: false,
+        forceLogout: true,
+        code: guard.code,
+        message: SAFE_BROWSER_UNBOUND_MESSAGE,
+      });
+    }
+
+    const policy = await buildSafeBrowsingPolicyPayload(guard.child.id);
+
+    return res.status(200).json({
+      success: true,
+      allowed: true,
+      forceLogout: false,
+      child: guard.child,
+      policy,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // GET /api/safe-browsing/child-policy/:hardwareId
 export const getChildSafeBrowsingPolicy = async (req, res, next) => {
   try {
     const { hardwareId } = req.params;
-    const child = await prisma.childDevice.findUnique({
-      where: { hardwareId },
-      select: { id: true, hardwareId: true, deviceName: true, parentId: true },
-    });
+    const guard = await assertChildBoundForSafeBrowser({ hardwareId });
 
-    if (!child) {
-      return res.status(404).json({
+    if (!guard.ok) {
+      return res.status(guard.status).json({
         success: false,
-        message: "Child device not found.",
+        allowed: false,
+        forceLogout: true,
+        code: guard.code,
+        message: SAFE_BROWSER_UNBOUND_MESSAGE,
       });
     }
 
-    const policy = await buildSafeBrowsingPolicyPayload(child.id);
+    const policy = await buildSafeBrowsingPolicyPayload(guard.child.id);
     return res.status(200).json({
       success: true,
       data: {
-        deviceId: child.id,
-        hardwareId: child.hardwareId,
-        deviceName: child.deviceName,
+        deviceId: guard.child.id,
+        hardwareId: guard.child.hardwareId,
+        deviceName: guard.child.deviceName,
         ...policy,
       },
     });
@@ -710,17 +808,22 @@ export const logBrowsingHistory = async (req, res, next) => {
       });
     }
 
-    const child = await prisma.childDevice.findFirst({
-      where: hardwareId ? { hardwareId } : { id: childDeviceId },
-      select: { id: true, hardwareId: true, deviceName: true, parentId: true },
+    const guard = await assertChildBoundForSafeBrowser({
+      hardwareId,
+      childDeviceId,
     });
-    if (!child) {
-      return res.status(404).json({
+
+    if (!guard.ok) {
+      return res.status(guard.status).json({
         success: false,
-        message: "Child device not found.",
+        allowed: false,
+        forceLogout: true,
+        code: guard.code,
+        message: SAFE_BROWSER_UNBOUND_MESSAGE,
       });
     }
 
+    const child = guard.child;
     const domain = getMainDomain(url) || normalizeDomain(url) || "unknown";
     const validAction = action === "BLOCKED" ? "BLOCKED" : "ALLOWED";
 
@@ -824,28 +927,33 @@ export const getBrowsingHistory = async (req, res, next) => {
 // 2. If no parent rule matches, check DNS Power (dohEndpoint) last
 export const checkDnsAndUrlPolicy = async (req, res, next) => {
   try {
-    const { hardwareId, url } = req.body;
+    const { hardwareId, childDeviceId, url } = req.body;
     const domain = normalizeDomain(url);
     const mainDomain = getMainDomain(domain) || domain;
 
-    if (!hardwareId || !domain) {
+    if ((!hardwareId && !childDeviceId) || !domain) {
       return res.status(400).json({
         success: false,
-        message: "hardwareId and valid url/domain are required.",
+        message: "hardwareId (or childDeviceId) and valid url/domain are required.",
       });
     }
 
-    const child = await prisma.childDevice.findUnique({
-      where: { hardwareId },
-      select: { id: true },
+    const guard = await assertChildBoundForSafeBrowser({
+      hardwareId,
+      childDeviceId,
     });
-    if (!child) {
-      return res.status(404).json({
+
+    if (!guard.ok) {
+      return res.status(guard.status).json({
         success: false,
-        message: "Child device not found.",
+        allowed: false,
+        forceLogout: true,
+        code: guard.code,
+        message: SAFE_BROWSER_UNBOUND_MESSAGE,
       });
     }
 
+    const child = guard.child;
     const policy = await buildSafeBrowsingPolicyPayload(child.id);
     const { config, blockedDomains, allowedDomains } = policy;
 

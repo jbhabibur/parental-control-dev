@@ -17,7 +17,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import DeviceInfo from 'react-native-device-info';
 import * as Keychain from 'react-native-keychain';
-import apiClient from '../api/client';
+import apiClient, { API_BASE_URL } from '../api/client';
+import { connectParentSocket } from '../services/socketService';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useTheme } from '../theme/theme';
@@ -36,6 +37,8 @@ interface SignInResponse {
   success: boolean;
   message: string;
   token: string;
+  sessionId?: string;
+  sid?: string;
   parent: {
     id: string;
     email: string;
@@ -116,7 +119,7 @@ const signInService = async (
   const deviceModel = DeviceInfo.getModel();
 
   const payload: SignInPayload = {
-    email: email.trim(),
+    email: email.trim().toLowerCase(),
     password,
     hardwareId,
     deviceModel,
@@ -196,12 +199,32 @@ const SignInScreen: React.FC<Props> = ({ navigation }) => {
       const data = await signInService(email, password);
 
       if (data.success) {
-        await Keychain.setGenericPassword('parent_token', data.token);
+        if (data.token) {
+          await Keychain.setGenericPassword('parent_token', data.token);
+        }
+
+        try {
+          await connectParentSocket();
+        } catch {
+          // Non-fatal: HomeScreen also retries socket connection
+        }
+
         navigation.replace('Home', { parent: data.parent });
+      } else {
+        Alert.alert(
+          t('signInFailedTitle'),
+          data.message || t('unableToSignInMsg'),
+        );
       }
     } catch (error: any) {
-      const message =
-        error.response?.data?.message || t('unableToSignInMsg');
+      const serverMsg = error?.response?.data?.message;
+      const message = serverMsg
+        ? serverMsg
+        : error?.code === 'ECONNABORTED'
+          ? t('requestTimeoutMsg')
+          : !error?.response
+            ? `${t('networkErrorMsg')} (${API_BASE_URL})`
+            : `${t('serverErrorPrefix')} ${error.response.status}${t('serverErrorSuffix')}`;
       Alert.alert(t('signInFailedTitle'), message);
     } finally {
       setLoading(false);
@@ -210,6 +233,19 @@ const SignInScreen: React.FC<Props> = ({ navigation }) => {
 
   const handleGoogleSignIn = (): void => {
     Alert.alert(t('comingSoonTitle'), t('googleSignInComingSoonMsg'));
+  };
+
+  // Check whether the backend API is reachable
+  const handleHealthCheck = async (): Promise<void> => {
+    try {
+      const response = await apiClient.get('/');
+      Alert.alert('Server Status', JSON.stringify(response.data, null, 2));
+    } catch (error: any) {
+      const message = error?.response?.data?.message
+        || error?.message
+        || 'Unable to connect to server';
+      Alert.alert('Health Check Failed', message);
+    }
   };
 
   const inputPadV = rScale(isSmallScreen ? 12 : 14, screenWidth);
@@ -521,6 +557,32 @@ const SignInScreen: React.FC<Props> = ({ navigation }) => {
                 ]}
               >
                 {t('googleButton')}
+              </Text>
+            </TouchableOpacity>
+
+            {/* Backend Health Check */}
+            <TouchableOpacity
+              style={[
+                styles.googleButton,
+                {
+                  backgroundColor: colors.cardBg,
+                  borderColor: colors.border,
+                  paddingVertical: rScale(13, screenWidth),
+                  marginTop: 15,
+                },
+              ]}
+              onPress={handleHealthCheck}
+            >
+              <Text
+                style={[
+                  styles.googleButtonText,
+                  {
+                    fontSize: rFont(15, screenWidth),
+                    color: colors.primary,
+                  },
+                ]}
+              >
+                Check Server Health
               </Text>
             </TouchableOpacity>
           </View>

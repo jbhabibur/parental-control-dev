@@ -2,10 +2,12 @@ import crypto from "crypto";
 import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
 
+export const SAFE_BROWSER_UNBOUND_MESSAGE = "install child and bind you parent";
+
 /**
- * Ephemeral In-Memory Pairing Store (Industry Standard: no temporary pairing codes persisted in DB).
- * Key: 9-digit numeric code
- * Value: { code, parentId, parentHardwareId, parentName, expiresAtMs }
+- Ephemeral In-Memory Pairing Store (Industry Standard: no temporary pairing codes persisted in DB).
+- Key: 9-digit numeric code
+- Value: { code, parentId, parentHardwareId, parentName, expiresAtMs }
  */
 const ephemeralBindingStore = new Map();
 const BINDING_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -115,9 +117,11 @@ export const verifyBindingCode = async (req, res) => {
     purgeExpiredBindingCodes();
 
     const bindingEntry = ephemeralBindingStore.get(cleanCode);
-    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now() || bindingEntry.status === "COMPLETED") {
-      bindingEntry.status = "COMPLETED";
-    bindingEntry.expiresAtMs = Date.now() + 2 * 60 * 1000;
+    if (
+      !bindingEntry ||
+      bindingEntry.expiresAtMs <= Date.now() ||
+      bindingEntry.status === "COMPLETED"
+    ) {
       return res.status(400).json({
         success: false,
         message: "Invalid or expired binding code. Please generate a new code.",
@@ -169,7 +173,7 @@ export const verifyBindingCode = async (req, res) => {
         "parent:binding_in_progress",
         progressPayload,
       );
-    } catch {}
+    } catch { }
 
     return res.status(200).json({
       success: true,
@@ -215,9 +219,11 @@ export const completeBinding = async (req, res) => {
     purgeExpiredBindingCodes();
 
     const bindingEntry = ephemeralBindingStore.get(cleanCode);
-    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now() || bindingEntry.status === "COMPLETED") {
-      bindingEntry.status = "COMPLETED";
-    bindingEntry.expiresAtMs = Date.now() + 2 * 60 * 1000;
+    if (
+      !bindingEntry ||
+      bindingEntry.expiresAtMs <= Date.now() ||
+      bindingEntry.status === "COMPLETED"
+    ) {
       return res.status(400).json({
         success: false,
         message: "Invalid or expired binding code. Please generate a new code.",
@@ -253,6 +259,7 @@ export const completeBinding = async (req, res) => {
     const sessionToken = crypto.randomBytes(32).toString("hex");
     const resolvedDeviceName =
       deviceName || deviceModel || "Child Android Device";
+    const now = new Date();
 
     const [, child] = await prisma.$transaction([
       prisma.deviceRegistry.upsert({
@@ -276,13 +283,15 @@ export const completeBinding = async (req, res) => {
           osVersion: osVersion || null,
           sessionToken,
           isActive: true,
+          isBound: true,
+          boundAt: now,
           isDeviceOwner: Boolean(isDeviceOwner),
           permissionsGranted: Boolean(permissionsGranted ?? true),
           installMode: "BLOCK_ALL",
           uninstallMode: "BLOCK_ALL",
           allowAppInstall: false,
           allowUninstall: false,
-          lastSyncedAt: new Date(),
+          lastSyncedAt: now,
         },
         create: {
           hardwareId: cleanChildHwId,
@@ -292,16 +301,24 @@ export const completeBinding = async (req, res) => {
           osVersion: osVersion || null,
           sessionToken,
           isActive: true,
+          isBound: true,
+          boundAt: now,
           isDeviceOwner: Boolean(isDeviceOwner),
           permissionsGranted: Boolean(permissionsGranted ?? true),
           installMode: "BLOCK_ALL",
           uninstallMode: "BLOCK_ALL",
           allowAppInstall: false,
           allowUninstall: false,
-          lastSyncedAt: new Date(),
+          lastSyncedAt: now,
         },
       }),
     ]);
+
+    await prisma.safeBrowsingConfig.upsert({
+      where: { childDeviceId: child.id },
+      update: {},
+      create: { childDeviceId: child.id },
+    });
 
     console.log(
       `[FINAL BINDING SUCCESS] parent=${bindingEntry.parentEmail} <-> childDeviceId=${child.id} (hw=${cleanChildHwId})`,
@@ -391,7 +408,11 @@ export const bindChildDevice = async (req, res) => {
 
     // 1. Validate ephemeral binding code from memory
     const bindingEntry = ephemeralBindingStore.get(cleanCode);
-    if (!bindingEntry || bindingEntry.expiresAtMs <= Date.now() || bindingEntry.status === "COMPLETED") {
+    if (
+      !bindingEntry ||
+      bindingEntry.expiresAtMs <= Date.now() ||
+      bindingEntry.status === "COMPLETED"
+    ) {
       return res.status(400).json({
         success: false,
         message: "Invalid or expired binding code. Please generate a new code.",
@@ -430,6 +451,7 @@ export const bindChildDevice = async (req, res) => {
     const sessionToken = crypto.randomBytes(32).toString("hex");
     const resolvedDeviceName =
       deviceName || deviceModel || "Child Android Device";
+    const now = new Date();
 
     // 5. Persist only the verified Parent <-> Child device relationship
     const [, child] = await prisma.$transaction([
@@ -454,7 +476,9 @@ export const bindChildDevice = async (req, res) => {
           osVersion: osVersion || null,
           sessionToken,
           isActive: true,
-          lastSyncedAt: new Date(),
+          isBound: true,
+          boundAt: now,
+          lastSyncedAt: now,
         },
         create: {
           hardwareId: cleanChildHwId,
@@ -464,14 +488,22 @@ export const bindChildDevice = async (req, res) => {
           osVersion: osVersion || null,
           sessionToken,
           isActive: true,
+          isBound: true,
+          boundAt: now,
           installMode: "BLOCK_ALL",
           uninstallMode: "BLOCK_ALL",
           allowAppInstall: false,
           allowUninstall: false,
-          lastSyncedAt: new Date(),
+          lastSyncedAt: now,
         },
       }),
     ]);
+
+    await prisma.safeBrowsingConfig.upsert({
+      where: { childDeviceId: child.id },
+      update: {},
+      create: { childDeviceId: child.id },
+    });
 
     console.log(
       `[BINDING SUCCESS] parentId=${bindingEntry.parentId} <-> childDeviceId=${child.id} (hw=${cleanChildHwId})`,
@@ -514,6 +546,129 @@ export const bindChildDevice = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to bind child device.",
+    });
+  }
+};
+
+// 3. Parent-only unbind: permanently deletes ChildDevice from DB, sends Child to Pairing Code screen, and logs out SafeBrowser
+export const unbindChildDevice = async (req, res) => {
+  try {
+    const parentId = req.parent?.id || req.user?.id;
+    if (!parentId) {
+      return res.status(401).json({
+        success: false,
+        message: "Parent authentication required.",
+      });
+    }
+
+    const childDeviceId = String(
+      req.params.childDeviceId || req.body?.childDeviceId || "",
+    ).trim();
+
+    if (!childDeviceId) {
+      return res.status(400).json({
+        success: false,
+        message: "childDeviceId is required.",
+      });
+    }
+
+    const childDevice = await prisma.childDevice.findFirst({
+      where: {
+        id: childDeviceId,
+        parentId,
+      },
+      select: {
+        id: true,
+        hardwareId: true,
+        parentId: true,
+      },
+    });
+
+    if (!childDevice) {
+      return res.status(404).json({
+        success: false,
+        message: "Bound child device not found for this parent.",
+      });
+    }
+
+    // Permanently delete ChildDevice (cascades related child records while keeping DeviceRegistry CHILD role lock)
+    await prisma.childDevice.delete({
+      where: { id: childDevice.id },
+    });
+
+    console.log(
+      `[UNBIND SUCCESS] parentId=${parentId} deleted childDeviceId=${childDevice.id} (hw=${childDevice.hardwareId})`,
+    );
+
+    try {
+      const io = req.app.get("io") || getIO();
+      if (io) {
+        const unboundPayload = {
+          childDeviceId: childDevice.id,
+          hardwareId: childDevice.hardwareId,
+          parentId,
+          action: "UNBOUND",
+          redirectTo: "PAIRING_CODE_SCREEN",
+          safeBrowserAction: "FORCE_LOGOUT",
+          safeBrowserMessage: SAFE_BROWSER_UNBOUND_MESSAGE,
+        };
+
+        // Notify Child app -> navigate to pairing code screen (actual rooms joined in socket.js)
+        io.to(`device:${childDevice.id}`).emit("child:unbound", unboundPayload);
+        io.to(`child_${childDevice.hardwareId}`).emit(
+          "child:unbound",
+          unboundPayload,
+        );
+
+        // Notify SafeBrowser -> force logout and show unbound message
+        io.to(`device:${childDevice.id}`).emit(
+          "safebrowser:force_logout",
+          unboundPayload,
+        );
+        io.to(`child_${childDevice.hardwareId}`).emit(
+          "safebrowser:force_logout",
+          unboundPayload,
+        );
+
+        // Notify Parent sessions
+        io.to(`parent:${parentId}`).emit(
+          "parent:device_unbound",
+          { deviceId: childDevice.id, hardwareId: childDevice.hardwareId },
+        );
+        io.to(`parent_${parentId}`).emit(
+          "parent:device_unbound",
+          { deviceId: childDevice.id, hardwareId: childDevice.hardwareId },
+        );
+        io.to(`parent:${parentId}`).emit(
+          "parent:child_unbound",
+          unboundPayload,
+        );
+        io.to(`parent_${parentId}`).emit(
+          "parent:child_unbound",
+          unboundPayload,
+        );
+      }
+    } catch (socketError) {
+      console.warn(
+        "[SOCKET WARN] Failed to emit unbind events:",
+        socketError.message,
+      );
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Child device unbound and deleted from database.",
+      deletedChildDeviceId: childDevice.id,
+      hardwareId: childDevice.hardwareId,
+      childAppAction: "NAVIGATE_TO_PAIRING_CODE",
+      safeBrowserAction: "FORCE_LOGOUT",
+      safeBrowserMessage: SAFE_BROWSER_UNBOUND_MESSAGE,
+    });
+  } catch (error) {
+    console.error("[unbindChildDevice ERROR]:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to unbind child device.",
     });
   }
 };

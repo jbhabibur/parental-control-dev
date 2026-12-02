@@ -4,7 +4,7 @@ import {
   computeEffectiveAppLists,
   isExemptSystemOrDialerApp,
 } from "../utils/app-policy.helper.js";
-import { invalidateDevicePolicyCache } from "../utils/policy-cache.util.js";
+import { invalidateDevicePolicyCache } from "../config/redis.js";
 import { pruneRestrictedPackagesFromLimitRules } from "./app-management.controller.js";
 import {
   broadcastSafeBrowsingPolicy,

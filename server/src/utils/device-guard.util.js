@@ -1,6 +1,4 @@
-import { PrismaClient } from "@prisma/client";
-
-const prisma = new PrismaClient();
+import { prisma } from "../config/database.js";
 
 /**
  * Ensures a physical device is strictly locked to a single role (PARENT or CHILD).

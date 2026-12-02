@@ -12,17 +12,12 @@ import contentSafetyRouter from "./content-safety.routes.js";
 const router = express.Router();
 
 // ==========================================
-// PARENT AUTHENTICATION
+// PARENT AUTHENTICATION (Single active session + device role check)
 // ==========================================
 router.use("/parent-auth", parentAuthRouter);
 
 // ==========================================
-// PARENT DASHBOARD
-// ==========================================
-router.use("/parent/dashboard", parentDashboardRouter);
-
-// ==========================================
-// DEVICE ROLE CHECK
+// DEVICE ROLE CHECK (Parent vs Child hardware lock)
 // ==========================================
 router.use("/device", deviceRouter);
 
@@ -30,6 +25,11 @@ router.use("/device", deviceRouter);
 // DEVICE BINDING (9-Digit Code)
 // ==========================================
 router.use("/binding", bindingRouter);
+
+// ==========================================
+// PARENT DASHBOARD
+// ==========================================
+router.use("/parent/dashboard", parentDashboardRouter);
 
 // ==========================================
 // CHILD INSTALLED & UNINSTALLED APPS
@@ -55,5 +55,14 @@ router.use("/remote-media", remoteMediaRouter);
 // CONTENT SAFETY (NOTIFICATIONS, CALLS & SMS)
 // ==========================================
 router.use("/content-safety", contentSafetyRouter);
+
+router.get("/", (req, res) => {
+    return res.status(200).json({
+        success: true,
+        message: "Parental Control API is running",
+        status: "OK",
+        timestamp: new Date().toISOString(),
+    });
+});
 
 export default router;

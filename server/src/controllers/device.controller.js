@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { prisma } from "../config/database.js";
 import { getIO, broadcastUpdatedDevicePolicies } from "../config/socket.js";
-import { invalidateDevicePolicyCache } from "../utils/policy-cache.util.js";
+import { invalidateDevicePolicyCache } from "../config/redis.js";
 import {
   recordScreenEvent,
   getScreenEvents,
@@ -198,7 +198,11 @@ export const unbindChildDevice = async (req, res, next) => {
       const io = req.app.get("io") || getIO();
       const eventPayload = {
         deviceId: childDevice.id,
+        childDeviceId: childDevice.id,
         hardwareId: childDevice.hardwareId,
+        action: "UNBOUND",
+        redirectTo: "PAIRING_CODE_SCREEN",
+        safeBrowserAction: "FORCE_LOGOUT",
       };
 
       io.to(`parent_${childDevice.parentId}`).emit(
@@ -209,8 +213,17 @@ export const unbindChildDevice = async (req, res, next) => {
         "parent:device_unbound",
         eventPayload,
       );
+      io.to(`device:${childDevice.id}`).emit("child:unbound", eventPayload);
       io.to(`child_${childDevice.hardwareId}`).emit(
         "child:unbound",
+        eventPayload,
+      );
+      io.to(`device:${childDevice.id}`).emit(
+        "safebrowser:force_logout",
+        eventPayload,
+      );
+      io.to(`child_${childDevice.hardwareId}`).emit(
+        "safebrowser:force_logout",
         eventPayload,
       );
     } catch (socketError) {

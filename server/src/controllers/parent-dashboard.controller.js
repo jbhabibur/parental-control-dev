@@ -1,6 +1,6 @@
 import { prisma } from "../config/database.js";
 import { computeEffectiveAppLists } from "../utils/app-policy.helper.js";
-import { cacheDevicePolicy } from "../utils/policy-cache.util.js";
+import { cacheDevicePolicy } from "../config/redis.js";
 import { getScreenEvents, getGalleryPhotos } from "../utils/live-store.util.js";
 import { expireTemporaryAppUnlocks } from "./permission-request.controller.js";
 

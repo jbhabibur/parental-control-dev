@@ -9,10 +9,10 @@ import apiClient from '@/lib/api';
 // Generate or retrieve a persistent device ID for the browser to satisfy backend hardwareId check
 const getWebHardwareId = (): string => {
   if (typeof window === 'undefined') return 'web-ssr-fallback';
-  let hwId = localStorage.getItem('parent_web_hardware_id');
+  let hwId = localStorage.getItem('web_parent_hardware_id');
   if (!hwId) {
     hwId = `web-${crypto.randomUUID()}`;
-    localStorage.setItem('parent_web_hardware_id', hwId);
+    localStorage.setItem('web_parent_hardware_id', hwId);
   }
   return hwId;
 };

@@ -407,7 +407,12 @@ export default function DashboardPage() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await apiClient.post('/parent-auth/signout');
+    } catch {
+      // Proceed with local logout even if network is unavailable
+    }
     disconnectParentSocket();
     clearStoredSession();
     router.replace('/signin');
