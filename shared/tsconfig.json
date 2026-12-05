@@ -1,0 +1,33 @@
+{
+    "compilerOptions": {
+        "target": "ES2020",
+        "module": "ESNext",
+        "moduleResolution": "bundler",
+        "ignoreDeprecations": "6.0",
+        "jsx": "react-native",
+        "strict": true,
+        "skipLibCheck": true,
+        "esModuleInterop": true,
+        "allowSyntheticDefaultImports": true,
+        "typeRoots": [
+            "../parent/node_modules/@types"
+        ],
+        "lib": [
+            "ES2020",
+            "DOM"
+        ],
+        "baseUrl": ".",
+        "paths": {
+            "react": [
+                "../parent/node_modules/@types/react/index.d.ts"
+            ],
+            "react-native": [
+                "../parent/node_modules/react-native/types_generated/index.d.ts"
+            ]
+        }
+    },
+    "include": [
+        "./**/*.ts",
+        "./**/*.tsx"
+    ]
+}

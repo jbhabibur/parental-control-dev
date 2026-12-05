@@ -42,6 +42,7 @@ import {
   RootStackParamList,
   ChildDeviceData,
 } from '../navigation/AppNavigator';
+import ChatScreen from '../../../shared/screens/ChatScreen';
 
 export type AppManagementMode =
   | 'ALLOW_ALL'
@@ -196,6 +197,10 @@ export default function ChildHomeScreen({
   const [bindingCode, setBindingCode] = useState<string>('');
   const [isBinding, setIsBinding] = useState<boolean>(false);
 
+  // Chat modal & unread badge state
+  const [isChatModalVisible, setIsChatModalVisible] = useState<boolean>(false);
+  const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+
   // Live cached policy state
   const [hasServerPolicy, setHasServerPolicy] = useState<boolean>(false);
   const [isDeviceLocked, setIsDeviceLocked] = useState<boolean>(false);
@@ -247,6 +252,9 @@ export default function ChildHomeScreen({
 
   const boundChildRef = useRef<ChildDeviceData | null>(null);
   boundChildRef.current = boundChild;
+
+  const isChatModalVisibleRef = useRef<boolean>(false);
+  isChatModalVisibleRef.current = isChatModalVisible;
 
   const hasSyncedMonthlyHistoryRef = useRef<boolean>(false);
 
@@ -374,8 +382,8 @@ export default function ChildHomeScreen({
       .map((r: any) => {
         const targets = Array.isArray(r.targetPackages)
           ? r.targetPackages.filter(
-              (pkg: string) => !alwaysSet.has(pkg) && !blockedSet.has(pkg),
-            )
+            (pkg: string) => !alwaysSet.has(pkg) && !blockedSet.has(pkg),
+          )
           : [];
         return { ...r, targetPackages: targets };
       })
@@ -396,13 +404,13 @@ export default function ChildHomeScreen({
 
     const nextInstallMode: AppManagementMode =
       policy.installMode === 'ALLOW_ALL' ||
-      (!policy.installMode && nextAllowInstall)
+        (!policy.installMode && nextAllowInstall)
         ? 'ALLOW_ALL'
         : 'BLOCK_ALL';
 
     const nextUninstallMode: AppManagementMode =
       policy.uninstallMode === 'ALLOW_ALL' ||
-      (!policy.uninstallMode && nextAllowUninstall)
+        (!policy.uninstallMode && nextAllowUninstall)
         ? 'ALLOW_ALL'
         : 'BLOCK_ALL';
 
@@ -420,7 +428,7 @@ export default function ChildHomeScreen({
 
     const nextUninstallStatuses: Record<string, UninstallRequestStatus> =
       policy.uninstallRequestStatusByPkg &&
-      typeof policy.uninstallRequestStatusByPkg === 'object'
+        typeof policy.uninstallRequestStatusByPkg === 'object'
         ? { ...policy.uninstallRequestStatusByPkg }
         : {};
 
@@ -464,7 +472,7 @@ export default function ChildHomeScreen({
           uninstallMode: nextUninstallMode,
           installUnlockUntilMs:
             Number.isFinite(nextInstallUnlockUntilMs) &&
-            nextInstallUnlockUntilMs > nowMs
+              nextInstallUnlockUntilMs > nowMs
               ? nextInstallUnlockUntilMs
               : 0,
           alwaysAllowedPackages: nextAlwaysAllowed,
@@ -558,7 +566,7 @@ export default function ChildHomeScreen({
           if (syncRes.data?.policy) {
             await applyAndCacheServerPolicy(syncRes.data.policy);
           }
-        } catch {}
+        } catch { }
       }
 
       if (InstalledAppsModule?.getTodayUsageSessions) {
@@ -576,7 +584,7 @@ export default function ChildHomeScreen({
                 .catch(() => null);
             }
           }
-        } catch {}
+        } catch { }
       }
 
       if (
@@ -600,7 +608,7 @@ export default function ChildHomeScreen({
                 .catch(() => null);
             }
           }
-        } catch {}
+        } catch { }
       }
       if (InstalledAppsModule?.syncCallsAndSmsNow) {
         InstalledAppsModule.syncCallsAndSmsNow().catch(() => null);
@@ -646,7 +654,7 @@ export default function ChildHomeScreen({
               }
             }
           }
-        } catch {}
+        } catch { }
       }
     },
     [applyAndCacheServerPolicy],
@@ -673,10 +681,10 @@ export default function ChildHomeScreen({
             if (cached.appLimitRulesJson) {
               try {
                 setAppLimitRules(JSON.parse(cached.appLimitRulesJson));
-              } catch {}
+              } catch { }
             }
           }
-        } catch {}
+        } catch { }
       }
 
       try {
@@ -709,7 +717,7 @@ export default function ChildHomeScreen({
             if (policyRes.data?.success && policyRes.data?.data) {
               await applyAndCacheServerPolicy(policyRes.data.data);
             }
-          } catch {}
+          } catch { }
 
           connectChildSocket(hardwareId);
           await syncAppsToBackend(childObj, scannedApps);
@@ -721,13 +729,13 @@ export default function ChildHomeScreen({
         ) {
           try {
             await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
-          } catch {}
+          } catch { }
           try {
             await clearChildSession();
-          } catch {}
+          } catch { }
           try {
             socket.disconnect();
-          } catch {}
+          } catch { }
           navigation.reset({
             index: 0,
             routes: [{ name: 'JoinFamily' }],
@@ -780,7 +788,7 @@ export default function ChildHomeScreen({
                 .catch(() => null);
               setActiveUninstallingPkg(null);
             }
-          } catch {}
+          } catch { }
         }
         const latestApps = await fetchApps();
         if (boundChildRef.current) {
@@ -808,7 +816,7 @@ export default function ChildHomeScreen({
               }
               setBoundChild(vRes.data.child);
             }
-          } catch {}
+          } catch { }
           await syncAppsToBackend(boundChildRef.current, latestApps);
         }
       }
@@ -840,6 +848,29 @@ export default function ChildHomeScreen({
 
     const handleDisconnect = () => {
       setIsSocketConnected(false);
+    };
+
+    const handleNewChatMessage = (payload: any) => {
+      const targetId = boundChildRef.current?.id;
+      if (targetId && payload?.childDeviceId && payload.childDeviceId !== targetId) {
+        return;
+      }
+      if (payload?.message?.senderRole === 'PARENT') {
+        if (!isChatModalVisibleRef.current) {
+          const msgPreview =
+            payload.message.body ||
+            (payload.message.imageUrl ? 'Sent a photo' : 'New message from Parent');
+          setUnreadChatCount(prev => prev + 1);
+          showParentStateToast(msgPreview, '💬');
+          try {
+            NativeModules.ChatHelperModule?.showChatNotification?.(
+              isBn ? 'অভিভাবকের মেসেজ' : 'Parent Message',
+              msgPreview,
+              targetId || payload?.childDeviceId || '',
+            );
+          } catch {}
+        }
+      }
     };
 
     const handleRulesUpdated = async (payload: any) => {
@@ -903,13 +934,13 @@ export default function ChildHomeScreen({
     const handleDeviceUnbound = async () => {
       try {
         await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
-      } catch {}
+      } catch { }
       try {
         await clearChildSession();
-      } catch {}
+      } catch { }
       try {
         socket.disconnect();
-      } catch {}
+      } catch { }
       navigation.reset({
         index: 0,
         routes: [{ name: 'JoinFamily' }],
@@ -945,7 +976,7 @@ export default function ChildHomeScreen({
         } else {
           showParentStateToast('Parent updated device controls', '🔓');
         }
-      } catch {}
+      } catch { }
     };
 
     const handleGalleryHighResRequest = async (payload: {
@@ -973,7 +1004,7 @@ export default function ChildHomeScreen({
             highResBase64,
           });
         }
-      } catch {}
+      } catch { }
     };
 
     const handleDeleteGalleryPhotos = async (payload: {
@@ -999,7 +1030,7 @@ export default function ChildHomeScreen({
             mediaIds: deletedIds.length > 0 ? deletedIds : mediaIds,
           })
           .catch(() => null);
-      } catch {}
+      } catch { }
     };
 
     const handleRemoteMediaStart = (payload: {
@@ -1039,8 +1070,7 @@ export default function ChildHomeScreen({
         String(payload?.cameraFacing || 'BACK'),
       ).catch(() => null);
       showParentStateToast(
-        `Parent switched to ${
-          payload?.cameraFacing === 'FRONT' ? 'Front' : 'Rear'
+        `Parent switched to ${payload?.cameraFacing === 'FRONT' ? 'Front' : 'Rear'
         } camera`,
         '🔄',
       );
@@ -1050,10 +1080,10 @@ export default function ChildHomeScreen({
       try {
         const nativeModule = InstalledAppsModule as
           | {
-              applySafeBrowsingPolicy?: (
-                policyJson: string,
-              ) => Promise<boolean> | void;
-            }
+            applySafeBrowsingPolicy?: (
+              policyJson: string,
+            ) => Promise<boolean> | void;
+          }
           | null
           | undefined;
 
@@ -1077,7 +1107,7 @@ export default function ChildHomeScreen({
             JSON.stringify(res.data.data),
           );
         }
-      } catch {}
+      } catch { }
     };
 
     const handleSafeBrowsingUpdated = (payload?: any) => {
@@ -1093,6 +1123,7 @@ export default function ChildHomeScreen({
 
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
+    socket.on('chat:new_message', handleNewChatMessage);
     socket.on('child:unbound', handleDeviceUnbound);
     socket.on('child:remote_control', handleRemoteControl);
     socket.on('child:remote_media_start', handleRemoteMediaStart);
@@ -1115,6 +1146,7 @@ export default function ChildHomeScreen({
       nativeUnbindSub.remove();
       socket.off('connect', handleConnect);
       socket.off('disconnect', handleDisconnect);
+      socket.off('chat:new_message', handleNewChatMessage);
       socket.off('child:unbound', handleDeviceUnbound);
       socket.off('child:remote_control', handleRemoteControl);
       socket.off('child:remote_media_start', handleRemoteMediaStart);
@@ -1202,9 +1234,9 @@ export default function ChildHomeScreen({
       Alert.alert(
         isBn ? 'অনুরোধ ব্যর্থ হয়েছে' : 'Request Failed',
         err?.response?.data?.message ||
-          (isBn
-            ? 'আনইনস্টল অনুরোধ পাঠানো যায়নি।'
-            : 'Could not submit uninstall request. Make sure device is paired with Parent.'),
+        (isBn
+          ? 'আনইনস্টল অনুরোধ পাঠানো যায়নি।'
+          : 'Could not submit uninstall request. Make sure device is paired with Parent.'),
       );
     } finally {
       setSubmittingUninstallPkg(null);
@@ -1263,9 +1295,9 @@ export default function ChildHomeScreen({
       Alert.alert(
         isBn ? 'যুক্ত করা যায়নি' : 'Pairing Failed',
         err?.response?.data?.message ||
-          (isBn
-            ? 'কোড এবং সার্ভার সংযোগ যাচাই করে আবার চেষ্টা করুন।'
-            : 'Could not pair with Parent. Check the 9-digit code and server connection.'),
+        (isBn
+          ? 'কোড এবং সার্ভার সংযোগ যাচাই করে আবার চেষ্টা করুন।'
+          : 'Could not pair with Parent. Check the 9-digit code and server connection.'),
       );
     } finally {
       setIsBinding(false);
@@ -1363,6 +1395,27 @@ export default function ChildHomeScreen({
           : 'Could not open SafeBrowser.',
       );
     }
+  };
+
+  const handleOpenChat = async () => {
+    let targetId = boundChild?.id || '';
+    if (!targetId) {
+      const localSession = await getChildSession().catch(() => null);
+      targetId = localSession?.child?.id || '';
+    }
+
+    if (!targetId) {
+      Alert.alert(
+        isBn ? 'অভিভাবকের সাথে যুক্ত নয়' : 'Not Connected to Parent',
+        isBn
+          ? 'চ্যাট শুরু করতে আগে ডিভাইসটি অভিভাবকের সাথে যুক্ত করুন।'
+          : 'Please pair this device with your Parent first to chat.',
+      );
+      return;
+    }
+
+    setUnreadChatCount(0);
+    setIsChatModalVisible(true);
   };
 
   if (loading && !refreshing) {
@@ -1641,7 +1694,7 @@ export default function ChildHomeScreen({
         </View>
       </View>
 
-      {/* Bottom Dock: Industry-Standard Thumb-Zone SafeBrowser Launcher */}
+      {/* Bottom Dock: Chat with Parent + SafeBrowser Launcher */}
       <View
         style={[
           styles.bottomDock,
@@ -1651,6 +1704,48 @@ export default function ChildHomeScreen({
           },
         ]}
       >
+        <TouchableOpacity
+          activeOpacity={0.88}
+          onPress={handleOpenChat}
+          style={[
+            styles.chatActionRow,
+            {
+              backgroundColor: theme.surface,
+              borderColor: unreadChatCount > 0 ? theme.primary : theme.border,
+            },
+          ]}
+        >
+          <View style={styles.dockSearchLeft}>
+            <Text style={styles.dockSearchIcon}>💬</Text>
+            <View style={styles.dockTextGroup}>
+              <Text style={[styles.dockTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                {isBn ? 'অভিভাবকের সাথে চ্যাট করুন' : 'Chat with Parent'}
+              </Text>
+              <Text style={[styles.dockSubtitle, { color: theme.textMuted }]} numberOfLines={1}>
+                {unreadChatCount > 0
+                  ? isBn
+                    ? `${unreadChatCount}টি নতুন মেসেজ এসেছে`
+                    : `${unreadChatCount} unread message(s)`
+                  : isBn
+                    ? 'মেসেজ ও ছবি পাঠান'
+                    : 'Send messages & photos'}
+              </Text>
+            </View>
+          </View>
+
+          {unreadChatCount > 0 && (
+            <View style={[styles.unreadBadge, { backgroundColor: theme.danger }]}>
+              <Text style={styles.unreadBadgeText}>{unreadChatCount}</Text>
+            </View>
+          )}
+
+          <View style={[styles.dockActionBtn, { backgroundColor: theme.primary }]}>
+            <Text style={styles.dockActionText}>
+              {isBn ? 'চ্যাট' : 'Chat'}
+            </Text>
+          </View>
+        </TouchableOpacity>
+
         <TouchableOpacity
           activeOpacity={0.88}
           onPress={handleOpenSafeBrowser}
@@ -1682,6 +1777,46 @@ export default function ChildHomeScreen({
           </View>
         </TouchableOpacity>
       </View>
+
+      {/* Child Chat Modal */}
+      <Modal
+        visible={isChatModalVisible}
+        animationType="slide"
+        onRequestClose={() => setIsChatModalVisible(false)}
+      >
+        <SafeAreaView style={[styles.container, { backgroundColor: theme.screenBg }]}>
+          <View
+            style={[
+              styles.chatModalHeader,
+              {
+                backgroundColor: theme.surface,
+                borderBottomColor: theme.border,
+              },
+            ]}
+          >
+            <Text style={[styles.chatModalTitle, { color: theme.textPrimary }]}>
+              {isBn ? 'অভিভাবকের চ্যাট' : 'Parent Chat'}
+            </Text>
+            <TouchableOpacity
+              onPress={() => setIsChatModalVisible(false)}
+              style={[styles.chatCloseBtn, { backgroundColor: theme.surfaceElevated }]}
+            >
+              <Text style={[styles.chatCloseText, { color: theme.textPrimary }]}>
+                {isBn ? 'বন্ধ করুন' : 'Close'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.flexOne}>
+            <ChatScreen
+              childDeviceId={boundChild?.id || ''}
+              role="CHILD"
+              peerName={isBn ? 'অভিভাবক' : 'Parent'}
+              apiBaseUrl={API_BASE_URL}
+              socket={socket}
+            />
+          </View>
+        </SafeAreaView>
+      </Modal>
 
       {/* Uninstall Request Confirmation Modal */}
       <Modal
@@ -1822,7 +1957,7 @@ export default function ChildHomeScreen({
             position: 'absolute',
             left: 16,
             right: 16,
-            bottom: 92,
+            bottom: 148,
             backgroundColor: theme.surfaceElevated,
             borderColor: theme.border,
             borderWidth: 1,
@@ -1869,6 +2004,7 @@ export default function ChildHomeScreen({
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  flexOne: { flex: 1 },
   center: {
     flex: 1,
     justifyContent: 'center',
@@ -2068,6 +2204,52 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     paddingBottom: 16,
     borderTopWidth: 1,
+    gap: 10,
+  },
+  chatActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingLeft: 16,
+    paddingRight: 7,
+    paddingVertical: 7,
+    gap: 10,
+  },
+  unreadBadge: {
+    minWidth: 22,
+    height: 22,
+    borderRadius: 11,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unreadBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  chatModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+  },
+  chatModalTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  chatCloseBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  chatCloseText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   dockSearchPill: {
     flexDirection: 'row',

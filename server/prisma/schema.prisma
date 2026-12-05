@@ -84,6 +84,18 @@ enum AdminRole {
   SUPPORT
 }
 
+enum ChatSenderRole {
+  PARENT
+  CHILD
+}
+
+enum ChatMessageType {
+  TEXT
+  IMAGE
+  TEXT_AND_IMAGE
+  QUICK_REPLY
+}
+
 // ==================== MODELS ====================
 
 model Admin {
@@ -144,52 +156,56 @@ model Parent {
 }
 
 model ChildDevice {
-  id                 String              @id @default(uuid())
-  hardwareId         String              @unique
-  sessionToken       String?             @unique
-  deviceName         String
-  deviceModel        String?
-  osVersion          String?
-  fcmToken           String?             @unique
-  isActive           Boolean             @default(true)
-  isBound            Boolean             @default(false) // Must be true for SafeBrowser login
-  boundAt            DateTime?
-  isLocked           Boolean             @default(false)
-  lockPin            String?
-  isInternetBlocked  Boolean             @default(false)
-  preventGalleryDelete Boolean           @default(true)
-  permissionsGranted Boolean             @default(false)
-  allowAppInstall    Boolean             @default(false)
-  allowUninstall     Boolean             @default(false)
-  installMode        AppManagementMode   @default(BLOCK_ALL)
-  uninstallMode      AppManagementMode   @default(BLOCK_ALL)
-  isDeviceOwner      Boolean             @default(false)
-  installUnlockUntil DateTime?
-  batteryLevel       Int?
-  isCharging         Boolean             @default(false)
-  networkType        String?
-  lastLatitude       Float?
-  lastLongitude      Float?
-  lastSyncedAt       DateTime?
-  parentId           String
-  parent             Parent              @relation(fields: [parentId], references: [id], onDelete: Cascade)
+  id                   String                 @id @default(uuid())
+  hardwareId           String                 @unique
+  sessionToken         String?                @unique
+  deviceName           String
+  deviceModel          String?
+  osVersion            String?
+  fcmToken             String?                @unique
+  isActive             Boolean                @default(true)
+  isBound              Boolean                @default(false) // Must be true for SafeBrowser login
+  boundAt              DateTime?
+  isLocked             Boolean                @default(false)
+  lockPin              String?
+  isInternetBlocked    Boolean                @default(false)
+  preventGalleryDelete Boolean                @default(true)
+  permissionsGranted   Boolean                @default(false)
+  allowAppInstall      Boolean                @default(false)
+  allowUninstall       Boolean                @default(false)
+  installMode          AppManagementMode      @default(BLOCK_ALL)
+  uninstallMode        AppManagementMode      @default(BLOCK_ALL)
+  isDeviceOwner        Boolean                @default(false)
+  installUnlockUntil   DateTime?
+  batteryLevel         Int?
+  isCharging           Boolean                @default(false)
+  networkType          String?
+  lastLatitude         Float?
+  lastLongitude        Float?
+  lastSyncedAt         DateTime?
+  allowChildReply      Boolean                @default(true)
+  replyDisabledUntil   DateTime?
+  replyDisabledReason  String?
+  parentId             String
+  parent               Parent                 @relation(fields: [parentId], references: [id], onDelete: Cascade)
 
-  apps               ChildApp[]
-  appLimitRules      AppLimitRule[]
-  usageSessions      AppUsageSession[]
-  permissionRequests PermissionRequest[]
-  safeBrowsingConfig SafeBrowsingConfig?
-  websiteRules       WebsiteRule[]
-  browsingHistory    BrowsingHistory[]
-  galleryPhotos      ChildGalleryPhoto[]
-  geofencePlaces     GeofencePlace[]
-  remoteMediaSessions RemoteMediaSession[]
-  notificationLogs   ChildNotificationLog[]
-  callLogs           ChildCallLog[]
-  smsLogs            ChildSmsLog[]
+  apps                 ChildApp[]
+  appLimitRules        AppLimitRule[]
+  usageSessions        AppUsageSession[]
+  permissionRequests   PermissionRequest[]
+  safeBrowsingConfig   SafeBrowsingConfig?
+  websiteRules         WebsiteRule[]
+  browsingHistory      BrowsingHistory[]
+  galleryPhotos        ChildGalleryPhoto[]
+  geofencePlaces       GeofencePlace[]
+  remoteMediaSessions  RemoteMediaSession[]
+  notificationLogs     ChildNotificationLog[]
+  callLogs             ChildCallLog[]
+  smsLogs              ChildSmsLog[]
+  chatMessages         ChildChatMessage[]
 
-  createdAt          DateTime            @default(now())
-  updatedAt          DateTime            @updatedAt
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
 
   @@index([parentId])
 }
@@ -437,4 +453,31 @@ model ChildSmsLog {
 
   @@unique([childDeviceId, address, receivedAt])
   @@index([childDeviceId, receivedAt])
+}
+
+model ChildChatMessage {
+  id            String             @id @default(uuid())
+  childDeviceId String
+  childDevice   ChildDevice        @relation(fields: [childDeviceId], references: [id], onDelete: Cascade)
+  senderRole    ChatSenderRole
+  messageType   ChatMessageType    @default(TEXT)
+  body          String?
+  imageUrl      String?
+  thumbnailUrl  String?
+  mimeType      String?
+  fileSize      Int?
+  width         Int?
+  height        Int?
+  replyToId     String?
+  replyTo       ChildChatMessage?  @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies       ChildChatMessage[] @relation("MessageReplies")
+  deliveredAt   DateTime?
+  readAt        DateTime?
+  isDeleted     Boolean            @default(false)
+  deletedAt     DateTime?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  @@index([childDeviceId, createdAt])
+  @@index([childDeviceId, senderRole, readAt])
 }

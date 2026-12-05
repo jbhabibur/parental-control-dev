@@ -637,13 +637,14 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         if (rulesJson.isBlank() || rulesJson == "[]") return null
 
         return try {
+            PolicyStore.ensureTodayUsageFresh(this)
             val rulesArray = JSONArray(rulesJson)
             val usageJsonStr = PolicyStore.todayUsageByPackageJson
             val usageMap = JSONObject(usageJsonStr)
             val usageSecJsonStr = PolicyStore.todayUsageSecondsByPackageJson
             val usageSecMap = JSONObject(usageSecJsonStr)
 
-            val cal = Calendar.getInstance()
+            val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Dhaka"))
             val dayNames = arrayOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
             val todayDay = dayNames[cal.get(Calendar.DAY_OF_WEEK) - 1]
             val isWeekday = todayDay in setOf("Mon", "Tue", "Wed", "Thu", "Fri")
@@ -703,10 +704,12 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     val startMins = parseTimeSlotToMinutes(startStr)
                     val endMins = parseTimeSlotToMinutes(endStr)
                     if (startMins != null && endMins != null) {
-                        val inDowntime = if (startMins <= endMins) {
-                            nowMinutesOfDay in startMins..endMins
+                        val inDowntime = if (startMins < endMins) {
+                            nowMinutesOfDay in startMins until endMins
+                        } else if (startMins > endMins) {
+                            nowMinutesOfDay >= startMins || nowMinutesOfDay < endMins
                         } else {
-                            nowMinutesOfDay >= startMins || nowMinutesOfDay <= endMins
+                            false
                         }
                         if (inDowntime) {
                             return "Downtime schedule active ($startStr - $endStr)$zoneSuffix."

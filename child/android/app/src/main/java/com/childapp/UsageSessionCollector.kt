@@ -72,8 +72,10 @@ object UsageSessionCollector {
         if (!hasUsageStatsPermission(context)) return sessionsArray
 
         try {
+            PolicyStore.ensureTodayUsageFresh(context)
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-            val cal = Calendar.getInstance()
+            val dhakaTz = java.util.TimeZone.getTimeZone("Asia/Dhaka")
+            val cal = Calendar.getInstance(dhakaTz)
             val endTime = cal.timeInMillis
             cal.set(Calendar.HOUR_OF_DAY, 0)
             cal.set(Calendar.MINUTE, 0)
@@ -142,6 +144,54 @@ object UsageSessionCollector {
     }
 
     /**
+     * Returns (packageName, appName) of the currently active foreground app,
+     * ignoring SystemUI and launchers when a real app is active.
+     */
+    fun getCurrentForegroundApp(context: Context): Pair<String, String>? {
+        if (!hasUsageStatsPermission(context)) return null
+        return try {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val endTime = System.currentTimeMillis()
+            val startTime = endTime - 15 * 60 * 1000L // last 15 minutes
+            val events = usm.queryEvents(startTime, endTime)
+            val event = UsageEvents.Event()
+            var latestResumedPkg: String? = null
+            var latestResumedTs = 0L
+
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val pkg = event.packageName ?: continue
+                if (pkg == "com.android.systemui" || pkg == "android") continue
+                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    if (event.timeStamp >= latestResumedTs) {
+                        latestResumedTs = event.timeStamp
+                        latestResumedPkg = pkg
+                    }
+                } else if (
+                    (event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
+                     event.eventType == UsageEvents.Event.ACTIVITY_STOPPED) &&
+                    pkg == latestResumedPkg &&
+                    event.timeStamp > latestResumedTs
+                ) {
+                    latestResumedPkg = null
+                }
+            }
+
+            val finalPkg = latestResumedPkg ?: return null
+            val pm = context.packageManager
+            val appName = try {
+                val ai = pm.getApplicationInfo(finalPkg, 0)
+                pm.getApplicationLabel(ai)?.toString()?.takeIf { it.isNotBlank() } ?: finalPkg
+            } catch (_: Exception) {
+                finalPkg
+            }
+            Pair(finalPkg, appName)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
      * Collects up to [days] (default 30) days of historical usage sessions.
      * Uses granular UsageEvents for recent days (~10 days) and falls back to
      * UsageStatsManager.INTERVAL_DAILY for older days up to 30 days.
@@ -152,16 +202,19 @@ object UsageSessionCollector {
 
         try {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-            val nowCal = Calendar.getInstance()
+            val dhakaTz = java.util.TimeZone.getTimeZone("Asia/Dhaka")
+            val nowCal = Calendar.getInstance(dhakaTz)
             val endTime = nowCal.timeInMillis
 
-            val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+                timeZone = dhakaTz
+            }
             val todayDateKey = dayFmt.format(java.util.Date(endTime))
             val coveredPkgDays = HashSet<String>()
 
             // 1. Granular events for recent days (excluding today, which is synced live by collectTodayUsageSessionsJson)
             val eventDays = minOf(days, 10)
-            val eventsStartCal = Calendar.getInstance().apply {
+            val eventsStartCal = Calendar.getInstance(dhakaTz).apply {
                 add(Calendar.DAY_OF_YEAR, -(eventDays - 1))
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)

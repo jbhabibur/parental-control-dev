@@ -303,10 +303,15 @@ class MonitorForegroundService : Service() {
         val deviceId = PolicyStore.childDeviceId
         if (hwId.isBlank() || deviceId.isBlank()) return
         val sessions = UsageSessionCollector.collectTodayUsageSessionsJson(this)
-        if (sessions.length() > 0) {
+        val currentApp = UsageSessionCollector.getCurrentForegroundApp(this)
+        if (sessions.length() > 0 || currentApp != null) {
             val payload = JSONObject().apply {
                 put("hardwareId", hwId)
                 put("sessions", sessions)
+                if (currentApp != null) {
+                    put("currentAppPackage", currentApp.first)
+                    put("currentAppName", currentApp.second)
+                }
             }
             postJson("$baseUrl/app-management/$deviceId/usage/sync", payload)
         }

@@ -111,6 +111,10 @@ object PolicyStore {
         private set
 
     @Volatile
+    var todayUsageDate: String = ""
+        private set
+
+    @Volatile
     var serverBaseUrl: String = ""
         private set
 
@@ -230,8 +234,21 @@ object PolicyStore {
         rejectedRequestPackages = readSetFromPrefs(prefs, "rejectedRequestsJson", "rejectedRequestPackages")
 
         appLimitRulesJson = prefs.getString("appLimitRulesJson", "[]") ?: "[]"
-        todayUsageByPackageJson = prefs.getString("todayUsageByPackageJson", "{}") ?: "{}"
-        todayUsageSecondsByPackageJson = prefs.getString("todayUsageSecondsByPackageJson", "{}") ?: "{}"
+        todayUsageDate = prefs.getString("todayUsageDate", "") ?: ""
+        val currentDhaka = getCurrentDhakaDateKey()
+        if (todayUsageDate == currentDhaka) {
+            todayUsageByPackageJson = prefs.getString("todayUsageByPackageJson", "{}") ?: "{}"
+            todayUsageSecondsByPackageJson = prefs.getString("todayUsageSecondsByPackageJson", "{}") ?: "{}"
+        } else {
+            todayUsageDate = currentDhaka
+            todayUsageByPackageJson = "{}"
+            todayUsageSecondsByPackageJson = "{}"
+            prefs.edit()
+                .putString("todayUsageDate", currentDhaka)
+                .putString("todayUsageByPackageJson", "{}")
+                .putString("todayUsageSecondsByPackageJson", "{}")
+                .apply()
+        }
 
         val defaultUrl = getDefaultServerBaseUrl(context)
         hasExplicitServerBaseUrl = prefs.getBoolean("hasExplicitServerBaseUrl", false)
@@ -1271,12 +1288,38 @@ object PolicyStore {
         return null
     }
 
+    fun getCurrentDhakaDateKey(): String {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        fmt.timeZone = java.util.TimeZone.getTimeZone("Asia/Dhaka")
+        return fmt.format(java.util.Date())
+    }
+
+    @Synchronized
+    fun ensureTodayUsageFresh(context: Context) {
+        ensureInitialized(context)
+        val currentDhaka = getCurrentDhakaDateKey()
+        if (todayUsageDate != currentDhaka) {
+            todayUsageDate = currentDhaka
+            todayUsageByPackageJson = "{}"
+            todayUsageSecondsByPackageJson = "{}"
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString("todayUsageDate", currentDhaka)
+                .putString("todayUsageByPackageJson", "{}")
+                .putString("todayUsageSecondsByPackageJson", "{}")
+                .commit()
+        }
+    }
+
     @Synchronized
     fun updateTodayUsageJson(context: Context, usageJson: String) {
         ensureInitialized(context)
+        val currentDhaka = getCurrentDhakaDateKey()
+        todayUsageDate = currentDhaka
         todayUsageByPackageJson = usageJson
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
+            .putString("todayUsageDate", currentDhaka)
             .putString("todayUsageByPackageJson", usageJson)
             .commit()
     }
@@ -1284,9 +1327,12 @@ object PolicyStore {
     @Synchronized
     fun updateTodayUsageSecondsJson(context: Context, usageSecondsJson: String) {
         ensureInitialized(context)
+        val currentDhaka = getCurrentDhakaDateKey()
+        todayUsageDate = currentDhaka
         todayUsageSecondsByPackageJson = usageSecondsJson
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
+            .putString("todayUsageDate", currentDhaka)
             .putString("todayUsageSecondsByPackageJson", usageSecondsJson)
             .commit()
     }

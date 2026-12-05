@@ -7,7 +7,8 @@ import {
   computeEffectiveAppLists,
   isExemptSystemOrDialerApp,
 } from "../utils/app-policy.helper.js";
-import { cacheDevicePolicy } from "./redis.js";
+import { cacheDevicePolicy, getRedisOrMemory } from "./redis.js";
+import { getDhakaIsoDate } from "../utils/dhaka-time.helper.js";
 import {
   pruneRestrictedPackagesFromLimitRules,
   upsertAppUsageSessionsAndBuildMaps,
@@ -19,18 +20,12 @@ let ioInstance = null;
 const activeDeviceSyncs = new Set();
 
 /**
- * Helper to get YYYY-MM-DD string in local server/device time.
+- Helper to get YYYY-MM-DD string in Bangladesh Standard Time (Asia/Dhaka, UTC+6).
  */
-const getTodayIsoDate = () => {
-  const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const dd = String(now.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
-};
+const getTodayIsoDate = () => getDhakaIsoDate();
 
 /**
- * Formats a child device record with structured installed/uninstalled app lists.
+- Formats a child device record with structured installed/uninstalled app lists.
  */
 const formatDevicePayload = (device) => {
   const apps = Array.isArray(device.apps) ? device.apps : [];
@@ -109,7 +104,7 @@ const formatDevicePayload = (device) => {
 };
 
 /**
- * Fetch fresh apps & active rules and broadcast current policies.
+- Fetch fresh apps & active rules and broadcast current policies.
  */
 export const broadcastUpdatedDevicePolicies = async (
   io,
@@ -139,7 +134,7 @@ export const broadcastUpdatedDevicePolicies = async (
       orderBy: { appName: "asc" },
     }),
     prisma.appLimitRule.findMany({
-      where: { childDeviceId: deviceId, isActive: true },
+      where: { childDeviceId: deviceId },
       orderBy: { createdAt: "desc" },
     }),
     prisma.childDevice.findUnique({
@@ -154,6 +149,9 @@ export const broadcastUpdatedDevicePolicies = async (
         uninstallMode: true,
         installUnlockUntil: true,
         isDeviceOwner: true,
+        allowChildReply: true,
+        replyDisabledUntil: true,
+        replyDisabledReason: true,
       },
     }),
     prisma.permissionRequest.findMany({
@@ -216,14 +214,21 @@ export const broadcastUpdatedDevicePolicies = async (
 
   const normInstallMode =
     deviceState?.installMode === "ALLOW_ALL" ||
-    (!deviceState?.installMode && deviceState?.allowAppInstall)
+      (!deviceState?.installMode && deviceState?.allowAppInstall)
       ? "ALLOW_ALL"
       : "BLOCK_ALL";
   const normUninstallMode =
     deviceState?.uninstallMode === "ALLOW_ALL" ||
-    (!deviceState?.uninstallMode && deviceState?.allowUninstall)
+      (!deviceState?.uninstallMode && deviceState?.allowUninstall)
       ? "ALLOW_ALL"
       : "BLOCK_ALL";
+
+  const allowChildReply = deviceState?.allowChildReply ?? true;
+  const replyDisabledUntil = deviceState?.replyDisabledUntil || null;
+  const replyDisabledReason = deviceState?.replyDisabledReason || null;
+  const isReplyAllowedNow =
+    allowChildReply &&
+    (!replyDisabledUntil || new Date(replyDisabledUntil) <= new Date());
 
   const cacheablePolicy = {
     deviceId,
@@ -238,6 +243,10 @@ export const broadcastUpdatedDevicePolicies = async (
     installUnlockUntilMs: 0,
     installRequestStatus: null,
     isDeviceOwner: Boolean(deviceState?.isDeviceOwner),
+    allowChildReply,
+    isReplyAllowedNow,
+    replyDisabledUntil,
+    replyDisabledReason,
     apps: enrichedApps,
     systemProtectedPackages,
     blockedPackages,
@@ -279,6 +288,10 @@ export const broadcastUpdatedDevicePolicies = async (
     allowAppInstall: normInstallMode === "ALLOW_ALL",
     allowUninstall: normUninstallMode === "ALLOW_ALL",
     isDeviceOwner: Boolean(deviceState?.isDeviceOwner),
+    allowChildReply,
+    isReplyAllowedNow,
+    replyDisabledUntil,
+    replyDisabledReason,
     appSummary: {
       total: allApps.length,
       installed: enrichedApps.length,
@@ -312,7 +325,7 @@ export const broadcastUpdatedDevicePolicies = async (
 };
 
 /**
- * Initializes and configures the Socket.IO server strictly from env.
+- Initializes and configures the Socket.IO server strictly from env.
  */
 const initializeSocket = (httpServer) => {
   const allowedOrigins = new Set(env.CLIENT_ORIGINS);
@@ -470,6 +483,9 @@ const initializeSocket = (httpServer) => {
             allowAppInstall: true,
             allowUninstall: true,
             installUnlockUntil: true,
+            allowChildReply: true,
+            replyDisabledUntil: true,
+            replyDisabledReason: true,
             createdAt: true,
             apps: {
               select: {
@@ -488,7 +504,6 @@ const initializeSocket = (httpServer) => {
               orderBy: { appName: "asc" },
             },
             appLimitRules: {
-              where: { isActive: true },
               orderBy: { createdAt: "desc" },
             },
             usageSessions: {
@@ -519,7 +534,21 @@ const initializeSocket = (httpServer) => {
           },
         });
 
-        const devices = rawDevices.map(formatDevicePayload);
+        const devices = await Promise.all(
+          rawDevices.map(async (raw) => {
+            const formatted = formatDevicePayload(raw);
+            try {
+              const cachedAppRaw = await getRedisOrMemory(`child:current_app:${raw.id}`);
+              if (cachedAppRaw) {
+                const parsed = JSON.parse(cachedAppRaw);
+                formatted.currentAppPackage = parsed.currentAppPackage || null;
+                formatted.currentAppName = parsed.currentAppName || null;
+                formatted.currentAppUpdatedAt = parsed.updatedAt || null;
+              }
+            } catch {}
+            return formatted;
+          }),
+        );
         socket.emit("family:sync", { devices });
       } catch (err) {
         console.error("[SOCKET] Failed initial family:sync:", err.message);
@@ -830,25 +859,25 @@ const initializeSocket = (httpServer) => {
           const sanitizedIndividualLimits =
             rule.individualLimits && typeof rule.individualLimits === "object"
               ? Object.fromEntries(
-                  Object.entries(rule.individualLimits).filter(([pkg]) =>
-                    targetPackages.includes(pkg),
-                  ),
-                )
+                Object.entries(rule.individualLimits).filter(([pkg]) =>
+                  targetPackages.includes(pkg),
+                ),
+              )
               : {};
 
           const parsedLat =
             rule.geofenceLatitude !== undefined &&
-            rule.geofenceLatitude !== null &&
-            rule.geofenceLatitude !== "" &&
-            Number.isFinite(Number(rule.geofenceLatitude))
+              rule.geofenceLatitude !== null &&
+              rule.geofenceLatitude !== "" &&
+              Number.isFinite(Number(rule.geofenceLatitude))
               ? Number(rule.geofenceLatitude)
               : null;
 
           const parsedLng =
             rule.geofenceLongitude !== undefined &&
-            rule.geofenceLongitude !== null &&
-            rule.geofenceLongitude !== "" &&
-            Number.isFinite(Number(rule.geofenceLongitude))
+              rule.geofenceLongitude !== null &&
+              rule.geofenceLongitude !== "" &&
+              Number.isFinite(Number(rule.geofenceLongitude))
               ? Number(rule.geofenceLongitude)
               : null;
 
@@ -874,21 +903,21 @@ const initializeSocket = (httpServer) => {
           const existingRule =
             rule.id && !String(rule.id).startsWith("limit_")
               ? await prisma.appLimitRule.findFirst({
-                  where: {
-                    id: rule.id,
-                    childDeviceId: ownedDevice.id,
-                  },
-                })
+                where: {
+                  id: rule.id,
+                  childDeviceId: ownedDevice.id,
+                },
+              })
               : null;
 
           const savedRule = existingRule
             ? await prisma.appLimitRule.update({
-                where: { id: existingRule.id },
-                data: ruleData,
-              })
+              where: { id: existingRule.id },
+              data: ruleData,
+            })
             : await prisma.appLimitRule.create({
-                data: ruleData,
-              });
+              data: ruleData,
+            });
 
           await broadcastUpdatedDevicePolicies(
             io,
@@ -1013,6 +1042,31 @@ const initializeSocket = (httpServer) => {
           }
         },
       );
+
+      // 6. Parent typing indicator in chat
+      socket.on("chat:typing", async ({ deviceId, isTyping } = {}) => {
+        try {
+          if (!deviceId) return;
+          const ownedDevice = await prisma.childDevice.findFirst({
+            where: { id: deviceId, parentId: parent.id },
+            select: { id: true, hardwareId: true },
+          });
+          if (!ownedDevice) return;
+
+          const payload = {
+            childDeviceId: ownedDevice.id,
+            senderRole: "PARENT",
+            isTyping: Boolean(isTyping),
+          };
+
+          io.to(`device:${ownedDevice.id}`).emit("chat:typing", payload);
+          if (ownedDevice.hardwareId) {
+            io.to(`child_${ownedDevice.hardwareId}`).emit("chat:typing", payload);
+          }
+        } catch (err) {
+          console.error("[SOCKET] parent chat:typing error:", err.message);
+        }
+      });
     }
 
     // ------------------------------------------
@@ -1277,6 +1331,20 @@ const initializeSocket = (httpServer) => {
           );
         }
       });
+
+      // 3. Child typing indicator in chat
+      socket.on("chat:typing", ({ isTyping } = {}) => {
+        if (!device.parentId) return;
+
+        const payload = {
+          childDeviceId: device.id,
+          senderRole: "CHILD",
+          isTyping: Boolean(isTyping),
+        };
+
+        io.to(`parent:${device.parentId}`).emit("chat:typing", payload);
+        io.to(`parent_${device.parentId}`).emit("chat:typing", payload);
+      });
     }
 
     // ------------------------------------------
@@ -1324,7 +1392,7 @@ const initializeSocket = (httpServer) => {
 };
 
 /**
- * Retrieves the active Socket.IO instance.
+- Retrieves the active Socket.IO instance.
  */
 export const getIO = () => {
   if (!ioInstance) {

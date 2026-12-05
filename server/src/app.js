@@ -1,4 +1,5 @@
 import express from "express";
+import path from "path";
 import cors from "cors";
 import helmet from "helmet";
 
@@ -11,8 +12,12 @@ import {
 
 const app = express();
 
-// Security middleware
-app.use(helmet());
+// Security middleware (crossOriginResourcePolicy allows mobile/web apps to load /uploads images)
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  }),
+);
 
 // CORS middleware
 const allowedOrigins = [
@@ -33,6 +38,9 @@ app.use(
     credentials: true,
   }),
 );
+
+// Serve locally saved chat images from /uploads
+app.use("/uploads", express.static(path.resolve("uploads")));
 
 // Body parser
 app.use(express.json({ limit: "15mb" }));

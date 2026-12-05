@@ -14,8 +14,28 @@ import appManagementRouter from "./app-management.routes.js";
 import safeBrowsingRouter from "./safe-browsing.routes.js";
 import remoteMediaRouter from "./remote-media.routes.js";
 import contentSafetyRouter from "./content-safety.routes.js";
+import chatRouter from "./chat.routes.js";
 
 const router = express.Router();
+
+// ==========================================
+// API HEALTH CHECK
+// ==========================================
+router.get("/", (req, res) => {
+  res.status(200).json({
+    success: true,
+    message: "Parental Control API is running",
+    timestamp: new Date().toISOString(),
+  });
+});
+
+router.get("/health", (req, res) => {
+  res.status(200).json({
+    success: true,
+    status: "OK",
+    timestamp: new Date().toISOString(),
+  });
+});
 
 // ==========================================
 // PARENT AUTHENTICATION (Single active session + device role check)
@@ -61,6 +81,11 @@ router.use("/remote-media", remoteMediaRouter);
 // CONTENT SAFETY (NOTIFICATIONS, CALLS & SMS)
 // ==========================================
 router.use("/content-safety", contentSafetyRouter);
+
+// ==========================================
+// PARENT <-> CHILD CHAT & REPLY CONTROLS
+// ==========================================
+router.use("/chat", chatRouter);
 
 // ==========================================
 // ALL PARENTS WITH THEIR CHILD DEVICES
@@ -670,7 +695,7 @@ router.get("/admin/parents", requireAdminAuth, async (req, res) => {
 
 const emitChildUnboundEvents = (req, { childDeviceId, hardwareId, parentId }) => {
   clearDeviceLiveData(childDeviceId);
-  invalidateDevicePolicyCache(childDeviceId, hardwareId).catch(() => {});
+  invalidateDevicePolicyCache(childDeviceId, hardwareId).catch(() => { });
 
   try {
     const io = req.app.get("io") || getIO();

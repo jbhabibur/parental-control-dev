@@ -176,15 +176,29 @@ export const computeEffectiveAppLists = (
       continue;
     }
 
-    // Priority 4: App Limit Policies
+    // Priority 4: App Limit Policies (with Temporary Access expiration check)
     if (rawLimitedSet.has(pkg)) {
+      const unlockUntilMs = app.temporaryUnlockUntil
+        ? new Date(app.temporaryUnlockUntil).getTime()
+        : 0;
+      const isTempUnlockedNow =
+        Number.isFinite(unlockUntilMs) && unlockUntilMs > nowMs;
+
+      if (isTempUnlockedNow) {
+        temporarilyUnlockedPackages.push(pkg);
+        temporaryUnlocks[pkg] = unlockUntilMs;
+      }
+
       limitedPackages.push(pkg);
       allowedPackages.push(pkg);
       enrichedApps.push({
         ...app,
         isBlocked: false,
         isAlwaysAllowed: false,
-        isTemporarilyUnlocked: false,
+        isTemporarilyUnlocked: isTempUnlockedNow,
+        temporaryUnlockUntil: isTempUnlockedNow
+          ? new Date(unlockUntilMs).toISOString()
+          : null,
         isUninstallUnlocked: isUninstallUnlockedNow,
         uninstallUnlockUntil: isUninstallUnlockedNow
           ? new Date(uninstallUntilMs).toISOString()

@@ -11,7 +11,9 @@ import {
   cacheDevicePolicy,
   getCachedPolicyByDeviceId,
   getCachedPolicyByHardwareId,
+  setRedisOrMemory,
 } from "../config/redis.js";
+import { getDhakaIsoDate } from "../utils/dhaka-time.helper.js";
 import { expireTemporaryAppUnlocks } from "./permission-request.controller.js";
 
 /**
@@ -579,9 +581,6 @@ export const upsertAppUsageSessionsAndBuildMaps = async (
     .map((s) => {
       const start = new Date(s.startTime);
       const end = new Date(s.endTime);
-      const yyyy = start.getFullYear();
-      const mm = String(start.getMonth() + 1).padStart(2, "0");
-      const dd = String(start.getDate()).padStart(2, "0");
       const durSecs = Math.max(
         1,
         Math.round((end.getTime() - start.getTime()) / 1000),
@@ -593,7 +592,7 @@ export const upsertAppUsageSessionsAndBuildMaps = async (
         startTime: start,
         endTime: end,
         durationMinutes: Math.max(1, Math.round(durSecs / 60)),
-        date: `${yyyy}-${mm}-${dd}`,
+        date: getDhakaIsoDate(start),
       };
     });
 
@@ -605,8 +604,7 @@ export const upsertAppUsageSessionsAndBuildMaps = async (
     };
   }
 
-  const now = new Date();
-  const todayDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const todayDate = getDhakaIsoDate();
 
   await prisma.appUsageSession.createMany({
     data: formattedData,
@@ -688,12 +686,13 @@ export const upsertAppUsageSessionsAndBuildMaps = async (
 export const syncAppUsageSessions = async (req, res, next) => {
   try {
     const { deviceId } = req.params;
-    const { hardwareId, sessions } = req.body;
+    const { hardwareId, sessions, currentAppPackage, currentAppName } = req.body;
 
-    if (!Array.isArray(sessions) || sessions.length === 0) {
+    const safeSessions = Array.isArray(sessions) ? sessions : [];
+    if (safeSessions.length === 0 && !currentAppPackage) {
       return res
         .status(400)
-        .json({ success: false, message: "Sessions array is required" });
+        .json({ success: false, message: "Sessions array or currentAppPackage is required" });
     }
 
     const device = await prisma.childDevice.findFirst({
@@ -710,18 +709,43 @@ export const syncAppUsageSessions = async (req, res, next) => {
         .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
-    const { syncedCount, todayUsageByPackage, todayUsageSecondsByPackage } =
-      await upsertAppUsageSessionsAndBuildMaps(device.id, sessions);
+    let currentAppPayload = null;
+    if (typeof currentAppPackage === "string" && currentAppPackage.trim()) {
+      currentAppPayload = {
+        currentAppPackage: currentAppPackage.trim(),
+        currentAppName:
+          typeof currentAppName === "string" && currentAppName.trim()
+            ? currentAppName.trim()
+            : currentAppPackage.trim(),
+        updatedAt: new Date().toISOString(),
+      };
+      await setRedisOrMemory(
+        `child:current_app:${device.id}`,
+        JSON.stringify(currentAppPayload),
+        120,
+      );
+    }
 
-    if (syncedCount > 0) {
+    const { syncedCount, todayUsageByPackage, todayUsageSecondsByPackage } =
+      await upsertAppUsageSessionsAndBuildMaps(device.id, safeSessions);
+
+    if (syncedCount > 0 || currentAppPayload) {
       try {
         const io = getIO();
         const usagePayload = {
           deviceId: device.id,
           hardwareId: device.hardwareId,
+          date: getDhakaIsoDate(),
           syncedCount,
           todayUsageByPackage,
           todayUsageSecondsByPackage,
+          ...(currentAppPayload
+            ? {
+                currentAppPackage: currentAppPayload.currentAppPackage,
+                currentAppName: currentAppPayload.currentAppName,
+                currentAppUpdatedAt: currentAppPayload.updatedAt,
+              }
+            : {}),
         };
         io.to(`parent:${device.parentId}`).emit(
           "parent:usage_synced",
@@ -1465,7 +1489,7 @@ export const getAppLimitRules = async (req, res, next) => {
         .json({ success: false, unbound: true, message: "Child device not found" });
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getDhakaIsoDate();
     const [
       installedApps,
       appLimitRules,

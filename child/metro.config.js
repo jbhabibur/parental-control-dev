@@ -7,6 +7,7 @@ const sharedRoot = path.resolve(__dirname, '../shared');
 const config = {
   watchFolders: [sharedRoot],
   resolver: {
+    nodeModulesPaths: [path.resolve(__dirname, 'node_modules')],
     extraNodeModules: {
       '@shared': sharedRoot,
     },

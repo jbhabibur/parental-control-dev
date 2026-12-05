@@ -429,17 +429,18 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
       if (Array.isArray(payload.alwaysAllowedPackages)) {
         setLiveAlwaysAllowedPkgs(payload.alwaysAllowedPackages);
       }
-      if (!Array.isArray(payload.appLimitRules)) {
+      if (
+        !Array.isArray(payload.appLimitRules) ||
+        payload.type === 'GEOFENCE_PLACE_UPSERTED' ||
+        payload.type === 'GEOFENCE_PLACE_DELETED'
+      ) {
         fetchLimitsFromBackend({ silent: true });
       }
     };
 
     const handleUsageSync = (payload: any) => {
       if (payload?.deviceId !== device.id || !payload?.todayUsageByPackage) return;
-      setTodayUsageByPkg(prev => ({
-        ...prev,
-        ...payload.todayUsageByPackage,
-      }));
+      setTodayUsageByPkg(payload.todayUsageByPackage);
     };
 
     socket.on('connect', handleSocketConnect);
@@ -634,7 +635,14 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
           `/app-management/${device.id}/limits/${rule.id}/toggle`,
           { isActive: nextState },
         );
-      } catch {
+      } catch (err: any) {
+        setLiveRules(prev =>
+          prev.map(r => (r.id === rule.id ? { ...r, isActive: !nextState } : r)),
+        );
+        Alert.alert(
+          'Update Failed',
+          err?.response?.data?.message || 'Could not update rule status. Please try again.',
+        );
         fetchLimitsFromBackend({ silent: true });
       }
     } finally {

@@ -11,18 +11,20 @@
       "jest",
       "node"
     ],
+    "skipLibCheck": true,
+    "ignoreDeprecations": "6.0",
     "baseUrl": ".",
     "paths": {
       "@shared/*": [
         "../shared/*"
       ]
-    },
-    "ignoreDeprecations": "6.0"
+    }
   },
   "include": [
     "**/*.ts",
     "**/*.tsx",
-    "../shared/**/*.ts"
+    "../shared/**/*.ts",
+    "../shared/**/*.tsx"
   ],
   "exclude": [
     "**/node_modules",

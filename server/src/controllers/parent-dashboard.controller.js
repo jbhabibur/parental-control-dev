@@ -1,6 +1,6 @@
 import { prisma } from "../config/database.js";
 import { computeEffectiveAppLists } from "../utils/app-policy.helper.js";
-import { cacheDevicePolicy } from "../config/redis.js";
+import { cacheDevicePolicy, getRedisOrMemory } from "../config/redis.js";
 import {
   getScreenEvents,
   getGalleryPhotos,
@@ -322,8 +322,24 @@ export const getParentDashboard = async (req, res) => {
             }))
             : fallbackGallery.photos.slice(0, 6);
 
+        let currentAppPackage = null;
+        let currentAppName = null;
+        let currentAppUpdatedAt = null;
+        try {
+          const cachedAppRaw = await getRedisOrMemory(`child:current_app:${device.id}`);
+          if (cachedAppRaw) {
+            const parsed = JSON.parse(cachedAppRaw);
+            currentAppPackage = parsed.currentAppPackage || null;
+            currentAppName = parsed.currentAppName || null;
+            currentAppUpdatedAt = parsed.updatedAt || null;
+          }
+        } catch {}
+
         return {
           ...deviceMeta,
+          currentAppPackage,
+          currentAppName,
+          currentAppUpdatedAt,
           installMode: device.installMode || "BLOCK_ALL",
           uninstallMode: device.uninstallMode || "BLOCK_ALL",
           isDeviceOwner: Boolean(device.isDeviceOwner),

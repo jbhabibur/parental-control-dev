@@ -10,6 +10,7 @@ const config = {
   watchFolders: [sharedRoot],
 
   resolver: {
+    nodeModulesPaths: [path.resolve(__dirname, 'node_modules')],
     resolveRequest: (context, moduleName, platform) => {
       if (
         moduleName === '@shared' ||
