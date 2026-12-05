@@ -10,6 +10,7 @@ const STORE_PATH = path.join(DATA_DIR, "live-store.json");
 let store = {
   screenByDevice: {},
   galleryByDevice: {},
+  permissionsByDevice: {},
 };
 
 const loadStore = () => {
@@ -21,6 +22,7 @@ const loadStore = () => {
         store = {
           screenByDevice: parsed.screenByDevice || {},
           galleryByDevice: parsed.galleryByDevice || {},
+          permissionsByDevice: parsed.permissionsByDevice || {},
         };
       }
     }
@@ -116,9 +118,52 @@ export const getGalleryPhotos = (deviceId) => {
   return store.galleryByDevice[deviceId];
 };
 
+export const saveDevicePermissionStatus = (
+  deviceId,
+  { permissions = null, missingPermissions = [], missingPermissionsCount = 0 } = {},
+) => {
+  if (!deviceId) return null;
+  const entry = {
+    permissions: permissions && typeof permissions === "object" ? permissions : null,
+    missingPermissions: Array.isArray(missingPermissions) ? missingPermissions : [],
+    missingPermissionsCount: Number(missingPermissionsCount) || 0,
+    updatedAt: new Date().toISOString(),
+  };
+  store.permissionsByDevice[deviceId] = entry;
+  schedulePersist();
+  return entry;
+};
+
+export const getDevicePermissionStatus = (deviceId) => {
+  if (!deviceId || !store.permissionsByDevice[deviceId]) {
+    return {
+      permissions: null,
+      missingPermissions: [],
+      missingPermissionsCount: 0,
+      updatedAt: null,
+    };
+  }
+  return store.permissionsByDevice[deviceId];
+};
+
 export const clearDeviceLiveData = (deviceId) => {
   if (!deviceId) return;
   delete store.screenByDevice[deviceId];
   delete store.galleryByDevice[deviceId];
+  delete store.permissionsByDevice[deviceId];
   schedulePersist();
+};
+
+export const clearAllLiveData = () => {
+  store = {
+    screenByDevice: {},
+    galleryByDevice: {},
+    permissionsByDevice: {},
+  };
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(STORE_PATH, JSON.stringify(store), "utf-8");
+  } catch {
+    // Non-fatal
+  }
 };

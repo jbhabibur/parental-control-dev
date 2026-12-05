@@ -163,13 +163,18 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 AppBlockerAccessibilityService::class.java
             ).flattenToString()
 
-            Settings.Secure.putString(
-                cr,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                "com.android.settings/com.android.settings.accessibility.accessibilitymenu.AccessibilityMenuService"
-            )
-            Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
-            Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, target)
+            if (!isAccessibilitySettingEnabled()) {
+                val existing = Settings.Secure.getString(
+                    cr,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ) ?: ""
+                val nextServices = if (existing.isBlank()) target else "$existing:$target"
+                Settings.Secure.putString(
+                    cr,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    nextServices
+                )
+            }
             Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
             true
         } catch (_: Exception) {
@@ -862,38 +867,57 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
             val deviceAdmin = PolicyStore.isDeviceAdminActive(reactContext)
             val batteryIgnored = isBatteryOptimizationIgnored()
             val notificationsAllowed = canPostNotifications()
+            val canOverlay = Settings.canDrawOverlays(reactContext)
+            val canUsage = hasUsageStatsPermission()
+            val canCamera = ContextCompat.checkSelfPermission(
+                reactContext,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+            val canLocation = ContextCompat.checkSelfPermission(
+                reactContext,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(
+                    reactContext,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+            val canCallLog = ContextCompat.checkSelfPermission(
+                reactContext,
+                Manifest.permission.READ_CALL_LOG
+            ) == PackageManager.PERMISSION_GRANTED
+            val canSms = ContextCompat.checkSelfPermission(
+                reactContext,
+                Manifest.permission.READ_SMS
+            ) == PackageManager.PERMISSION_GRANTED
+
+            val grantedKeys = mutableListOf<String>()
+            if (canOverlay) grantedKeys.add("overlay")
+            if (liveBound) grantedKeys.add("accessibility")
+            if (canUsage) grantedKeys.add("usageStats")
+            if (batteryIgnored) grantedKeys.add("batteryOptimization")
+            if (notificationsAllowed) grantedKeys.add("notifications")
+            if (canCamera) grantedKeys.add("camera")
+            if (canLocation) grantedKeys.add("location")
+            if (canCallLog) grantedKeys.add("callLog")
+            if (canSms) grantedKeys.add("sms")
+            if (deviceAdmin) grantedKeys.add("deviceAdmin")
+            if (grantedKeys.isNotEmpty()) {
+                PolicyStore.recordGrantedPermissions(reactContext, grantedKeys)
+            }
 
             val map = Arguments.createMap().apply {
-                putBoolean("canDrawOverlays", Settings.canDrawOverlays(reactContext))
+                putBoolean("canDrawOverlays", canOverlay)
                 putBoolean("canAccessibility", liveBound)
                 putBoolean("isAccessibilityCrashed", settingOn && !liveBound)
-                putBoolean("canUsageStats", hasUsageStatsPermission())
+                putBoolean("canUsageStats", canUsage)
                 putBoolean("isDeviceOwner", deviceOwner)
                 putBoolean("isDeviceAdmin", deviceAdmin)
                 putBoolean("isBatteryOptimizationIgnored", batteryIgnored)
                 putBoolean("canPostNotifications", notificationsAllowed)
-                putBoolean(
-                    "canCamera",
-                    ContextCompat.checkSelfPermission(reactContext, Manifest.permission.CAMERA) ==
-                        PackageManager.PERMISSION_GRANTED
-                )
-                putBoolean(
-                    "canLocation",
-                    ContextCompat.checkSelfPermission(reactContext, Manifest.permission.ACCESS_FINE_LOCATION) ==
-                        PackageManager.PERMISSION_GRANTED ||
-                        ContextCompat.checkSelfPermission(reactContext, Manifest.permission.ACCESS_COARSE_LOCATION) ==
-                        PackageManager.PERMISSION_GRANTED
-                )
-                putBoolean(
-                    "canCallLog",
-                    ContextCompat.checkSelfPermission(reactContext, Manifest.permission.READ_CALL_LOG) ==
-                        PackageManager.PERMISSION_GRANTED
-                )
-                putBoolean(
-                    "canSms",
-                    ContextCompat.checkSelfPermission(reactContext, Manifest.permission.READ_SMS) ==
-                        PackageManager.PERMISSION_GRANTED
-                )
+                putBoolean("canCamera", canCamera)
+                putBoolean("canLocation", canLocation)
+                putBoolean("canCallLog", canCallLog)
+                putBoolean("canSms", canSms)
                 putBoolean("canVpn", VpnService.prepare(reactContext) == null)
             }
             promise.resolve(map)
@@ -1075,6 +1099,21 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
         } catch (_: Exception) {
             val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             reactContext.startActivity(fallback)
+        }
+    }
+
+    @ReactMethod
+    fun lockGrantedPermissions(promise: Promise) {
+        ioExecutor.execute {
+            try {
+                PolicyStore.collectPermissionSnapshot(reactContext)
+                if (PolicyStore.isDeviceOwner(reactContext)) {
+                    PolicyStore.enforceUninstallProtection(reactContext)
+                }
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.resolve(false)
+            }
         }
     }
 

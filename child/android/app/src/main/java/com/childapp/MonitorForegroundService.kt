@@ -72,6 +72,7 @@ class MonitorForegroundService : Service() {
     private var screenReceiverRegistered: Boolean = false
     private var callSmsObserverRegistered: Boolean = false
     private var lastCallSmsObserverSyncMs: Long = 0L
+    private var lastPermissionSnapshotHash: String = ""
 
     private val callSmsContentObserver = object : android.database.ContentObserver(
         android.os.Handler(android.os.Looper.getMainLooper())
@@ -367,7 +368,7 @@ class MonitorForegroundService : Service() {
                 val errBody = try {
                     policyConn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
                 } catch (_: Exception) { "" }
-                if (errBody.contains("unbound", ignoreCase = true) || errBody.contains("not found", ignoreCase = true)) {
+                if (errBody.contains("\"unbound\":true", ignoreCase = true) || errBody.contains("\"unbound\": true", ignoreCase = true)) {
                     PolicyStore.releaseAllProtectionsOnUnbind(this)
                     policyConn.disconnect()
                     return
@@ -447,6 +448,9 @@ class MonitorForegroundService : Service() {
 
         // 2d. Poll pending Remote Camera / Screen Mirroring command
         pollRemoteMediaCommand(baseUrl, hwId, deviceId)
+
+        // 2e. Report live permission status to Parent backend (immediately on change or every 4th cycle)
+        syncPermissionStatusToBackend(baseUrl, hwId, deviceId, force = (syncTickCount % 4 == 0))
 
         // 3. Periodically sync installed apps (every 3rd cycle ~2.25 mins, and on first cycle)
         if (syncTickCount % 3 == 0) {
@@ -583,6 +587,31 @@ class MonitorForegroundService : Service() {
         } catch (_: Exception) {
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    private fun syncPermissionStatusToBackend(
+        baseUrl: String,
+        hwId: String,
+        deviceId: String,
+        force: Boolean = false
+    ) {
+        try {
+            val snapshot = PolicyStore.collectPermissionSnapshot(this)
+            val missing = PolicyStore.buildMissingPermissionsArray(snapshot)
+            val currentHash = snapshot.toString()
+            if (!force && currentHash == lastPermissionSnapshotHash) {
+                return
+            }
+            val payload = JSONObject().apply {
+                put("hardwareId", hwId)
+                if (deviceId.isNotBlank()) put("childDeviceId", deviceId)
+                put("permissions", snapshot)
+                put("missingPermissions", missing)
+            }
+            postJson("$baseUrl/device/permission-status", payload)
+            lastPermissionSnapshotHash = currentHash
+        } catch (_: Exception) {
         }
     }
 

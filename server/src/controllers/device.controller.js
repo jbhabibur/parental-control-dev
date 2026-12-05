@@ -7,6 +7,8 @@ import {
   recordScreenEvent,
   getScreenEvents,
   saveGalleryPhotos,
+  saveDevicePermissionStatus,
+  getDevicePermissionStatus,
   clearDeviceLiveData,
 } from "../utils/live-store.util.js";
 
@@ -219,26 +221,40 @@ export const unbindChildDevice = async (req, res, next) => {
   }
 };
 
+const REQUIRED_PERMISSION_DEFS = [
+  { key: "overlay", code: "OVERLAY", label: "Display Over Other Apps", reason: "Display Over Other Apps permission is disabled on the child device." },
+  { key: "accessibility", code: "ACCESSIBILITY", label: "Accessibility Service", reason: "Accessibility Service is disabled on the child device." },
+  { key: "usageStats", code: "USAGE_STATS", label: "Usage Access", reason: "Usage Access permission is disabled on the child device." },
+  { key: "batteryOptimization", code: "BATTERY", label: "Unrestricted Battery", reason: "Battery optimization exemption is disabled on the child device." },
+  { key: "notifications", code: "NOTIFICATIONS", label: "Notifications", reason: "Notification permission is disabled on the child device." },
+  { key: "camera", code: "CAMERA", label: "Camera", reason: "Camera permission is disabled on the child device." },
+  { key: "location", code: "LOCATION", label: "Location", reason: "Location permission is disabled on the child device." },
+  { key: "callLog", code: "CALL_LOG", label: "Call Logs", reason: "Call Log permission is disabled on the child device." },
+  { key: "sms", code: "SMS", label: "SMS", reason: "SMS permission is disabled on the child device." },
+  { key: "deviceAdmin", code: "DEVICE_ADMIN", label: "Device Admin", reason: "Device Admin protection is deactivated on the child device." },
+];
+
 // @desc    Child device reports disabled/missing permissions & alerts Parent in real-time
 // @route   POST /api/device/permission-status
 export const reportMissingPermissions = async (req, res, next) => {
   try {
-    const { hardwareId, missingPermissions = [] } = req.body;
+    const { hardwareId, childDeviceId, permissions = null, missingPermissions = [] } = req.body;
 
-    if (!hardwareId) {
+    if (!hardwareId && !childDeviceId) {
       return res.status(400).json({
         success: false,
-        message: "hardwareId is required.",
+        message: "hardwareId or childDeviceId is required.",
       });
     }
 
-    const childDevice = await prisma.childDevice.findUnique({
-      where: { hardwareId },
+    const childDevice = await prisma.childDevice.findFirst({
+      where: hardwareId ? { hardwareId } : { id: childDeviceId },
       select: {
         id: true,
         hardwareId: true,
         deviceName: true,
         parentId: true,
+        isDeviceOwner: true,
       },
     });
 
@@ -249,17 +265,66 @@ export const reportMissingPermissions = async (req, res, next) => {
       });
     }
 
-    const normalizedMissing = Array.isArray(missingPermissions)
+    const normalizedPermissions =
+      permissions && typeof permissions === "object"
+        ? {
+            overlay: Boolean(permissions.overlay ?? permissions.canDrawOverlays),
+            accessibility: Boolean(permissions.accessibility ?? permissions.canAccessibility),
+            usageStats: Boolean(permissions.usageStats ?? permissions.canUsageStats),
+            batteryOptimization: Boolean(
+              permissions.batteryOptimization ?? permissions.isBatteryOptimizationIgnored,
+            ),
+            notifications: Boolean(
+              permissions.notifications ?? permissions.canPostNotifications,
+            ),
+            camera: Boolean(permissions.camera ?? permissions.canCamera),
+            location: Boolean(permissions.location ?? permissions.canLocation),
+            callLog: Boolean(permissions.callLog ?? permissions.canCallLog),
+            sms: Boolean(permissions.sms ?? permissions.canSms),
+            deviceAdmin: Boolean(permissions.deviceAdmin ?? permissions.isDeviceAdmin),
+            deviceOwner: Boolean(
+              permissions.deviceOwner ?? permissions.isDeviceOwner ?? childDevice.isDeviceOwner,
+            ),
+          }
+        : null;
+
+    let normalizedMissing = Array.isArray(missingPermissions)
       ? missingPermissions
       : [];
+
+    if (normalizedPermissions && normalizedMissing.length === 0) {
+      normalizedMissing = REQUIRED_PERMISSION_DEFS.filter(
+        (def) => !normalizedPermissions[def.key],
+      ).map((def) => ({
+        key: def.code,
+        permKey: def.key,
+        label: def.label,
+        reason: def.reason,
+      }));
+    }
+
+    const saved = saveDevicePermissionStatus(childDevice.id, {
+      permissions: normalizedPermissions,
+      missingPermissions: normalizedMissing,
+      missingPermissionsCount: normalizedMissing.length,
+    });
+
+    await prisma.childDevice
+      .update({
+        where: { id: childDevice.id },
+        data: { permissionsGranted: normalizedMissing.length === 0 },
+      })
+      .catch(() => null);
 
     const alertPayload = {
       deviceId: childDevice.id,
       hardwareId: childDevice.hardwareId,
       deviceName: childDevice.deviceName,
       category: "permissions",
+      permissions: saved?.permissions || normalizedPermissions,
       missingPermissions: normalizedMissing,
       missingPermissionsCount: normalizedMissing.length,
+      updatedAt: saved?.updatedAt || new Date().toISOString(),
       timestamp: new Date().toISOString(),
     };
 
@@ -284,6 +349,55 @@ export const reportMissingPermissions = async (req, res, next) => {
       success: true,
       message: "Permission status reported to parent.",
       missingCount: normalizedMissing.length,
+      data: saved,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Parent fetches latest full permission status for a child device
+// @route   GET /api/device/:childDeviceId/permissions-status
+export const getChildDevicePermissionsStatus = async (req, res, next) => {
+  try {
+    const parentId = req.parent?.id || req.user?.id;
+    const { childDeviceId } = req.params;
+
+    const childDevice = await prisma.childDevice.findFirst({
+      where: { id: childDeviceId, parentId },
+      select: {
+        id: true,
+        hardwareId: true,
+        deviceName: true,
+        permissionsGranted: true,
+        isDeviceOwner: true,
+        lastSyncedAt: true,
+      },
+    });
+
+    if (!childDevice) {
+      return res.status(404).json({
+        success: false,
+        message: "Child device not found.",
+      });
+    }
+
+    const stored = getDevicePermissionStatus(childDevice.id);
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        deviceId: childDevice.id,
+        hardwareId: childDevice.hardwareId,
+        deviceName: childDevice.deviceName,
+        permissionsGranted: childDevice.permissionsGranted,
+        isDeviceOwner: Boolean(childDevice.isDeviceOwner),
+        permissions: stored.permissions,
+        missingPermissions: stored.missingPermissions,
+        missingPermissionsCount: stored.missingPermissionsCount,
+        updatedAt: stored.updatedAt,
+        lastSyncedAt: childDevice.lastSyncedAt,
+      },
     });
   } catch (error) {
     next(error);

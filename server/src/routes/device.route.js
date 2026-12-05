@@ -4,6 +4,7 @@ import {
   verifyChildDevice,
   unbindChildDevice,
   reportMissingPermissions,
+  getChildDevicePermissionsStatus,
   reportScreenEvent,
   getDeviceScreenEvents,
   syncDeviceGallery,
@@ -39,6 +40,7 @@ deviceRouter.delete("/:childDeviceId/unbind", protectParent, unbindChildDevice);
 
 // Child reports disabled/missing permissions -> alerts parent_${parentId}
 deviceRouter.post("/permission-status", reportMissingPermissions);
+deviceRouter.get("/:childDeviceId/permissions-status", protectParent, getChildDevicePermissionsStatus);
 
 // Child reports screen ON/OFF events & syncs gallery thumbnails / high-res
 deviceRouter.post("/screen-event", reportScreenEvent);

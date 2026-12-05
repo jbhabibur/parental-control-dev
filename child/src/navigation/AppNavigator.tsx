@@ -10,7 +10,12 @@ import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import DeviceInfo from 'react-native-device-info';
 import apiClient from '../api/client';
-import { getChildSession, saveChildSession } from '../utils/childSession';
+import {
+  getChildSession,
+  getPendingBinding,
+  PendingBindingData,
+  saveChildSession,
+} from '../utils/childSession';
 import { clearChildSession } from '../storage/sessionStorage';
 import JoinFamilyScreen from '../screens/JoinFamilyScreen';
 import PermissionScreen, {
@@ -77,15 +82,20 @@ const ORDERED_PERMISSION_KEYS: Array<keyof PermissionStatusMap> = [
 const getFirstMissingPermissionIndex = async (): Promise<number> => {
   try {
     if (!InstalledAppsModule?.checkPermissions) return -1;
-    const nativePerms = await InstalledAppsModule.checkPermissions();
+    let nativePerms = await InstalledAppsModule.checkPermissions();
 
-    // Only require the 2 core blocking permissions (Overlay = step 2, Accessibility = step 3)
-    // on startup; optional permissions can be skipped or enabled anytime from ChildAlertsScreen.
+    // Wait briefly if Accessibility setting was just enabled or OS is still binding the service
+    if (!nativePerms?.canAccessibility) {
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 350));
+      nativePerms = await InstalledAppsModule.checkPermissions();
+    }
+
+    // STEPS[0] = overlay, STEPS[1] = accessibility in PermissionScreen.tsx
     if (!nativePerms?.canDrawOverlays) {
-      return 2;
+      return 0;
     }
     if (!nativePerms?.canAccessibility) {
-      return 3;
+      return 1;
     }
     return -1;
   } catch {}
@@ -95,14 +105,17 @@ const getFirstMissingPermissionIndex = async (): Promise<number> => {
 const checkChildDeviceStatusService = async (): Promise<{
   isParentDevice: boolean;
   boundChild: ChildDeviceData | null;
+  pendingBinding: PendingBindingData | null;
   missingPermissionIndex: number;
 }> => {
   const hardwareId = await DeviceInfo.getUniqueId();
   const localSession = await getChildSession();
+  const pendingBinding = await getPendingBinding();
 
   console.log('=== [DEBUG 1] START VERIFY ===', {
     hardwareId,
     hasLocalSession: Boolean(localSession),
+    hasPendingBinding: Boolean(pendingBinding?.bindingCode),
     localHardwareId: localSession?.child?.hardwareId,
     baseURL: apiClient.defaults.baseURL,
   });
@@ -122,6 +135,7 @@ const checkChildDeviceStatusService = async (): Promise<{
       return {
         isParentDevice: true,
         boundChild: null,
+        pendingBinding: null,
         missingPermissionIndex: -1,
       };
     }
@@ -137,6 +151,7 @@ const checkChildDeviceStatusService = async (): Promise<{
       return {
         isParentDevice: false,
         boundChild: res.data.child,
+        pendingBinding: null,
         missingPermissionIndex: missingIdx,
       };
     }
@@ -163,11 +178,24 @@ const checkChildDeviceStatusService = async (): Promise<{
             return {
               isParentDevice: false,
               boundChild: sbRes.data.child,
+              pendingBinding: null,
               missingPermissionIndex: missingIdx,
             };
           }
         }
       } catch {}
+
+      // If user is mid-way through PermissionScreen onboarding (e.g. OS restarted Activity
+      // while granting permissions), resume ChildPermissions without wiping granted permissions!
+      if (pendingBinding?.bindingCode) {
+        const missingIdx = await getFirstMissingPermissionIndex();
+        return {
+          isParentDevice: false,
+          boundChild: null,
+          pendingBinding,
+          missingPermissionIndex: missingIdx !== -1 ? missingIdx : 2,
+        };
+      }
 
       try {
         await NativeModules.InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
@@ -178,6 +206,7 @@ const checkChildDeviceStatusService = async (): Promise<{
       return {
         isParentDevice: false,
         boundChild: null,
+        pendingBinding: null,
         missingPermissionIndex: -1,
       };
     }
@@ -194,7 +223,18 @@ const checkChildDeviceStatusService = async (): Promise<{
       return {
         isParentDevice: false,
         boundChild: localSession.child,
+        pendingBinding: null,
         missingPermissionIndex: missingIdx,
+      };
+    }
+
+    if (pendingBinding?.bindingCode) {
+      const missingIdx = await getFirstMissingPermissionIndex();
+      return {
+        isParentDevice: false,
+        boundChild: null,
+        pendingBinding,
+        missingPermissionIndex: missingIdx !== -1 ? missingIdx : 2,
       };
     }
   }
@@ -202,6 +242,7 @@ const checkChildDeviceStatusService = async (): Promise<{
   return {
     isParentDevice: false,
     boundChild: null,
+    pendingBinding: null,
     missingPermissionIndex: -1,
   };
 };
@@ -218,6 +259,8 @@ const AppNavigator: React.FC = () => {
   const [existingChild, setExistingChild] = useState<ChildDeviceData | null>(
     null,
   );
+  const [pendingBinding, setPendingBinding] =
+    useState<PendingBindingData | null>(null);
   const [missingPermissionIndex, setMissingPermissionIndex] =
     useState<number>(-1);
 
@@ -227,10 +270,12 @@ const AppNavigator: React.FC = () => {
         const {
           isParentDevice,
           boundChild,
+          pendingBinding: pending,
           missingPermissionIndex: idx,
         } = await checkChildDeviceStatusService();
         setIsBlockedParentDevice(isParentDevice);
         setExistingChild(boundChild);
+        setPendingBinding(pending);
         setMissingPermissionIndex(idx);
       } catch (err) {
         console.log('Initial child device role check skipped:', err);
@@ -264,7 +309,9 @@ const AppNavigator: React.FC = () => {
 
   const hasMissingPermission = existingChild && missingPermissionIndex !== -1;
 
-  const initialRoute: keyof RootStackParamList = !existingChild
+  const initialRoute: keyof RootStackParamList = pendingBinding
+    ? 'ChildPermissions'
+    : !existingChild
     ? 'JoinFamily'
     : hasMissingPermission
     ? 'ChildPermissions'
@@ -281,7 +328,15 @@ const AppNavigator: React.FC = () => {
           name="ChildPermissions"
           component={PermissionScreen}
           initialParams={
-            existingChild
+            pendingBinding
+              ? {
+                  bindingCode: pendingBinding.bindingCode,
+                  parentEmail: pendingBinding.parentEmail,
+                  parentName: pendingBinding.parentName,
+                  initialStepIndex:
+                    missingPermissionIndex !== -1 ? missingPermissionIndex : 0,
+                }
+              : existingChild
               ? {
                   child: existingChild,
                   initialStepIndex:

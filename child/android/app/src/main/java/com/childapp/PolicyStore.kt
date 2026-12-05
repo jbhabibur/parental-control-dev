@@ -111,7 +111,11 @@ object PolicyStore {
         private set
 
     @Volatile
-    var serverBaseUrl: String = "http://localhost:5000/api"
+    var serverBaseUrl: String = ""
+        private set
+
+    @Volatile
+    var hasExplicitServerBaseUrl: Boolean = false
         private set
 
     @Volatile
@@ -167,6 +171,10 @@ object PolicyStore {
     var dohEndpoint: String = ""
         private set
 
+    @Volatile
+    var lockedGrantedPermissions: Set<String> = emptySet()
+        private set
+
     fun getDefaultServerBaseUrl(context: Context): String {
         return try {
             context.applicationContext.getString(R.string.server_base_url)
@@ -178,11 +186,11 @@ object PolicyStore {
 
     fun getServerBaseUrl(context: Context): String {
         ensureInitialized(context)
-        val defaultUrl = getDefaultServerBaseUrl(context)
-        if (serverBaseUrl.isBlank() || (serverBaseUrl == "http://localhost:5000/api" && defaultUrl != "http://localhost:5000/api")) {
-            return defaultUrl
+        if (hasExplicitServerBaseUrl && serverBaseUrl.isNotBlank()) {
+            return serverBaseUrl
         }
-        return serverBaseUrl
+        val defaultUrl = getDefaultServerBaseUrl(context)
+        return serverBaseUrl.ifBlank { defaultUrl }
     }
 
     @Synchronized
@@ -226,11 +234,12 @@ object PolicyStore {
         todayUsageSecondsByPackageJson = prefs.getString("todayUsageSecondsByPackageJson", "{}") ?: "{}"
 
         val defaultUrl = getDefaultServerBaseUrl(context)
-        val savedUrl = prefs.getString("serverBaseUrl", defaultUrl) ?: defaultUrl
-        serverBaseUrl = if (savedUrl.isBlank() || (savedUrl == "http://localhost:5000/api" && defaultUrl != "http://localhost:5000/api")) {
-            defaultUrl
-        } else {
-            savedUrl
+        hasExplicitServerBaseUrl = prefs.getBoolean("hasExplicitServerBaseUrl", false)
+        val savedUrl = prefs.getString("serverBaseUrl", "") ?: ""
+        serverBaseUrl = when {
+            hasExplicitServerBaseUrl && savedUrl.isNotBlank() -> savedUrl
+            savedUrl.isNotBlank() && savedUrl != "http://localhost:5000/api" -> savedUrl
+            else -> defaultUrl
         }
         childDeviceId = prefs.getString("childDeviceId", "") ?: ""
         hardwareId = prefs.getString("hardwareId", "") ?: ""
@@ -246,6 +255,11 @@ object PolicyStore {
         categoryKeywords = readSetFromPrefs(prefs, "categoryKeywordsJson", "categoryKeywords")
         dotHostname = prefs.getString("dotHostname", "") ?: ""
         dohEndpoint = prefs.getString("dohEndpoint", "") ?: ""
+        lockedGrantedPermissions = readSetFromPrefs(
+            prefs,
+            "lockedGrantedPermissionsJson",
+            "lockedGrantedPermissions"
+        )
 
         initialized = true
     }
@@ -536,6 +550,8 @@ object PolicyStore {
         installMode = "ALLOW_ALL"
         uninstallMode = "ALLOW_ALL"
         childDeviceId = ""
+        serverBaseUrl = ""
+        hasExplicitServerBaseUrl = false
         alwaysAllowedPackages = emptySet()
         blockedPackages = emptySet()
         allowedPackages = emptySet()
@@ -544,6 +560,7 @@ object PolicyStore {
         uninstallRequestStatusByPkg = emptyMap()
         pendingRequestPackages = emptySet()
         rejectedRequestPackages = emptySet()
+        lockedGrantedPermissions = emptySet()
         appLimitRulesJson = "[]"
 
         try {
@@ -708,7 +725,10 @@ object PolicyStore {
         token: String
     ) {
         ensureInitialized(context)
-        if (baseUrl.isNotBlank()) serverBaseUrl = baseUrl.trimEnd('/')
+        if (baseUrl.isNotBlank()) {
+            serverBaseUrl = baseUrl.trimEnd('/')
+            hasExplicitServerBaseUrl = true
+        }
         if (deviceId.isNotBlank()) childDeviceId = deviceId
         if (hwId.isNotBlank()) hardwareId = hwId
         if (token.isNotBlank()) sessionToken = token
@@ -716,6 +736,7 @@ object PolicyStore {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putString("serverBaseUrl", serverBaseUrl)
+            .putBoolean("hasExplicitServerBaseUrl", hasExplicitServerBaseUrl)
             .putString("childDeviceId", childDeviceId)
             .putString("hardwareId", hardwareId)
             .putString("sessionToken", sessionToken)
@@ -1362,5 +1383,152 @@ object PolicyStore {
         }
         val legacy = prefs.getStringSet(legacySetKey, null)
         return if (legacy != null) HashSet(legacy) else emptySet()
+    }
+
+    fun isPermissionLockedGranted(key: String): Boolean {
+        return lockedGrantedPermissions.contains(key)
+    }
+
+    @Synchronized
+    fun recordGrantedPermissions(context: Context, grantedKeys: Collection<String>) {
+        if (grantedKeys.isEmpty()) return
+        ensureInitialized(context)
+        val merged = lockedGrantedPermissions.toMutableSet()
+        val added = merged.addAll(grantedKeys.filter { it.isNotBlank() })
+        if (!added) return
+        lockedGrantedPermissions = merged.toSet()
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString("lockedGrantedPermissionsJson", setToJson(lockedGrantedPermissions))
+                .putStringSet("lockedGrantedPermissions", HashSet(lockedGrantedPermissions))
+                .commit()
+        } catch (_: Exception) {
+        }
+        if (isDeviceOwner(context)) {
+            enforceUninstallProtection(context)
+        }
+    }
+
+    fun collectPermissionSnapshot(context: Context): JSONObject {
+        val appCtx = context.applicationContext
+        val overlay = try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                android.provider.Settings.canDrawOverlays(appCtx)
+            } else true
+        } catch (_: Exception) { false }
+
+        val accessibility = AppBlockerAccessibilityService.instance != null
+        val usageStats = UsageSessionCollector.hasUsageStatsPermission(appCtx)
+        val batteryOptimization = try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                pm?.isIgnoringBatteryOptimizations(appCtx.packageName) == true
+            } else true
+        } catch (_: Exception) { false }
+
+        val notifications = try {
+            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            val enabled = nm?.areNotificationsEnabled() ?: true
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                enabled && appCtx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            } else {
+                enabled
+            }
+        } catch (_: Exception) { false }
+
+        val camera = try {
+            appCtx.checkSelfPermission(android.Manifest.permission.CAMERA) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) { false }
+
+        val location = try {
+            appCtx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED ||
+                appCtx.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) { false }
+
+        val callLog = try {
+            appCtx.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) { false }
+
+        val sms = try {
+            appCtx.checkSelfPermission(android.Manifest.permission.READ_SMS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) { false }
+
+        val deviceAdmin = isDeviceAdminActive(appCtx)
+        val deviceOwner = isDeviceOwner(appCtx)
+
+        val grantedNow = mutableListOf<String>()
+        if (overlay) grantedNow.add("overlay")
+        if (accessibility) grantedNow.add("accessibility")
+        if (usageStats) grantedNow.add("usageStats")
+        if (batteryOptimization) grantedNow.add("batteryOptimization")
+        if (notifications) grantedNow.add("notifications")
+        if (camera) grantedNow.add("camera")
+        if (location) grantedNow.add("location")
+        if (callLog) grantedNow.add("callLog")
+        if (sms) grantedNow.add("sms")
+        if (deviceAdmin) grantedNow.add("deviceAdmin")
+        if (grantedNow.isNotEmpty()) {
+            recordGrantedPermissions(appCtx, grantedNow)
+        }
+
+        return JSONObject().apply {
+            put("overlay", overlay)
+            put("accessibility", accessibility)
+            put("usageStats", usageStats)
+            put("batteryOptimization", batteryOptimization)
+            put("notifications", notifications)
+            put("camera", camera)
+            put("location", location)
+            put("callLog", callLog)
+            put("sms", sms)
+            put("deviceAdmin", deviceAdmin)
+            put("deviceOwner", deviceOwner)
+        }
+    }
+
+    fun buildMissingPermissionsArray(snapshot: JSONObject): JSONArray {
+        val defs = listOf(
+            Triple("overlay", "OVERLAY", "Display Over Other Apps permission is disabled on the child device."),
+            Triple("accessibility", "ACCESSIBILITY", "Accessibility Service is disabled on the child device."),
+            Triple("usageStats", "USAGE_STATS", "Usage Access permission is disabled on the child device."),
+            Triple("batteryOptimization", "BATTERY", "Battery optimization exemption is disabled on the child device."),
+            Triple("notifications", "NOTIFICATIONS", "Notification permission is disabled on the child device."),
+            Triple("camera", "CAMERA", "Camera permission is disabled on the child device."),
+            Triple("location", "LOCATION", "Location permission is disabled on the child device."),
+            Triple("callLog", "CALL_LOG", "Call Log permission is disabled on the child device."),
+            Triple("sms", "SMS", "SMS permission is disabled on the child device."),
+            Triple("deviceAdmin", "DEVICE_ADMIN", "Device Admin protection is deactivated on the child device.")
+        )
+        val labels = mapOf(
+            "overlay" to "Display Over Other Apps",
+            "accessibility" to "Accessibility Service",
+            "usageStats" to "Usage Access",
+            "batteryOptimization" to "Unrestricted Battery",
+            "notifications" to "Notifications",
+            "camera" to "Camera",
+            "location" to "Location",
+            "callLog" to "Call Logs",
+            "sms" to "SMS",
+            "deviceAdmin" to "Device Admin"
+        )
+        val arr = JSONArray()
+        for ((key, code, reason) in defs) {
+            if (!snapshot.optBoolean(key, false)) {
+                arr.put(JSONObject().apply {
+                    put("key", code)
+                    put("permKey", key)
+                    put("label", labels[key] ?: code)
+                    put("reason", reason)
+                })
+            }
+        }
+        return arr
     }
 }

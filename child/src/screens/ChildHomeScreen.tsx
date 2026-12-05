@@ -79,6 +79,10 @@ interface PermissionStatus {
   isDeviceAdmin?: boolean;
   isBatteryOptimizationIgnored?: boolean;
   canPostNotifications?: boolean;
+  canCamera?: boolean;
+  canLocation?: boolean;
+  canCallLog?: boolean;
+  canSms?: boolean;
 }
 
 interface CachedPolicyData {
@@ -283,6 +287,28 @@ export default function ChildHomeScreen({
     try {
       const status = await InstalledAppsModule.checkPermissions();
       setPerms(status);
+      const targetChild = boundChildRef.current;
+      if (targetChild?.hardwareId) {
+        apiClient
+          .post('/device/permission-status', {
+            hardwareId: targetChild.hardwareId,
+            childDeviceId: targetChild.id,
+            permissions: {
+              overlay: Boolean(status?.canDrawOverlays),
+              accessibility: Boolean(status?.canAccessibility),
+              usageStats: Boolean(status?.canUsageStats),
+              batteryOptimization: Boolean(status?.isBatteryOptimizationIgnored),
+              notifications: Boolean(status?.canPostNotifications),
+              camera: Boolean(status?.canCamera),
+              location: Boolean(status?.canLocation),
+              callLog: Boolean(status?.canCallLog),
+              sms: Boolean(status?.canSms),
+              deviceAdmin: Boolean(status?.isDeviceAdmin),
+              deviceOwner: Boolean(status?.isDeviceOwner),
+            },
+          })
+          .catch(() => null);
+      }
     } catch (e) {
       console.error('Permission check failed:', e);
     }
@@ -687,6 +713,7 @@ export default function ChildHomeScreen({
 
           connectChildSocket(hardwareId);
           await syncAppsToBackend(childObj, scannedApps);
+          await refreshPermissions();
         } else if (
           verifyRes.data &&
           verifyRes.data.isPaired === false &&
@@ -721,9 +748,14 @@ export default function ChildHomeScreen({
 
     bootstrap();
 
+    let activePermTimer: ReturnType<typeof setTimeout> | null = null;
     const sub = AppState.addEventListener('change', async state => {
       if (state === 'active') {
         await refreshPermissions();
+        if (activePermTimer) clearTimeout(activePermTimer);
+        activePermTimer = setTimeout(() => {
+          refreshPermissions();
+        }, 450);
         if (
           activeUninstallingPkg &&
           InstalledAppsModule?.verifyPackageInstalled
@@ -784,6 +816,7 @@ export default function ChildHomeScreen({
 
     return () => {
       mounted = false;
+      if (activePermTimer) clearTimeout(activePermTimer);
       sub.remove();
     };
   }, [

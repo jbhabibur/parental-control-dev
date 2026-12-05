@@ -74,6 +74,7 @@ import {
   Play,
   Home,
   Settings,
+  AlertTriangle,
 } from 'lucide-react-native';
 
 // ==========================================
@@ -208,6 +209,17 @@ export interface ChildDevice {
   todayUsageByPackage?: Record<string, number>;
   safeBrowsingSummary?: SafeBrowsingSummary;
   alertSummary?: DeviceAlertSummary;
+  permissionStatus?: {
+    permissions?: Record<string, boolean> | null;
+    missingPermissions?: Array<{
+      key?: string;
+      permKey?: string;
+      label?: string;
+      reason?: string;
+    }>;
+    missingPermissionsCount?: number;
+    updatedAt?: string | null;
+  };
   screenState?: {
     isScreenOn: boolean | null;
     lastChangedAt: string | null;
@@ -1144,6 +1156,62 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       );
     };
 
+    const handlePermissionStatusUpdate = (payload: {
+      deviceId?: string;
+      hardwareId?: string;
+      permissions?: Record<string, boolean> | null;
+      missingPermissions?: Array<{
+        key?: string;
+        permKey?: string;
+        label?: string;
+        reason?: string;
+      }>;
+      missingPermissionsCount?: number;
+      updatedAt?: string;
+      timestamp?: string;
+    }) => {
+      if (!payload?.deviceId && !payload?.hardwareId) return;
+      setDevices(prev =>
+        prev.map(device => {
+          const matches =
+            (payload.deviceId && device.id === payload.deviceId) ||
+            (payload.hardwareId && device.hardwareId === payload.hardwareId);
+          if (!matches) return device;
+
+          const nextMissingList = Array.isArray(payload.missingPermissions)
+            ? payload.missingPermissions
+            : device.permissionStatus?.missingPermissions || [];
+          const nextMissingCount =
+            typeof payload.missingPermissionsCount === 'number'
+              ? payload.missingPermissionsCount
+              : nextMissingList.length;
+
+          const prevPending = device.alertSummary?.pendingRequestsCount ?? 0;
+          const prevDeviceOn =
+            device.alertSummary?.deviceOnCount ?? (device.isActive ? 1 : 0);
+
+          return {
+            ...device,
+            alertSummary: {
+              ...device.alertSummary,
+              missingPermissionsCount: nextMissingCount,
+              unreadCount: prevPending + prevDeviceOn + nextMissingCount,
+            },
+            permissionStatus: {
+              permissions:
+                payload.permissions ?? device.permissionStatus?.permissions ?? null,
+              missingPermissions: nextMissingList,
+              missingPermissionsCount: nextMissingCount,
+              updatedAt:
+                payload.updatedAt ||
+                payload.timestamp ||
+                new Date().toISOString(),
+            },
+          };
+        }),
+      );
+    };
+
     socket.on('family:sync', handleFamilySync);
     socket.on('parent:apps_updated', handleAppsUpdated);
     socket.on('parent:usage_synced', handleUsageSynced);
@@ -1153,7 +1221,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       'parent:permission_request_updated',
       handlePermissionRequestUpdated,
     );
-    socket.on('parent:permission_off', handleDeviceAlert);
+    socket.on('parent:permission_off', handlePermissionStatusUpdate);
     socket.on('device:status', handleDeviceStatus);
     socket.on('device:alert', handleDeviceAlert);
     socket.on('parent:device_alert', handleDeviceAlert);
@@ -1332,7 +1400,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
         'parent:permission_request_updated',
         handlePermissionRequestUpdated,
       );
-      socket.off('parent:permission_off', handleDeviceAlert);
+      socket.off('parent:permission_off', handlePermissionStatusUpdate);
       socket.off('device:status', handleDeviceStatus);
       socket.off('device:alert', handleDeviceAlert);
       socket.off('parent:device_alert', handleDeviceAlert);
@@ -2800,6 +2868,105 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               )
             ) : (
               <>
+                {/* 0. Missing Permissions Alert Error Banner (Top of Parent Homepage) */}
+                {(() => {
+                  const missingList =
+                    selectedChild.permissionStatus?.missingPermissions || [];
+                  const missingCount =
+                    typeof selectedChild.permissionStatus
+                      ?.missingPermissionsCount === 'number'
+                      ? selectedChild.permissionStatus.missingPermissionsCount
+                      : selectedChild.alertSummary
+                          ?.missingPermissionsCount ?? 0;
+
+                  if (missingCount <= 0) return null;
+
+                  const isDarkTheme = dashboardThemeKey === 'midnight';
+                  const missingSummaryNames = missingList
+                    .map(item => item?.label || item?.key)
+                    .filter(Boolean)
+                    .slice(0, 3)
+                    .join(', ');
+
+                  return (
+                    <TouchableOpacity
+                      activeOpacity={0.85}
+                      onPress={() =>
+                        navigation.navigate('ChildPermissionsStatus', {
+                          device: selectedChild,
+                          permissionStatus: selectedChild.permissionStatus,
+                        })
+                      }
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: rScale(11, screenWidth),
+                        padding: rScale(13, screenWidth),
+                        borderRadius: 16,
+                        borderWidth: 1.5,
+                        borderColor: '#EF4444',
+                        backgroundColor: isDarkTheme ? 'rgba(239, 68, 68, 0.16)' : '#FEF2F2',
+                        marginBottom: rScale(12, screenWidth),
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: rScale(38, screenWidth),
+                          height: rScale(38, screenWidth),
+                          borderRadius: rScale(11, screenWidth),
+                          backgroundColor: isDarkTheme
+                            ? 'rgba(239, 68, 68, 0.25)'
+                            : '#FEE2E2',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <AlertTriangle
+                          size={rFont(20, screenWidth)}
+                          color="#DC2626"
+                          strokeWidth={2.3}
+                        />
+                      </View>
+
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={{
+                            color: isDarkTheme ? '#FCA5A5' : '#991B1B',
+                            fontSize: rFont(13.5, screenWidth),
+                            fontWeight: '800',
+                          }}
+                          numberOfLines={1}
+                        >
+                          {language === 'bn'
+                            ? `পারমিশন অ্যালার্ট: ${missingCount}টি পারমিশন মিসিং`
+                            : `Permission Alert: ${missingCount} permission${missingCount === 1 ? '' : 's'} missing`}
+                        </Text>
+                        <Text
+                          style={{
+                            color: isDarkTheme ? '#FECACA' : '#B91C1C',
+                            fontSize: rFont(11.5, screenWidth),
+                            marginTop: 2,
+                          }}
+                          numberOfLines={2}
+                        >
+                          {missingSummaryNames
+                            ? `${missingSummaryNames}${missingList.length > 3 ? ` +${missingList.length - 3}` : ''} — `
+                            : ''}
+                          {language === 'bn'
+                            ? 'সব পারমিশন স্ট্যাটাস দেখতে ট্যাপ করুন'
+                            : 'Tap to view all permission statuses'}
+                        </Text>
+                      </View>
+
+                      <ChevronRight
+                        size={rFont(19, screenWidth)}
+                        color="#DC2626"
+                        strokeWidth={2.4}
+                      />
+                    </TouchableOpacity>
+                  );
+                })()}
+
                 {/* 1. Selected Child Info Card (First) */}
                 <TouchableOpacity
                   style={[

@@ -31,6 +31,7 @@ import AddChildDeviceScreen from '../screens/AddChildDeviceScreen';
 import ChildDeviceDetailsScreen from '../screens/ChildDeviceDetailsScreen';
 import DeviceAlertsScreen from '../screens/DeviceAlertsScreen';
 import RequiredPermissionsScreen from '../screens/RequiredPermissionsScreen';
+import ChildPermissionsStatusScreen from '../screens/ChildPermissionsStatusScreen';
 import AppManagementScreen, {
   ChildAppItem,
   ChildDeviceItem,
@@ -79,6 +80,10 @@ export type RootStackParamList = {
       granted?: boolean;
     }>;
     missingPermissionsCount?: number;
+  };
+  ChildPermissionsStatus: {
+    device: ChildDevice | ChildDeviceItem;
+    permissionStatus?: any;
   };
   AppManagement: { device: ChildDevice | ChildDeviceItem };
   AppLimits: {
@@ -330,6 +335,10 @@ const AppNavigator: React.FC = () => {
           <Stack.Screen
             name="RequiredPermissions"
             component={RequiredPermissionsScreen}
+          />
+          <Stack.Screen
+            name="ChildPermissionsStatus"
+            component={ChildPermissionsStatusScreen}
           />
           <Stack.Screen name="AppManagement" component={AppManagementScreen} />
           <Stack.Screen name="AppLimits" component={AppLimitsScreen} />

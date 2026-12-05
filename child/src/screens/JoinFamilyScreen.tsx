@@ -21,6 +21,10 @@ import apiClient from '../api/client';
 import { getDevicePayload } from '../utils/deviceInfo';
 import { clearChildSession } from '../storage/sessionStorage';
 import {
+  clearPendingBinding,
+  savePendingBinding,
+} from '../utils/childSession';
+import {
   RootStackParamList,
   ChildDeviceData,
 } from '../navigation/AppNavigator';
@@ -89,6 +93,7 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
     parentName: string;
   } | null>(null);
   const inputRefs = useRef<Array<TextInputInstance | null>>([]);
+  const resetPromiseRef = useRef<Promise<any> | null>(null);
 
   const isBn = language === 'bn';
 
@@ -98,8 +103,11 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
 
   // Safety net: whenever JoinFamily (unbound binding screen) is shown, ensure all protections & session are reset
   React.useEffect(() => {
-    InstalledAppsModule?.releaseAllProtectionsOnUnbind?.().catch?.(() => null);
-    clearChildSession().catch(() => null);
+    clearPendingBinding().catch(() => null);
+    resetPromiseRef.current = Promise.all([
+      InstalledAppsModule?.releaseAllProtectionsOnUnbind?.().catch?.(() => null),
+      clearChildSession().catch(() => null),
+    ]);
   }, []);
 
   const handleChangeText = (text: string, index: number): void => {
@@ -160,6 +168,17 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
       });
 
       if (verifyRes.data?.success) {
+        if (resetPromiseRef.current) {
+          await resetPromiseRef.current.catch(() => null);
+        }
+        const parentEmail = verifyRes.data?.parent?.email || '';
+        const parentName =
+          verifyRes.data?.parent?.name || t('parentDefaultLabel');
+        await savePendingBinding({
+          bindingCode: fullCode,
+          parentEmail,
+          parentName,
+        });
         navigation.reset({
           index: 0,
           routes: [
@@ -167,9 +186,8 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
               name: 'ChildPermissions',
               params: {
                 bindingCode: fullCode,
-                parentEmail: verifyRes.data?.parent?.email || '',
-                parentName:
-                  verifyRes.data?.parent?.name || t('parentDefaultLabel'),
+                parentEmail,
+                parentName,
               },
             },
           ],

@@ -276,6 +276,25 @@ export const invalidateDevicePolicyCache = async (
   }
 };
 
+export const clearAllPolicyCaches = async () => {
+  L1_CACHE.clear();
+  MEMORY_KV_STORE.clear();
+
+  if (!redisClient.isReady) return;
+
+  try {
+    const keysToDelete = [];
+    for await (const key of redisClient.scanIterator({ MATCH: "policy:*", COUNT: 100 })) {
+      keysToDelete.push(key);
+    }
+    if (keysToDelete.length > 0) {
+      await redisClient.del(keysToDelete);
+    }
+  } catch (error) {
+    console.error("[CACHE] Clear all policy caches failed:", error.message);
+  }
+};
+
 // ============================================================
 // EXPORT SHARED REDIS CLIENT
 // ============================================================

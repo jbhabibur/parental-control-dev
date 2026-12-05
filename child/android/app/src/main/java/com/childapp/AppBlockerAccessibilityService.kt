@@ -260,11 +260,11 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                             reevaluateActiveForegroundApp()
                         }
                     }
-                } else if (code == 404 && PolicyStore.hasServerPolicy) {
+                } else if (code == 404 && PolicyStore.hasServerPolicy && PolicyStore.childDeviceId.isNotBlank()) {
                     val errBody = try {
                         conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
                     } catch (_: Exception) { "" }
-                    if (errBody.contains("unbound", ignoreCase = true) || errBody.contains("not found", ignoreCase = true)) {
+                    if (errBody.contains("\"unbound\":true", ignoreCase = true) || errBody.contains("\"unbound\": true", ignoreCase = true)) {
                         PolicyStore.releaseAllProtectionsOnUnbind(this)
                     }
                 }
@@ -2592,12 +2592,81 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             (sbLabel.length >= 3 && sbLabel != "com.safebrowser" && lower.contains(sbLabel))
     }
 
+    private fun isPermissionControllerPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase(Locale.ROOT)
+        return lower == "com.google.android.permissioncontroller" ||
+            lower == "com.android.permissioncontroller"
+    }
+
+    private fun isRuntimePermissionGrantPrompt(pkg: String, screenText: String): Boolean {
+        if (!isPermissionControllerPackage(pkg)) return false
+        val lower = screenText.lowercase(Locale.ROOT)
+        // Settings -> App permissions / Permission manager screens are NOT grant dialogs
+        if (
+            lower.contains("app permissions") ||
+            lower.contains("permission manager") ||
+            lower.contains("remove permissions if app isn't used") ||
+            lower.contains("pause app activity if unused") ||
+            lower.contains("app info")
+        ) {
+            return false
+        }
+        val hasPromptPhrasing =
+            (lower.contains("allow") && (lower.contains("to ") || lower.contains("while using") || lower.contains("only this time"))) ||
+            lower.contains("while using the app") ||
+            lower.contains("only this time")
+        if (!hasPromptPhrasing) return false
+
+        // Only treat as a grant dialog if the corresponding runtime permission is not yet granted
+        if (lower.contains("camera") && checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            return true
+        }
+        if ((lower.contains("location") || lower.contains("approximate") || lower.contains("precise")) &&
+            checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return true
+        }
+        if ((lower.contains("call log") || lower.contains("contacts") || lower.contains("phone")) &&
+            (checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED)
+        ) {
+            return true
+        }
+        if ((lower.contains("sms") || lower.contains("text message")) &&
+            checkSelfPermission(android.Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return true
+        }
+        if (lower.contains("notification") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun areAllRuntimePermissionsGranted(): Boolean {
+        val cam = checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val loc = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val call = checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+        val sms = checkSelfPermission(android.Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+        val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        return cam && loc && call && sms && notif
+    }
+
     private fun isChildAppSelfTamperAttempt(
         eventPkg: String,
         clickText: String,
         screenText: String
     ): Boolean {
-        if (PolicyStore.childDeviceId.isBlank()) return false
+        if (PolicyStore.childDeviceId.isBlank() && PolicyStore.lockedGrantedPermissions.isEmpty()) return false
+        if (isRuntimePermissionGrantPrompt(eventPkg, "$clickText $screenText")) return false
         val combined = "$clickText $screenText".lowercase(Locale.ROOT)
         if (!mentionsChildAppInText(combined)) return false
 
@@ -2616,10 +2685,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             clickText.contains("turn off") ||
             clickText.contains("stop") ||
             clickText.contains("don't allow") ||
+            clickText.contains("not allowed") ||
+            clickText.contains("ask every time") ||
             clickText.contains("deny") ||
             clickText.contains("remove") ||
             clickText.contains("revoke") ||
             clickText.contains("restrict") ||
+            clickText.contains("pause app activity") ||
             isUninstallDialogText(combined)
 
         if (isTamperAction) return true
@@ -3005,12 +3077,17 @@ class AppBlockerAccessibilityService : AccessibilityService() {
      * Prevents child from disabling Accessibility, Usage Access, Overlay, Device Admin,
      * or clearing storage/cache/permissions/uninstalling the Child App inside Settings unless Parent unbinds.
      */
-    private fun guardProtectedSettingsScreen(@Suppress("UNUSED_PARAMETER") pkg: String): Boolean {
+    private fun guardProtectedSettingsScreen(pkg: String): Boolean {
         if (System.currentTimeMillis() < suppressUntilMs) return false
-        if (PolicyStore.childDeviceId.isBlank()) return false
+        if (PolicyStore.childDeviceId.isBlank() && PolicyStore.lockedGrantedPermissions.isEmpty()) return false
 
-        val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 85, maxDepth = 6)
+        val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 95, maxDepth = 7)
         if (screenText.isBlank()) return false
+
+        // Never block Android's runtime permission grant dialog when requesting an ungranted permission
+        if (isRuntimePermissionGrantPrompt(pkg, screenText)) {
+            return false
+        }
 
         val mentionsOurApp = mentionsChildAppInText(screenText)
 
@@ -3019,28 +3096,102 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 handleChildAppSelfProtectionTriggered()
                 return true
             }
-            if (PolicyStore.uninstallMode != "ALLOW_ALL") {
+            if (PolicyStore.childDeviceId.isNotBlank() && PolicyStore.uninstallMode != "ALLOW_ALL") {
                 handleBlockedUninstallAttempt(screenText)
                 return true
             }
         }
 
+        val hasHardTamperWord = screenText.contains("uninstall") ||
+            screenText.contains("clear data") ||
+            screenText.contains("clear storage") ||
+            screenText.contains("clear cache") ||
+            screenText.contains("force stop")
+
+        // Allow opening a specific permission's Settings page ONLY while it is NOT granted yet,
+        // so setup or fixing a missing permission works; once granted, it is strictly locked.
         val isDeviceAdminScreen = screenText.contains("device admin")
-        if (
-            isDeviceAdminScreen &&
-            !screenText.contains("uninstall") &&
-            !screenText.contains("clear data") &&
-            !screenText.contains("clear storage") &&
-            !screenText.contains("clear cache") &&
-            !screenText.contains("force stop")
-        ) {
-            val isAdminActive = try {
-                val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-                dpm.isAdminActive(ChildDeviceAdminReceiver.getComponentName(this))
-            } catch (_: Exception) {
-                false
+        if (isDeviceAdminScreen && !hasHardTamperWord) {
+            val isAdminActive = PolicyStore.isDeviceAdminActive(this)
+            if (!isAdminActive && !PolicyStore.isPermissionLockedGranted("deviceAdmin")) {
+                return false
             }
-            if (!isAdminActive) return false
+            if (mentionsOurApp || screenText.contains("deactivate")) {
+                handleChildAppSelfProtectionTriggered()
+                return true
+            }
+        }
+
+        val isUsageAccessScreen = screenText.contains("usage access") || screenText.contains("apps with usage access")
+        if (isUsageAccessScreen && !hasHardTamperWord && mentionsOurApp) {
+            val hasUsage = UsageSessionCollector.hasUsageStatsPermission(this)
+            if (!hasUsage && !PolicyStore.isPermissionLockedGranted("usageStats")) {
+                return false
+            }
+            handleChildAppSelfProtectionTriggered()
+            return true
+        }
+
+        val isOverlayScreen = screenText.contains("display over other apps") ||
+            screenText.contains("appear on top") ||
+            screenText.contains("draw over other apps")
+        if (isOverlayScreen && !hasHardTamperWord && mentionsOurApp) {
+            val hasOverlay = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true
+            } catch (_: Exception) { false }
+            if (!hasOverlay && !PolicyStore.isPermissionLockedGranted("overlay")) {
+                return false
+            }
+            handleChildAppSelfProtectionTriggered()
+            return true
+        }
+
+        val isBatteryScreen = screenText.contains("battery optimization") ||
+            screenText.contains("unrestricted") ||
+            screenText.contains("no restrictions") ||
+            screenText.contains("battery saver") ||
+            screenText.contains("battery usage")
+        if (isBatteryScreen && !hasHardTamperWord && mentionsOurApp) {
+            val isBatteryIgnored = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                    pm?.isIgnoringBatteryOptimizations(packageName) == true
+                } else true
+            } catch (_: Exception) { false }
+            if (!isBatteryIgnored && !PolicyStore.isPermissionLockedGranted("batteryOptimization")) {
+                return false
+            }
+            handleChildAppSelfProtectionTriggered()
+            return true
+        }
+
+        val isNotificationSettingsScreen = (
+            screenText.contains("notification access") ||
+                screenText.contains("notification listener") ||
+                screenText.contains("device & app notifications") ||
+                screenText.contains("app notifications") ||
+                screenText.contains("notifications")
+            ) && !screenText.contains("app permissions") && !hasHardTamperWord
+        if (isNotificationSettingsScreen && mentionsOurApp) {
+            val canNotif = try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                val enabled = nm?.areNotificationsEnabled() ?: true
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    enabled && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                        PackageManager.PERMISSION_GRANTED
+                } else enabled
+            } catch (_: Exception) { false }
+            if (!canNotif && !PolicyStore.isPermissionLockedGranted("notifications")) {
+                return false
+            }
+            handleChildAppSelfProtectionTriggered()
+            return true
+        }
+
+        // During initial setup (before childDeviceId is bound), allow navigating ungranted PermissionController
+        // screens unless the user opens App Permissions/Permission Manager for already-granted permissions or hard tamper.
+        if (PolicyStore.childDeviceId.isBlank() && isPermissionControllerPackage(pkg) && !areAllRuntimePermissionsGranted()) {
+            return false
         }
 
         val isCriticalPermissionOrStoragePage = screenText.contains("accessibility") ||
@@ -3067,9 +3218,17 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             screenText.contains("uninstall") ||
             screenText.contains("app info") ||
             screenText.contains("app permissions") ||
+            screenText.contains("permission manager") ||
             screenText.contains("permissions") ||
             screenText.contains("don't allow") ||
+            screenText.contains("not allowed") ||
+            screenText.contains("ask every time") ||
+            screenText.contains("remove permissions") ||
+            screenText.contains("pause app activity") ||
+            screenText.contains("revoke") ||
             screenText.contains("turn off") ||
+            screenText.contains("camera") ||
+            screenText.contains("location") ||
             screenText.contains("call logs") ||
             screenText.contains("sms")
 

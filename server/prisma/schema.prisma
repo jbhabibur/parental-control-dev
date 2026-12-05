@@ -78,7 +78,43 @@ enum RemoteMediaStatus {
   FAILED
 }
 
+enum AdminRole {
+  SUPER_ADMIN
+  ADMIN
+  SUPPORT
+}
+
 // ==================== MODELS ====================
+
+model Admin {
+  id          String          @id @default(uuid())
+  email       String          @unique
+  name        String
+  password    String
+  role        AdminRole       @default(ADMIN)
+  isActive    Boolean         @default(true)
+  avatarUrl   String?
+  lastLoginAt DateTime?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  auditLogs   AdminAuditLog[]
+}
+
+model AdminAuditLog {
+  id         String   @id @default(uuid())
+  adminId    String
+  admin      Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  action     String
+  targetType String?
+  targetId   String?
+  details    Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@index([adminId, createdAt])
+  @@index([targetType, targetId])
+}
 
 // Central registry to enforce: 1 Physical Device = Only 1 App Role (Parent OR Child)
 model DeviceRegistry {

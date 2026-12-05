@@ -21,7 +21,11 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList, ChildDeviceData } from '../navigation/AppNavigator';
-import { getChildSession, saveChildSession } from '../utils/childSession';
+import {
+  clearPendingBinding,
+  getChildSession,
+  saveChildSession,
+} from '../utils/childSession';
 import apiClient from '../api/client';
 import { SERVER_URL } from '@env';
 import { getDevicePayload } from '../utils/deviceInfo';
@@ -279,11 +283,20 @@ export default function PermissionScreen({
         };
 
         setPerms(updated);
+        if (child?.hardwareId) {
+          apiClient
+            .post('/device/permission-status', {
+              hardwareId: child.hardwareId,
+              childDeviceId: child.id,
+              permissions: updated,
+            })
+            .catch(() => null);
+        }
         return updated;
       } catch {
         return null;
       }
-    }, []);
+    }, [child?.hardwareId, child?.id]);
 
   const finalizeOrNavigateHome = useCallback(
     async (latestPerms: PermissionStatusMap) => {
@@ -327,6 +340,19 @@ export default function PermissionScreen({
                 });
               } catch {}
             }
+            if (InstalledAppsModule?.lockGrantedPermissions) {
+              try {
+                await InstalledAppsModule.lockGrantedPermissions();
+              } catch {}
+            }
+            apiClient
+              .post('/device/permission-status', {
+                hardwareId: data.child.hardwareId,
+                childDeviceId: data.child.id,
+                permissions: latestPerms,
+              })
+              .catch(() => null);
+            await clearPendingBinding();
             setBoundConfirmation({
               child: data.child,
               parentEmail:
@@ -342,10 +368,24 @@ export default function PermissionScreen({
           }
         } catch (err: any) {
           isFinalizingRef.current = false;
-          Alert.alert(
-            t('bindingErrorTitle'),
-            err?.response?.data?.message || t('bindingErrorFallbackMsg'),
-          );
+          const errStatus = err?.response?.status;
+          const errMsg =
+            err?.response?.data?.message || t('bindingErrorFallbackMsg');
+          if (errStatus === 400 && /expired|invalid/i.test(String(errMsg))) {
+            await clearPendingBinding();
+            Alert.alert(t('bindingErrorTitle'), errMsg, [
+              {
+                text: 'OK',
+                onPress: () =>
+                  navigation.reset({
+                    index: 0,
+                    routes: [{ name: 'JoinFamily' }],
+                  }),
+              },
+            ]);
+          } else {
+            Alert.alert(t('bindingErrorTitle'), errMsg);
+          }
         } finally {
           setFinalizingBinding(false);
         }
@@ -382,10 +422,15 @@ export default function PermissionScreen({
 
   useEffect(() => {
     checkAllPermissions();
+    let activeRecheckTimer: ReturnType<typeof setTimeout> | null = null;
 
     const sub = AppState.addEventListener('change', state => {
       if (state === 'active') {
         checkAllPermissions();
+        if (activeRecheckTimer) clearTimeout(activeRecheckTimer);
+        activeRecheckTimer = setTimeout(() => {
+          checkAllPermissions();
+        }, 450);
       }
     });
 
@@ -406,6 +451,7 @@ export default function PermissionScreen({
     );
 
     return () => {
+      if (activeRecheckTimer) clearTimeout(activeRecheckTimer);
       sub.remove();
       backHandler.remove();
     };

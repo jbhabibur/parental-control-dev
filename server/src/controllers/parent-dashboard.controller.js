@@ -1,7 +1,11 @@
 import { prisma } from "../config/database.js";
 import { computeEffectiveAppLists } from "../utils/app-policy.helper.js";
 import { cacheDevicePolicy } from "../config/redis.js";
-import { getScreenEvents, getGalleryPhotos } from "../utils/live-store.util.js";
+import {
+  getScreenEvents,
+  getGalleryPhotos,
+  getDevicePermissionStatus,
+} from "../utils/live-store.util.js";
 import { expireTemporaryAppUnlocks } from "./permission-request.controller.js";
 
 const getTodayIsoDate = () => {
@@ -265,6 +269,7 @@ export const getParentDashboard = async (req, res) => {
         };
 
         const screenState = getScreenEvents(device.id);
+        const permissionStatus = getDevicePermissionStatus(device.id);
         const dbGalleryRows = await prisma.childGalleryPhoto.findMany({
           where: {
             childDeviceId: device.id,
@@ -342,10 +347,13 @@ export const getParentDashboard = async (req, res) => {
             uninstallUnlocked: uninstallUnlockedPackages.length,
           },
           alertSummary: {
-            unreadCount: pendingRequestsCount + deviceOnCount,
+            unreadCount:
+              pendingRequestsCount +
+              deviceOnCount +
+              (permissionStatus.missingPermissionsCount || 0),
             pendingRequestsCount,
             deviceOnCount,
-            missingPermissionsCount: 0,
+            missingPermissionsCount: permissionStatus.missingPermissionsCount || 0,
             lastTurnedOnText: device.lastSyncedAt
               ? `Last active ${new Date(device.lastSyncedAt).toLocaleTimeString(
                 [],
@@ -353,6 +361,7 @@ export const getParentDashboard = async (req, res) => {
               )}`
               : `Device ${device.deviceName} is linked`,
           },
+          permissionStatus,
           installedApps: enrichedApps,
           uninstalledApps,
           systemProtectedPackages,
