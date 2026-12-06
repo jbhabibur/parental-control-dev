@@ -838,8 +838,37 @@ export default function ChildHomeScreen({
   ]);
 
   useEffect(() => {
+    const registerChildPushToken = () => {
+      try {
+        NativeModules.ChatHelperModule?.getPushToken?.()
+          ?.then((token: string | null) => {
+            if (token) {
+              if (socket.connected) {
+                socket.emit('push:register_token', { token });
+              }
+              const cid = boundChildRef.current?.id;
+              const hw = boundChildRef.current?.hardwareId;
+              if (cid || hw) {
+                apiClient
+                  .post('/chat/push-token', {
+                    role: 'CHILD',
+                    token,
+                    childDeviceId: cid,
+                    hardwareId: hw,
+                  })
+                  .catch(() => {});
+              }
+            }
+          })
+          ?.catch(() => { });
+      } catch { }
+    };
+
+    registerChildPushToken();
+
     const handleConnect = () => {
       setIsSocketConnected(true);
+      registerChildPushToken();
       if (boundChild) {
         syncAppsToBackend(boundChild, appsRef.current);
         socket.emit('child:request_policies');
@@ -852,23 +881,37 @@ export default function ChildHomeScreen({
 
     const handleNewChatMessage = (payload: any) => {
       const targetId = boundChildRef.current?.id;
+      const msgId = payload?.message?.id as string | undefined;
       if (targetId && payload?.childDeviceId && payload.childDeviceId !== targetId) {
         return;
       }
       if (payload?.message?.senderRole === 'PARENT') {
-        if (!isChatModalVisibleRef.current) {
+        if (msgId && notifiedChatMsgIdsRef.current.has(msgId)) return;
+        if (msgId) notifiedChatMsgIdsRef.current.add(msgId);
+
+        const isViewingChat =
+          AppState.currentState === 'active' && isChatModalVisibleRef.current;
+        if (!isViewingChat) {
           const msgPreview =
             payload.message.body ||
             (payload.message.imageUrl ? 'Sent a photo' : 'New message from Parent');
           setUnreadChatCount(prev => prev + 1);
           showParentStateToast(msgPreview, '💬');
           try {
-            NativeModules.ChatHelperModule?.showChatNotification?.(
-              isBn ? 'অভিভাবকের মেসেজ' : 'Parent Message',
-              msgPreview,
-              targetId || payload?.childDeviceId || '',
-            );
-          } catch {}
+            const helper = NativeModules.ChatHelperModule;
+            const title = isBn ? 'অভিভাবকের মেসেজ' : 'Parent Message';
+            const cid = targetId || payload?.childDeviceId || '';
+            if (helper?.setActiveChat) {
+              helper.showChatNotification?.(
+                title,
+                msgPreview,
+                cid,
+                msgId || null,
+              );
+            } else {
+              helper?.showChatNotification?.(title, msgPreview, cid);
+            }
+          } catch { }
         }
       }
     };
@@ -1418,6 +1461,134 @@ export default function ChildHomeScreen({
     setIsChatModalVisible(true);
   };
 
+  const notifiedChatMsgIdsRef = useRef<Set<string>>(new Set());
+  const chatBaselineSeededRef = useRef<boolean>(false);
+
+  // Request POST_NOTIFICATIONS on Android 13+ and poll latest message as fallback when ChatScreen is closed
+  useEffect(() => {
+    if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
+      PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+      ).catch(() => { });
+    }
+
+    const checkLatestParentMessage = async () => {
+      const childId = boundChildRef.current?.id;
+      if (!childId) return;
+
+      const isViewingChat =
+        AppState.currentState === 'active' && isChatModalVisibleRef.current;
+      if (isViewingChat) return;
+
+      try {
+        const res = await apiClient.get(`/chat/${childId}/messages?limit=1`);
+        const latest = res?.data?.data?.messages?.[0];
+        if (!latest?.id) return;
+
+        if (!chatBaselineSeededRef.current) {
+          chatBaselineSeededRef.current = true;
+          notifiedChatMsgIdsRef.current.add(latest.id);
+          return;
+        }
+
+        if (
+          latest.senderRole === 'PARENT' &&
+          !latest.readAt &&
+          !notifiedChatMsgIdsRef.current.has(latest.id)
+        ) {
+          notifiedChatMsgIdsRef.current.add(latest.id);
+          const msgPreview =
+            latest.body ||
+            (latest.imageUrl ? 'Sent a photo' : 'New message from Parent');
+          setUnreadChatCount(prev => prev + 1);
+          showParentStateToast(msgPreview, '💬');
+          const helper = NativeModules.ChatHelperModule;
+          const title = isBn ? 'অভিভাবকের মেসেজ' : 'Parent Message';
+          if (helper?.setActiveChat) {
+            helper.showChatNotification?.(title, msgPreview, childId, latest.id);
+          } else {
+            helper?.showChatNotification?.(title, msgPreview, childId);
+          }
+        }
+      } catch { }
+    };
+
+    checkLatestParentMessage();
+    const timer = setInterval(checkLatestParentMessage, 4000);
+    return () => clearInterval(timer);
+  }, [isBn]);
+
+  // Ensure Child FCM token is saved via HTTP as soon as boundChild is known
+  useEffect(() => {
+    if (!boundChild?.id && !boundChild?.hardwareId) return;
+    try {
+      NativeModules.ChatHelperModule?.getPushToken?.()
+        ?.then((token: string | null) => {
+          if (!token) return;
+          if (socket.connected) {
+            socket.emit('push:register_token', { token });
+          }
+          apiClient
+            .post('/chat/push-token', {
+              role: 'CHILD',
+              token,
+              childDeviceId: boundChild.id,
+              hardwareId: boundChild.hardwareId,
+            })
+            .catch(() => {});
+        })
+        ?.catch(() => {});
+    } catch {}
+  }, [boundChild?.id, boundChild?.hardwareId]);
+
+  useEffect(() => {
+    const chatHelper = NativeModules.ChatHelperModule;
+    if (!chatHelper) return;
+
+    const handleOpenFromNotification = (childId: string | null | undefined) => {
+      if (!childId) return;
+      setUnreadChatCount(0);
+      setIsChatModalVisible(true);
+    };
+
+    chatHelper
+      .consumePendingChatOpen?.()
+      ?.then(handleOpenFromNotification)
+      ?.catch(() => { });
+
+    const openSub = DeviceEventEmitter.addListener(
+      'chatOpenRequested',
+      handleOpenFromNotification,
+    );
+    const tokenSub = DeviceEventEmitter.addListener(
+      'chatPushTokenChanged',
+      (token: string) => {
+        if (token) {
+          if (socket.connected) {
+            socket.emit('push:register_token', { token });
+          }
+          const cid = boundChildRef.current?.id;
+          const hw = boundChildRef.current?.hardwareId;
+          if (cid || hw) {
+            apiClient
+              .post('/chat/push-token', {
+                role: 'CHILD',
+                token,
+                childDeviceId: cid,
+                hardwareId: hw,
+              })
+              .catch(() => {});
+          }
+        }
+      },
+    );
+
+    return () => {
+      openSub.remove();
+      tokenSub.remove();
+    };
+  }, []);
+
   if (loading && !refreshing) {
     return (
       <SafeAreaView style={[styles.center, { backgroundColor: theme.bg }]}>
@@ -1785,27 +1956,6 @@ export default function ChildHomeScreen({
         onRequestClose={() => setIsChatModalVisible(false)}
       >
         <SafeAreaView style={[styles.container, { backgroundColor: theme.screenBg }]}>
-          <View
-            style={[
-              styles.chatModalHeader,
-              {
-                backgroundColor: theme.surface,
-                borderBottomColor: theme.border,
-              },
-            ]}
-          >
-            <Text style={[styles.chatModalTitle, { color: theme.textPrimary }]}>
-              {isBn ? 'অভিভাবকের চ্যাট' : 'Parent Chat'}
-            </Text>
-            <TouchableOpacity
-              onPress={() => setIsChatModalVisible(false)}
-              style={[styles.chatCloseBtn, { backgroundColor: theme.surfaceElevated }]}
-            >
-              <Text style={[styles.chatCloseText, { color: theme.textPrimary }]}>
-                {isBn ? 'বন্ধ করুন' : 'Close'}
-              </Text>
-            </TouchableOpacity>
-          </View>
           <View style={styles.flexOne}>
             <ChatScreen
               childDeviceId={boundChild?.id || ''}
@@ -1813,6 +1963,7 @@ export default function ChildHomeScreen({
               peerName={isBn ? 'অভিভাবক' : 'Parent'}
               apiBaseUrl={API_BASE_URL}
               socket={socket}
+              onClose={() => setIsChatModalVisible(false)}
             />
           </View>
         </SafeAreaView>

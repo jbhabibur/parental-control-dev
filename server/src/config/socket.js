@@ -13,6 +13,7 @@ import {
   pruneRestrictedPackagesFromLimitRules,
   upsertAppUsageSessionsAndBuildMaps,
 } from "../controllers/app-management.controller.js";
+import { registerPushToken } from "../utils/push-notification.util.js";
 
 let ioInstance = null;
 
@@ -1067,6 +1068,15 @@ const initializeSocket = (httpServer) => {
           console.error("[SOCKET] parent chat:typing error:", err.message);
         }
       });
+
+      // 7. Register FCM token for chat heads-up push notifications
+      socket.on("push:register_token", async ({ token } = {}) => {
+        try {
+          await registerPushToken({ role: "PARENT", ownerId: parent.id, token });
+        } catch (err) {
+          console.error("[SOCKET] parent push:register_token error:", err.message);
+        }
+      });
     }
 
     // ------------------------------------------
@@ -1345,6 +1355,15 @@ const initializeSocket = (httpServer) => {
         io.to(`parent:${device.parentId}`).emit("chat:typing", payload);
         io.to(`parent_${device.parentId}`).emit("chat:typing", payload);
       });
+
+      // 4. Register FCM token for chat heads-up push notifications
+      socket.on("push:register_token", async ({ token } = {}) => {
+        try {
+          await registerPushToken({ role: "CHILD", ownerId: device.id, token });
+        } catch (err) {
+          console.error("[SOCKET] child push:register_token error:", err.message);
+        }
+      });
     }
 
     // ------------------------------------------
@@ -1352,7 +1371,6 @@ const initializeSocket = (httpServer) => {
     // ------------------------------------------
 
     socket.on("disconnect", async (reason) => {
-      console.log(`[SOCKET] ${role} disconnected (${reason}) -> ${roomName}`);
 
       if (role === "CHILD" && device?.id) {
         try {

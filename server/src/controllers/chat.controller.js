@@ -1,4 +1,6 @@
 import fs from "fs";
+import jwt from "jsonwebtoken";
+import env from "../config/dotenv.js";
 import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
 import {
@@ -6,6 +8,10 @@ import {
     buildLocalChatImageUrl,
     safeUnlinkLocalChatImage,
 } from "../config/multer.js";
+import {
+    registerPushToken,
+    sendChatPushNotification,
+} from "../utils/push-notification.util.js";
 
 const VALID_SENDER_ROLES = ["PARENT", "CHILD"];
 const VALID_MESSAGE_TYPES = ["TEXT", "IMAGE", "TEXT_AND_IMAGE", "QUICK_REPLY"];
@@ -22,14 +28,17 @@ const emitToDeviceAndParent = (io, childDevice, eventName, payload) => {
     if (!io || !childDevice) return;
     const { id: childDeviceId, hardwareId, parentId } = childDevice;
 
-    io.to(`device:${childDeviceId}`).emit(eventName, payload);
-    if (hardwareId) {
-        io.to(`child_${hardwareId}`).emit(eventName, payload);
+    // Chain .to(room) so Socket.IO de-duplicates sockets across rooms
+    // and works consistently across all Socket.IO v4 / adapter versions.
+    const rooms = [`device:${childDeviceId}`];
+    if (hardwareId) rooms.push(`child_${hardwareId}`);
+    if (parentId) rooms.push(`parent:${parentId}`, `parent_${parentId}`);
+
+    let emitter = io;
+    for (const room of rooms) {
+        emitter = emitter.to(room);
     }
-    if (parentId) {
-        io.to(`parent:${parentId}`).emit(eventName, payload);
-        io.to(`parent_${parentId}`).emit(eventName, payload);
-    }
+    emitter.emit(eventName, payload);
 };
 
 const isReplyCurrentlyAllowed = (device) => {
@@ -245,6 +254,7 @@ export const sendChatMessage = async (req, res) => {
         }
 
         if (messageType === "IMAGE" && !imageUrl) {
+            if (uploadedImageUrl) safeUnlinkLocalChatImage(uploadedImageUrl);
             return res.status(400).json({
                 success: false,
                 message: "image file or imageUrl is required for IMAGE messages.",
@@ -362,6 +372,9 @@ export const sendChatMessage = async (req, res) => {
             childDeviceId,
             message: createdMessage,
         });
+
+        // Heads-up push for when the receiver's app is in background / closed
+        sendChatPushNotification(childDeviceId, createdMessage);
 
         return res.status(201).json({
             success: true,
@@ -575,5 +588,55 @@ export const deleteChatMessage = async (req, res) => {
             message: "Failed to delete message.",
             error: error.message,
         });
+    }
+};
+
+// POST /api/chat/push-token
+export const saveChatPushToken = async (req, res) => {
+    try {
+        const role =
+            typeof req.body?.role === "string" ? req.body.role.trim().toUpperCase() : "";
+        const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
+
+        if (!token) {
+            return res.status(400).json({ success: false, message: "FCM token is required." });
+        }
+
+        if (role === "PARENT") {
+            const authHeader = req.headers?.authorization || "";
+            const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+            if (!bearer) {
+                return res.status(401).json({ success: false, message: "Parent auth token required." });
+            }
+            const decoded = jwt.verify(bearer, env.JWT_SECRET);
+            const parentId = decoded?.id || decoded?.parentId || decoded?.sub;
+            if (!parentId) {
+                return res.status(401).json({ success: false, message: "Invalid parent token." });
+            }
+            await registerPushToken({ role: "PARENT", ownerId: parentId, token });
+            return res.status(200).json({ success: true });
+        }
+
+        if (role === "CHILD") {
+            const childDeviceId =
+                typeof req.body?.childDeviceId === "string" ? req.body.childDeviceId.trim() : "";
+            const hardwareId =
+                typeof req.body?.hardwareId === "string" ? req.body.hardwareId.trim() : "";
+
+            const device = await prisma.childDevice.findFirst({
+                where: childDeviceId ? { id: childDeviceId } : { hardwareId },
+                select: { id: true },
+            });
+            if (!device) {
+                return res.status(404).json({ success: false, message: "Child device not found." });
+            }
+            await registerPushToken({ role: "CHILD", ownerId: device.id, token });
+            return res.status(200).json({ success: true });
+        }
+
+        return res.status(400).json({ success: false, message: "role must be PARENT or CHILD." });
+    } catch (error) {
+        console.error("Save chat push token error:", error.message);
+        return res.status(500).json({ success: false, message: "Failed to save push token." });
     }
 };

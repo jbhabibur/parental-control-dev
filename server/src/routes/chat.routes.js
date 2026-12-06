@@ -7,9 +7,13 @@ import {
     updateReplyPolicy,
     markMessagesAsRead,
     deleteChatMessage,
+    saveChatPushToken,
 } from "../controllers/chat.controller.js";
 
 const router = express.Router();
+
+// Register FCM token over HTTP (reliable even if socket is disconnected)
+router.post("/push-token", saveChatPushToken);
 
 // Chat history & reply policy status
 router.get("/:childDeviceId/messages", getChatMessages);

@@ -49,7 +49,10 @@ object CrashSafeAppFilter {
         "com.google.android.gms",
         "com.google.android.gsf",
         "com.google.android.webview",
-        "com.android.webview"
+        "com.android.webview",
+        "com.google.android.photopicker",
+        "com.android.photopicker",
+        "com.google.android.providers.media.module"
     )
 
     private val backgroundSystemWindowPackages = setOf(
@@ -179,6 +182,7 @@ object CrashSafeAppFilter {
             lower.contains("inputmethod") ||
             lower.contains("keyboard") ||
             lower.contains("permissioncontroller") ||
+            lower.contains("photopicker") ||
             lower.contains("vpndialogs") ||
             lower.contains("cellbroadcastreceiver") ||
             lower.contains("ext.services") ||

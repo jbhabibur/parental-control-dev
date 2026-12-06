@@ -27,3 +27,7 @@ Thumbs.db
 server/.data/
 
 uploads/
+
+# Secrets & service account keys
+secrets/
+secrets/*.json

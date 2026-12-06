@@ -20,6 +20,7 @@ import {
   StyleSheet,
   StatusBar,
   AppState,
+  NativeEventEmitter,
   NativeModules,
   PermissionsAndroid,
   Platform,
@@ -775,6 +776,124 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     [selectedChild],
   );
 
+  const pendingNotifChildIdRef = useRef<string | null>(null);
+  const notifiedChatMsgIdsRef = useRef<Set<string>>(new Set());
+  const chatBaselineSeededRef = useRef<Set<string>>(new Set());
+
+  // Fallback check for new chat messages when ChatScreen is closed
+  useEffect(() => {
+    const checkLatestChatMessages = async () => {
+      const list = devicesRef.current;
+      if (!list || list.length === 0) return;
+
+      for (const child of list) {
+        const isViewing =
+          AppState.currentState === 'active' &&
+          chatModalVisibleRef.current &&
+          activeChatChildIdRef.current === child.id;
+        if (isViewing) continue;
+
+        try {
+          const res = await apiClient.get(`/chat/${child.id}/messages?limit=1`);
+          const latest = res?.data?.data?.messages?.[0];
+          if (!latest?.id) continue;
+
+          if (!chatBaselineSeededRef.current.has(child.id)) {
+            chatBaselineSeededRef.current.add(child.id);
+            notifiedChatMsgIdsRef.current.add(latest.id);
+            continue;
+          }
+
+          if (
+            latest.senderRole === 'CHILD' &&
+            !latest.readAt &&
+            !notifiedChatMsgIdsRef.current.has(latest.id)
+          ) {
+            notifiedChatMsgIdsRef.current.add(latest.id);
+            setUnreadChatByChild(prev => ({
+              ...prev,
+              [child.id]: (prev[child.id] || 0) + 1,
+            }));
+            const msgPreview =
+              latest.body || (latest.imageUrl ? 'Sent a photo' : 'New message');
+            const helper = NativeModules.ChatHelperModule;
+            if (helper?.setActiveChat) {
+              helper.showChatNotification?.(
+                child.deviceName || 'Child Device',
+                msgPreview,
+                child.id,
+                latest.id,
+              );
+            } else {
+              helper?.showChatNotification?.(
+                child.deviceName || 'Child Device',
+                msgPreview,
+                child.id,
+              );
+            }
+          }
+        } catch { }
+      }
+    };
+
+    checkLatestChatMessages();
+    const timer = setInterval(checkLatestChatMessages, 4000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const targetId = pendingNotifChildIdRef.current;
+    if (!targetId || devices.length === 0) return;
+    const matched = devices.find(d => d.id === targetId);
+    if (matched) {
+      pendingNotifChildIdRef.current = null;
+      openChatWithChild(matched);
+    }
+  }, [devices, openChatWithChild]);
+
+  useEffect(() => {
+    const chatHelper = NativeModules.ChatHelperModule;
+    if (!chatHelper) return;
+
+    const handleOpenFromNotification = (childId: any) => {
+      if (typeof childId !== 'string' || !childId) return;
+      const matched = devicesRef.current.find(d => d.id === childId);
+      if (matched) {
+        pendingNotifChildIdRef.current = null;
+        openChatWithChild(matched);
+      } else {
+        pendingNotifChildIdRef.current = childId;
+      }
+    };
+
+    chatHelper
+      .consumePendingChatOpen?.()
+      ?.then(handleOpenFromNotification)
+      ?.catch(() => { });
+
+    const emitter = new NativeEventEmitter(chatHelper);
+    const openSub = emitter.addListener(
+      'chatOpenRequested',
+      handleOpenFromNotification,
+    );
+    const tokenSub = emitter.addListener(
+      'chatPushTokenChanged',
+      (token: any) => {
+        if (typeof token === 'string' && token) {
+          if (socket.connected) {
+            socket.emit('push:register_token', { token });
+          }
+          apiClient.post('/chat/push-token', { role: 'PARENT', token }).catch(() => { });
+        }
+      },
+    );
+
+    return () => {
+      openSub.remove();
+      tokenSub.remove();
+    };
+  }, [openChatWithChild]);
+
   const loadDashboard = useCallback(
     async (
       arg:
@@ -875,8 +994,26 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     connectParentSocket();
     setIsSocketConnected(socket.connected);
 
+    const registerParentPushToken = () => {
+      try {
+        NativeModules.ChatHelperModule?.getPushToken?.()
+          ?.then((token: string | null) => {
+            if (token) {
+              if (socket.connected) {
+                socket.emit('push:register_token', { token });
+              }
+              apiClient.post('/chat/push-token', { role: 'PARENT', token }).catch(() => { });
+            }
+          })
+          ?.catch(() => { });
+      } catch { }
+    };
+
+    registerParentPushToken();
+
     const handleSocketConnect = () => {
       setIsSocketConnected(true);
+      registerParentPushToken();
       if (hasConnectedOnceRef.current) {
         loadDashboard({ force: true, silent: devicesRef.current.length > 0 });
       }
@@ -890,9 +1027,14 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     const handleIncomingChatMessage = (payload: any) => {
       const targetDeviceId =
         payload?.childDeviceId || payload?.message?.childDeviceId;
+      const msgId = payload?.message?.id as string | undefined;
       if (!targetDeviceId || payload?.message?.senderRole !== 'CHILD') return;
 
+      if (msgId && notifiedChatMsgIdsRef.current.has(msgId)) return;
+      if (msgId) notifiedChatMsgIdsRef.current.add(msgId);
+
       const isCurrentlyViewingThisChild =
+        AppState.currentState === 'active' &&
         chatModalVisibleRef.current &&
         activeChatChildIdRef.current === targetDeviceId;
 
@@ -909,11 +1051,21 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
           const msgPreview =
             payload?.message?.body ||
             (payload?.message?.imageUrl ? 'Sent a photo' : 'New message');
-          NativeModules.ChatHelperModule?.showChatNotification?.(
-            senderTitle,
-            msgPreview,
-            targetDeviceId,
-          );
+          const helper = NativeModules.ChatHelperModule;
+          if (helper?.setActiveChat) {
+            helper.showChatNotification?.(
+              senderTitle,
+              msgPreview,
+              targetDeviceId,
+              msgId || null,
+            );
+          } else {
+            helper?.showChatNotification?.(
+              senderTitle,
+              msgPreview,
+              targetDeviceId,
+            );
+          }
         } catch { }
       }
     };
@@ -4033,51 +4185,6 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
         <SafeAreaView
           style={[styles.container, { backgroundColor: theme.screenBg }]}
         >
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              paddingHorizontal: 16,
-              paddingVertical: 11,
-              backgroundColor: theme.cardBg,
-              borderBottomWidth: 1,
-              borderBottomColor: theme.border,
-            }}
-          >
-            <Text
-              style={{
-                fontSize: rFont(15.5, screenWidth),
-                fontWeight: '800',
-                color: theme.textPrimary,
-              }}
-              numberOfLines={1}
-            >
-              {activeChatChild?.deviceName || 'Child Chat'}
-            </Text>
-            <TouchableOpacity
-              onPress={() => {
-                setChatModalVisible(false);
-                setActiveChatChild(null);
-              }}
-              style={{
-                paddingHorizontal: 12,
-                paddingVertical: 6,
-                borderRadius: 10,
-                backgroundColor: theme.primarySoft,
-              }}
-            >
-              <Text
-                style={{
-                  fontSize: rFont(12.5, screenWidth),
-                  fontWeight: '700',
-                  color: theme.primary,
-                }}
-              >
-                {t('closeLabel')}
-              </Text>
-            </TouchableOpacity>
-          </View>
           <View style={{ flex: 1 }}>
             <ChatScreen
               childDeviceId={activeChatChild?.id || ''}
@@ -4086,6 +4193,10 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
               authToken={parentAuthToken}
               apiBaseUrl={chatApiBaseUrl}
               socket={socket}
+              onClose={() => {
+                setChatModalVisible(false);
+                setActiveChatChild(null);
+              }}
             />
           </View>
         </SafeAreaView>

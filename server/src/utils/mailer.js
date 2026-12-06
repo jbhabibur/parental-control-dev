@@ -28,7 +28,6 @@ export const verifySmtpConnection = async () => {
   try {
     await transporter.verify();
 
-    console.log("[SMTP] Gmail SMTP connection successful");
 
     return true;
   } catch (error) {

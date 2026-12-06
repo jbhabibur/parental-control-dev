@@ -48,14 +48,10 @@ app.use(express.urlencoded({ limit: "15mb", extended: true }));
 
 // API Request Debug Middleware
 app.use((req, res, next) => {
-  console.log("\n========== API REQUEST ==========");
-  console.log("Method:", req.method);
-  console.log("URL:", req.originalUrl);
   console.log("Body:", {
     ...req.body,
     pairingCode: req.body?.pairingCode ? "[REDACTED]" : undefined,
   });
-  console.log("=================================\n");
 
   next();
 });

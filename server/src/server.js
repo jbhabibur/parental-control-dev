@@ -30,12 +30,6 @@ const startServer = async () => {
 
     // Start HTTP + Socket.IO server
     httpServer.listen(env.PORT, () => {
-      console.log("--------------------------------");
-      console.log("Parental Control Backend");
-      console.log(`[SUCCESS] Server is running on port ${env.PORT}`);
-      console.log(`Local URL: http://localhost:${env.PORT}`);
-      console.log("[SUCCESS] Socket.IO initialized");
-      console.log("--------------------------------");
     });
 
     // Handle server errors

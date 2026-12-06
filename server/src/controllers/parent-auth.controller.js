@@ -666,6 +666,7 @@ export const signoutParent = async (req, res, next) => {
       data: {
         activeSessionId: null,
         activeDeviceId: null,
+        fcmToken: null, // stop chat push to a signed-out device
       },
     });
 

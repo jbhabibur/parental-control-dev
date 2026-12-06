@@ -35,7 +35,6 @@ redisClient.on("error", (err) => {
 redisClient.on("ready", () => {
   redisConnected = true;
   redisErrorLogged = false;
-  console.log("[REDIS] Connection ready.");
 });
 
 redisClient.on("end", () => {
@@ -44,7 +43,6 @@ redisClient.on("end", () => {
 
 redisClient.on("reconnecting", () => {
   if (!redisErrorLogged) {
-    console.log("[REDIS] Reconnecting...");
   }
 });
 
@@ -54,7 +52,6 @@ const initialConnectPromise = redisClient
   .connect()
   .then(() => {
     redisConnected = true;
-    console.log("[REDIS] Connected successfully.");
   })
   .catch((err) => {
     console.warn("[REDIS] Initial connect skipped (using fallback store):", err?.message || err);
