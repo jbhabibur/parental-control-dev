@@ -1743,9 +1743,26 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
   }, [pendingRequestsList, childRequests]);
 
   const activeTempUnlockOverview = useMemo(() => {
-    const unlocks = selectedChild?.temporaryUnlocks || {};
-    const entries = Object.entries(unlocks)
-      .map(([pkg, untilMs]) => ({ pkg, untilMs: Number(untilMs) }))
+    const appUnlocks = selectedChild?.temporaryUnlocks || {};
+    const instUnlocks = (selectedChild as any)?.installUnlocks || {};
+    const uninstUnlocks = (selectedChild as any)?.uninstallUnlocks || {};
+    const entries = [
+      ...Object.entries(appUnlocks).map(([pkg, untilMs]) => ({
+        kind: 'Access',
+        pkg,
+        untilMs: Number(untilMs),
+      })),
+      ...Object.entries(instUnlocks).map(([pkg, untilMs]) => ({
+        kind: 'Install',
+        pkg,
+        untilMs: Number(untilMs),
+      })),
+      ...Object.entries(uninstUnlocks).map(([pkg, untilMs]) => ({
+        kind: 'Uninstall',
+        pkg,
+        untilMs: Number(untilMs),
+      })),
+    ]
       .filter(
         item => Number.isFinite(item.untilMs) && item.untilMs > nowEpochMs,
       )
@@ -1760,6 +1777,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       a => a.packageName === first.pkg,
     );
     return {
+      kind: first.kind,
       packageName: first.pkg,
       matchedApp,
       appName: matchedApp?.appName || first.pkg,
@@ -1857,6 +1875,34 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
             >
               {language === 'bn' ? 'প্যারেন্ট গার্ড' : 'Parent Guard'}
             </Text>
+
+            {activeTempUnlockOverview && (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => handleOpenDeviceAlerts('permissions')}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                  backgroundColor: 'rgba(255,255,255,0.2)',
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                  marginLeft: 4,
+                }}
+              >
+                <Clock size={12} color="#FDE68A" strokeWidth={2.5} />
+                <Text
+                  style={{
+                    color: '#FEF3C7',
+                    fontSize: rFont(11, screenWidth),
+                    fontWeight: '800',
+                  }}
+                >
+                  {activeTempUnlockOverview.countdownText}
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           <View style={styles.headerRightIcons}>
@@ -3766,11 +3812,15 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             {t('installLabel')}{' '}
                             {selectedChild.installMode === 'ALLOW_ALL'
                               ? t('allowAll')
-                              : t('blockAll')}{' '}
+                              : selectedChild.installMode === 'APPROVAL_REQUIRED'
+                                ? 'Ask Parent'
+                                : t('blockAll')}{' '}
                             - {t('uninstallLabel')}{' '}
                             {selectedChild.uninstallMode === 'ALLOW_ALL'
                               ? t('allowAll')
-                              : t('blockAll')}
+                              : selectedChild.uninstallMode === 'APPROVAL_REQUIRED'
+                                ? 'Ask Parent'
+                                : t('blockAll')}
                           </Text>
                         </View>
                       </View>

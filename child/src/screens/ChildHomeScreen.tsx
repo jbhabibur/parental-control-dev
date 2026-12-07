@@ -28,6 +28,9 @@ import {
   Platform,
   DeviceEventEmitter,
   Animated,
+  Image,
+  Linking,
+  ScrollView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -135,6 +138,7 @@ interface InstalledAppsNativeModule {
     allowedPackages: string[];
     appLimitRulesJson: string;
     temporaryUnlocksJson?: string;
+    installUnlocksJson?: string;
     uninstallUnlocksJson?: string;
     uninstallRequestStatusJson?: string;
     pendingRequestPackages?: string[];
@@ -160,6 +164,17 @@ interface InstalledAppsNativeModule {
   ): Promise<boolean>;
   stopRemoteMedia?(): Promise<boolean>;
   syncCallsAndSmsNow?(): Promise<boolean>;
+  applyProtectionModes?(
+    installMode: string,
+    uninstallMode: string,
+  ): Promise<boolean>;
+  applyInstallApproval?(
+    type: string,
+    packageName: string | null,
+    appName: string | null,
+    expiresAtMs: number,
+    status: string,
+  ): Promise<boolean>;
 }
 
 type Props = NativeStackScreenProps<RootStackParamList, 'ChildHome'>;
@@ -214,6 +229,9 @@ export default function ChildHomeScreen({
   const [temporaryUnlocks, setTemporaryUnlocks] = useState<
     Record<string, number>
   >({});
+  const [installUnlocks, setInstallUnlocks] = useState<
+    Record<string, number>
+  >({});
   const [installMode, setInstallMode] = useState<AppManagementMode>(
     (initialChild?.installMode as AppManagementMode) || 'BLOCK_ALL',
   );
@@ -224,9 +242,17 @@ export default function ChildHomeScreen({
   const [uninstallUnlocks, setUninstallUnlocks] = useState<
     Record<string, number>
   >({});
+  const mountedAtMsRef = useRef<number>(Date.now());
   const [uninstallStatusByPkg, setUninstallStatusByPkg] = useState<
     Record<string, UninstallRequestStatus>
   >({});
+  const [playStoreQuery, setPlayStoreQuery] = useState('');
+  const [playStoreResults, setPlayStoreResults] = useState<
+    Array<{ packageName: string; appName: string; iconUrl?: string | null }>
+  >([]);
+  const [searchingPlayStore, setSearchingPlayStore] = useState(false);
+  const [requestingPkg, setRequestingPkg] = useState<string | null>(null);
+  const [requestedPkgs, setRequestedPkgs] = useState<Record<string, boolean>>({});
   const [uninstallConfirmTarget, setUninstallConfirmTarget] =
     useState<InstalledAppItem | null>(null);
   const [submittingUninstallPkg, setSubmittingUninstallPkg] = useState<
@@ -404,15 +430,33 @@ export default function ChildHomeScreen({
 
     const nextInstallMode: AppManagementMode =
       policy.installMode === 'ALLOW_ALL' ||
-        (!policy.installMode && nextAllowInstall)
-        ? 'ALLOW_ALL'
-        : 'BLOCK_ALL';
+        policy.installMode === 'APPROVAL_REQUIRED' ||
+        policy.installMode === 'BLOCK_ALL'
+        ? policy.installMode
+        : nextAllowInstall
+          ? 'ALLOW_ALL'
+          : 'BLOCK_ALL';
 
     const nextUninstallMode: AppManagementMode =
       policy.uninstallMode === 'ALLOW_ALL' ||
-        (!policy.uninstallMode && nextAllowUninstall)
-        ? 'ALLOW_ALL'
-        : 'BLOCK_ALL';
+        policy.uninstallMode === 'APPROVAL_REQUIRED' ||
+        policy.uninstallMode === 'BLOCK_ALL'
+        ? policy.uninstallMode
+        : nextAllowUninstall
+          ? 'ALLOW_ALL'
+          : 'BLOCK_ALL';
+
+    const rawInstallUnlocks: Record<string, number> =
+      policy.installUnlocks && typeof policy.installUnlocks === 'object'
+        ? policy.installUnlocks
+        : {};
+    const activeInstallUnlocks: Record<string, number> = {};
+    Object.entries(rawInstallUnlocks).forEach(([pkg, untilMs]) => {
+      const num = Number(untilMs);
+      if (pkg && Number.isFinite(num) && num > nowMs) {
+        activeInstallUnlocks[pkg] = num;
+      }
+    });
 
     const rawUninstallUnlocks: Record<string, number> =
       policy.uninstallUnlocks && typeof policy.uninstallUnlocks === 'object'
@@ -441,6 +485,8 @@ export default function ChildHomeScreen({
     const nextInstallUnlockUntilMs = Number(
       (policy as any).installUnlockUntilMs || 0,
     );
+    setInstallUnlocks(activeInstallUnlocks);
+    setUninstallUnlocks(activeUninstallUnlocks);
     setInstallUnlockUntilMs(
       Number.isFinite(nextInstallUnlockUntilMs) &&
         nextInstallUnlockUntilMs > nowMs
@@ -480,6 +526,7 @@ export default function ChildHomeScreen({
           allowedPackages: nextAllowed,
           appLimitRulesJson: JSON.stringify(sanitizedRules),
           temporaryUnlocksJson: JSON.stringify(activeTempUnlocks),
+          installUnlocksJson: JSON.stringify(activeInstallUnlocks),
           uninstallUnlocksJson: JSON.stringify(activeUninstallUnlocks),
           uninstallRequestStatusJson: JSON.stringify(nextUninstallStatuses),
           serverBaseUrl: API_BASE_URL,
@@ -939,7 +986,10 @@ export default function ChildHomeScreen({
           `Parent declined ${payload.appName || payload.packageName || 'your request'}`,
           '🚫',
         );
-      } else {
+      } else if (
+        payload?.type !== 'APPS_SYNCED' &&
+        Date.now() - mountedAtMsRef.current > 6000
+      ) {
         showParentStateToast('Parent updated app rules & limits', '🛡️');
       }
     };
@@ -1020,6 +1070,116 @@ export default function ChildHomeScreen({
           showParentStateToast('Parent updated device controls', '🔓');
         }
       } catch { }
+    };
+
+    const handleProtectionModes = async (payload: {
+      installMode?: AppManagementMode;
+      uninstallMode?: AppManagementMode;
+    }) => {
+      try {
+        const nextInst: AppManagementMode =
+          payload?.installMode === 'ALLOW_ALL' ||
+          payload?.installMode === 'APPROVAL_REQUIRED' ||
+          payload?.installMode === 'BLOCK_ALL'
+            ? payload.installMode
+            : 'BLOCK_ALL';
+        const nextUninst: AppManagementMode =
+          payload?.uninstallMode === 'ALLOW_ALL' ||
+          payload?.uninstallMode === 'APPROVAL_REQUIRED' ||
+          payload?.uninstallMode === 'BLOCK_ALL'
+            ? payload.uninstallMode
+            : 'BLOCK_ALL';
+        setInstallMode(nextInst);
+        setUninstallMode(nextUninst);
+        await InstalledAppsModule?.applyProtectionModes?.(nextInst, nextUninst);
+      } catch {}
+    };
+
+    const openPlayStoreForApp = (pkg: string) => {
+      Linking.openURL(`market://details?id=${pkg}`).catch(() => {
+        Linking.openURL(`https://play.google.com/store/apps/details?id=${pkg}`).catch(() => {});
+      });
+    };
+
+    const handleInstallApproval = async (payload: {
+      type?: string;
+      status?: string;
+      packageName?: string | null;
+      appName?: string | null;
+      expiresAtMs?: number;
+    }) => {
+      try {
+        if (!payload?.type || !payload?.status) return;
+        await InstalledAppsModule?.applyInstallApproval?.(
+          payload.type,
+          payload.packageName || null,
+          payload.appName || null,
+          Number(payload.expiresAtMs || 0),
+          payload.status,
+        );
+        if (payload.type === 'APP_INSTALL' && payload.status === 'APPROVED') {
+          const expMs = Number(payload.expiresAtMs || 0);
+          if (payload.packageName && expMs > Date.now()) {
+            setInstallUnlocks(prev => ({
+              ...prev,
+              [payload.packageName!]: expMs,
+            }));
+            setRequestedPkgs(prev => {
+              const next = { ...prev };
+              delete next[payload.packageName!];
+              delete next[`APP_INSTALL:${payload.packageName!}`];
+              return next;
+            });
+            showParentStateToast(
+              `Opening Store to install ${payload.appName || payload.packageName}`,
+              '✅',
+            );
+            if (!InstalledAppsModule?.applyInstallApproval) {
+              openPlayStoreForApp(payload.packageName);
+            }
+          }
+        } else if (
+          payload.type === 'APP_UNINSTALL' &&
+          payload.status === 'APPROVED'
+        ) {
+          const expMs = Number(payload.expiresAtMs || 0);
+          if (payload.packageName && expMs > Date.now()) {
+            setUninstallUnlocks(prev => ({
+              ...prev,
+              [payload.packageName!]: expMs,
+            }));
+            setRequestedPkgs(prev => {
+              const next = { ...prev };
+              delete next[`APP_UNINSTALL:${payload.packageName!}`];
+              return next;
+            });
+            showParentStateToast(
+              `Opening uninstall dialog for ${payload.appName || payload.packageName}`,
+              '✅',
+            );
+            if (!InstalledAppsModule?.applyInstallApproval) {
+              InstalledAppsModule?.requestSystemUninstall?.(
+                payload.packageName,
+              )?.catch?.(() => {});
+            }
+          }
+        } else if (payload.status === 'REJECTED' && payload.packageName) {
+          setRequestedPkgs(prev => {
+            const next = { ...prev };
+            delete next[payload.packageName!];
+            if (payload.type) {
+              delete next[`${payload.type}:${payload.packageName!}`];
+            }
+            return next;
+          });
+          showParentStateToast(
+            `Parent rejected ${
+              payload.type === 'APP_UNINSTALL' ? 'uninstall' : 'install'
+            } for ${payload.appName || payload.packageName}`,
+            '❌',
+          );
+        }
+      } catch {}
     };
 
     const handleGalleryHighResRequest = async (payload: {
@@ -1169,6 +1329,8 @@ export default function ChildHomeScreen({
     socket.on('chat:new_message', handleNewChatMessage);
     socket.on('child:unbound', handleDeviceUnbound);
     socket.on('child:remote_control', handleRemoteControl);
+    socket.on('child:protection_modes', handleProtectionModes);
+    socket.on('child:install_approval', handleInstallApproval);
     socket.on('child:remote_media_start', handleRemoteMediaStart);
     socket.on('child:remote_media_stop', handleRemoteMediaStop);
     socket.on('child:remote_camera_switch', handleRemoteCameraSwitch);
@@ -1192,6 +1354,8 @@ export default function ChildHomeScreen({
       socket.off('chat:new_message', handleNewChatMessage);
       socket.off('child:unbound', handleDeviceUnbound);
       socket.off('child:remote_control', handleRemoteControl);
+      socket.off('child:protection_modes', handleProtectionModes);
+      socket.off('child:install_approval', handleInstallApproval);
       socket.off('child:remote_media_start', handleRemoteMediaStart);
       socket.off('child:remote_media_stop', handleRemoteMediaStop);
       socket.off('child:remote_camera_switch', handleRemoteCameraSwitch);
@@ -1589,6 +1753,122 @@ export default function ChildHomeScreen({
     };
   }, []);
 
+  const activeCountdownText = useMemo(() => {
+    const allUntilMs = [
+      ...Object.values(temporaryUnlocks).map(Number),
+      ...Object.values(installUnlocks).map(Number),
+      ...Object.values(uninstallUnlocks).map(Number),
+      ...(installUnlockUntilMs > nowEpochMs ? [installUnlockUntilMs] : []),
+    ].filter(ms => Number.isFinite(ms) && ms > nowEpochMs);
+
+    if (allUntilMs.length === 0) return null;
+    const earliest = Math.min(...allUntilMs);
+    const diffSec = Math.max(0, Math.floor((earliest - nowEpochMs) / 1000));
+    const mins = Math.floor(diffSec / 60);
+    const secs = diffSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }, [temporaryUnlocks, installUnlocks, uninstallUnlocks, installUnlockUntilMs, nowEpochMs]);
+
+  const installedPkgSet = useMemo(
+    () => new Set(apps.map(a => a.packageName)),
+    [apps],
+  );
+
+  useEffect(() => {
+    const q = playStoreQuery.trim();
+    if (q.length < 2) {
+      setPlayStoreResults([]);
+      setSearchingPlayStore(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setSearchingPlayStore(true);
+      try {
+        const res = await apiClient.get('/device/playstore-search', {
+          params: { q },
+        });
+        if (!cancelled) {
+          setPlayStoreResults(Array.isArray(res.data?.apps) ? res.data.apps : []);
+        }
+      } catch {
+        if (!cancelled) {
+          setPlayStoreResults([]);
+        }
+      } finally {
+        if (!cancelled) {
+          setSearchingPlayStore(false);
+        }
+      }
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [playStoreQuery]);
+
+  const handleSearchPlayStore = async () => {
+    const q = playStoreQuery.trim();
+    if (q.length < 2) {
+      setPlayStoreResults([]);
+      return;
+    }
+    setSearchingPlayStore(true);
+    try {
+      const res = await apiClient.get('/device/playstore-search', {
+        params: { q },
+      });
+      setPlayStoreResults(Array.isArray(res.data?.apps) ? res.data.apps : []);
+    } catch {
+      setPlayStoreResults([]);
+    } finally {
+      setSearchingPlayStore(false);
+    }
+  };
+
+  const handleRequestPlayStoreApp = async (
+    app: {
+      packageName: string;
+      appName: string;
+      iconUrl?: string | null;
+    },
+    requestType: 'APP_INSTALL' | 'APP_UNINSTALL' = 'APP_INSTALL',
+  ) => {
+    if (!boundChild) return;
+    setRequestingPkg(app.packageName);
+    try {
+      await apiClient.post('/device/permission-request', {
+        childDeviceId: boundChild.id,
+        hardwareId: boundChild.hardwareId,
+        type: requestType,
+        packageName: app.packageName,
+        appName: app.appName,
+        appIconUrl: app.iconUrl || undefined,
+        reason:
+          requestType === 'APP_UNINSTALL'
+            ? 'Uninstall requested from Child App Search'
+            : 'Install requested from Child App Search',
+      });
+      setRequestedPkgs(prev => ({
+        ...prev,
+        [`${requestType}:${app.packageName}`]: true,
+      }));
+      showParentStateToast(
+        requestType === 'APP_UNINSTALL'
+          ? `Uninstall request sent for ${app.appName}`
+          : `Install request sent for ${app.appName}`,
+        '📩',
+      );
+    } catch (e: any) {
+      Alert.alert(
+        'Request Failed',
+        e?.response?.data?.message || 'Could not send app request to Parent.',
+      );
+    } finally {
+      setRequestingPkg(null);
+    }
+  };
+
   if (loading && !refreshing) {
     return (
       <SafeAreaView style={[styles.center, { backgroundColor: theme.bg }]}>
@@ -1707,9 +1987,36 @@ export default function ChildHomeScreen({
             <Text style={{ fontSize: 15 }}>🛡️</Text>
           </View>
           <View>
-            <Text style={[styles.cleanHeaderTitle, { color: theme.textPrimary }]}>
-              {isBn ? 'প্যারেন্টাল কন্ট্রোল' : 'Parental Control'}
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={[styles.cleanHeaderTitle, { color: theme.textPrimary }]}>
+                {isBn ? 'প্যারেন্টাল কন্ট্রোল' : 'Parental Control'}
+              </Text>
+              {activeCountdownText && (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 3,
+                    backgroundColor: theme.primarySoft,
+                    borderWidth: 1,
+                    borderColor: theme.primary,
+                    paddingHorizontal: 7,
+                    paddingVertical: 2,
+                    borderRadius: 999,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: '800',
+                      color: theme.primary,
+                    }}
+                  >
+                    ⏱ {activeCountdownText}
+                  </Text>
+                </View>
+              )}
+            </View>
             <View style={styles.cleanConnRow}>
               <View
                 style={[
@@ -1862,6 +2169,236 @@ export default function ChildHomeScreen({
               </Text>
             </TouchableOpacity>
           )}
+        </View>
+
+        {/* Play Store App Search & Parent Request Card */}
+        <View
+          style={{
+            marginTop: 12,
+            backgroundColor: theme.cardBg,
+            borderRadius: 16,
+            borderWidth: 1,
+            borderColor: theme.border,
+            padding: 12,
+            flex: 1,
+          }}
+        >
+          <Text
+            style={{
+              color: theme.textPrimary,
+              fontSize: 14,
+              fontWeight: '700',
+              marginBottom: 8,
+            }}
+          >
+            {isBn ? 'Play Store থেকে অ্যাপ রিকোয়েস্ট করুন' : 'Request App from Play Store'}
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+            <TextInput
+              value={playStoreQuery}
+              onChangeText={setPlayStoreQuery}
+              onSubmitEditing={handleSearchPlayStore}
+              returnKeyType="search"
+              placeholder={isBn ? 'অ্যাপের নাম লিখুন (যেমন Facebook)...' : 'Search app name (e.g. Facebook)...'}
+              placeholderTextColor="#94A3B8"
+              style={{
+                flex: 1,
+                borderWidth: 1,
+                borderColor: theme.border,
+                backgroundColor: theme.screenBg,
+                color: theme.textPrimary,
+                borderRadius: 10,
+                paddingHorizontal: 12,
+                paddingVertical: 8,
+                fontSize: 13.5,
+              }}
+            />
+            <TouchableOpacity
+              onPress={handleSearchPlayStore}
+              disabled={searchingPlayStore}
+              activeOpacity={0.8}
+              style={{
+                backgroundColor: theme.primary,
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+                borderRadius: 10,
+              }}
+            >
+              {searchingPlayStore ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
+                  {isBn ? 'খুঁজুন' : 'Search'}
+                </Text>
+              )}
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView
+            style={{ marginTop: 10 }}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
+            {playStoreResults.map(app => {
+              const isInstalled = installedPkgSet.has(app.packageName);
+              const isProtectedCore =
+                app.packageName === 'com.childapp' ||
+                app.packageName === 'com.safebrowser';
+              const requestType: 'APP_INSTALL' | 'APP_UNINSTALL' = isInstalled
+                ? 'APP_UNINSTALL'
+                : 'APP_INSTALL';
+              const unlockUntil = Number(
+                (isInstalled
+                  ? uninstallUnlocks[app.packageName]
+                  : installUnlocks[app.packageName]) || 0,
+              );
+              const isApprovedNow = unlockUntil > nowEpochMs;
+              const isPending = Boolean(
+                requestedPkgs[`${requestType}:${app.packageName}`],
+              );
+              const isBusy = requestingPkg === app.packageName;
+              return (
+                <View
+                  key={app.packageName}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    paddingVertical: 8,
+                    borderBottomWidth: 1,
+                    borderBottomColor: theme.border,
+                    gap: 10,
+                  }}
+                >
+                  {app.iconUrl ? (
+                    <Image
+                      source={{ uri: app.iconUrl }}
+                      style={{ width: 38, height: 38, borderRadius: 10 }}
+                    />
+                  ) : (
+                    <View
+                      style={{
+                        width: 38,
+                        height: 38,
+                        borderRadius: 10,
+                        backgroundColor: theme.primarySoft,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Text style={{ fontWeight: '800', color: theme.primary }}>
+                        {app.appName.charAt(0).toUpperCase()}
+                      </Text>
+                    </View>
+                  )}
+                  <View style={{ flex: 1 }}>
+                    <Text
+                      style={{ color: theme.textPrimary, fontWeight: '700', fontSize: 13.5 }}
+                      numberOfLines={1}
+                    >
+                      {app.appName}
+                    </Text>
+                    <Text
+                      style={{ color: theme.textSecondary, fontSize: 11 }}
+                      numberOfLines={1}
+                    >
+                      {isInstalled
+                        ? `${app.packageName} • Installed`
+                        : app.packageName}
+                    </Text>
+                  </View>
+                  {isProtectedCore ? (
+                    <View
+                      style={{
+                        backgroundColor: theme.border,
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                      }}
+                    >
+                      <Text style={{ color: theme.textSecondary, fontWeight: '700', fontSize: 11.5 }}>
+                        Protected
+                      </Text>
+                    </View>
+                  ) : isApprovedNow ? (
+                    isInstalled ? (
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => {
+                          InstalledAppsModule?.requestSystemUninstall?.(
+                            app.packageName,
+                          )?.catch?.(() => {});
+                        }}
+                        style={{
+                          backgroundColor: '#059669',
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 8,
+                        }}
+                      >
+                        <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>
+                          Uninstall
+                        </Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => {
+                          Linking.openURL(`market://details?id=${app.packageName}`).catch(() => {
+                            Linking.openURL(
+                              `https://play.google.com/store/apps/details?id=${app.packageName}`,
+                            ).catch(() => {});
+                          });
+                        }}
+                        style={{
+                          backgroundColor: '#059669',
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 8,
+                        }}
+                      >
+                        <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>
+                          Install
+                        </Text>
+                      </TouchableOpacity>
+                    )
+                  ) : isPending ? (
+                    <View
+                      style={{
+                        backgroundColor: '#FEF3C7',
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                      }}
+                    >
+                      <Text style={{ color: '#B45309', fontWeight: '700', fontSize: 11.5 }}>
+                        Pending
+                      </Text>
+                    </View>
+                  ) : (
+                    <TouchableOpacity
+                      disabled={isBusy}
+                      activeOpacity={0.8}
+                      onPress={() => handleRequestPlayStoreApp(app, requestType)}
+                      style={{
+                        backgroundColor: isInstalled ? '#EA580C' : theme.primary,
+                        paddingHorizontal: 11,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                      }}
+                    >
+                      {isBusy ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>
+                          {isInstalled ? 'Req Uninstall' : 'Req Install'}
+                        </Text>
+                      )}
+                    </TouchableOpacity>
+                  )}
+                </View>
+              );
+            })}
+          </ScrollView>
         </View>
       </View>
 

@@ -39,14 +39,27 @@ const formatDevicePayload = (device) => {
       return timeB - timeA;
     });
 
-  const todayUsageByPackage = {};
+  const todayUsageSecondsByPackage = {};
 
   if (Array.isArray(device.usageSessions)) {
     for (const session of device.usageSessions) {
-      todayUsageByPackage[session.packageName] =
-        (todayUsageByPackage[session.packageName] || 0) +
-        session.durationMinutes;
+      const diff =
+        session.startTime && session.endTime
+          ? new Date(session.endTime).getTime() -
+            new Date(session.startTime).getTime()
+          : 0;
+      const secs =
+        diff >= 1000
+          ? Math.round(diff / 1000)
+          : Math.max(0, (session.durationMinutes || 0) * 60);
+      todayUsageSecondsByPackage[session.packageName] =
+        (todayUsageSecondsByPackage[session.packageName] || 0) + secs;
     }
+  }
+
+  const todayUsageByPackage = {};
+  for (const [pkg, secs] of Object.entries(todayUsageSecondsByPackage)) {
+    todayUsageByPackage[pkg] = Math.floor(secs / 60);
   }
 
   const {
@@ -101,6 +114,8 @@ const formatDevicePayload = (device) => {
     temporarilyUnlockedPackages,
     temporaryUnlocks,
     todayUsageByPackage,
+    todayUsageSecondsByPackage,
+    todayDate: getTodayIsoDate(),
   };
 };
 
@@ -162,7 +177,14 @@ export const broadcastUpdatedDevicePolicies = async (
       },
       orderBy: { createdAt: "desc" },
       take: env.SOCKET_LIMIT_PENDING_REQUESTS,
-      select: { type: true, packageName: true, status: true },
+      select: {
+        type: true,
+        packageName: true,
+        appName: true,
+        status: true,
+        expiresAt: true,
+        parentNote: true,
+      },
     }),
   ]);
 
@@ -172,10 +194,23 @@ export const broadcastUpdatedDevicePolicies = async (
   );
   const latestStatusByPkg = new Map();
   const uninstallRequestStatusByPkg = {};
+  const installUnlocks = {};
   let installRequestStatus = null;
+  const nowMs = Date.now();
   for (const r of pendingReqs) {
     if (r.type === "APP_INSTALL") {
       if (!installRequestStatus) installRequestStatus = r.status;
+      if (r.status === "APPROVED" && r.expiresAt) {
+        const expMs = new Date(r.expiresAt).getTime();
+        if (Number.isFinite(expMs) && expMs > nowMs) {
+          if (r.packageName && r.packageName !== "com.android.vending") {
+            installUnlocks[r.packageName] = expMs;
+          }
+          if (r.appName) {
+            installUnlocks[String(r.appName).trim().toLowerCase()] = expMs;
+          }
+        }
+      }
       continue;
     }
     if (!r.packageName) continue;
@@ -215,14 +250,20 @@ export const broadcastUpdatedDevicePolicies = async (
 
   const normInstallMode =
     deviceState?.installMode === "ALLOW_ALL" ||
-      (!deviceState?.installMode && deviceState?.allowAppInstall)
-      ? "ALLOW_ALL"
-      : "BLOCK_ALL";
+    deviceState?.installMode === "APPROVAL_REQUIRED" ||
+    deviceState?.installMode === "BLOCK_ALL"
+      ? deviceState.installMode
+      : deviceState?.allowAppInstall
+        ? "ALLOW_ALL"
+        : "BLOCK_ALL";
   const normUninstallMode =
     deviceState?.uninstallMode === "ALLOW_ALL" ||
-      (!deviceState?.uninstallMode && deviceState?.allowUninstall)
-      ? "ALLOW_ALL"
-      : "BLOCK_ALL";
+    deviceState?.uninstallMode === "APPROVAL_REQUIRED" ||
+    deviceState?.uninstallMode === "BLOCK_ALL"
+      ? deviceState.uninstallMode
+      : deviceState?.allowUninstall
+        ? "ALLOW_ALL"
+        : "BLOCK_ALL";
 
   const allowChildReply = deviceState?.allowChildReply ?? true;
   const replyDisabledUntil = deviceState?.replyDisabledUntil || null;
@@ -241,8 +282,9 @@ export const broadcastUpdatedDevicePolicies = async (
     allowUninstall: normUninstallMode === "ALLOW_ALL",
     installMode: normInstallMode,
     uninstallMode: normUninstallMode,
-    installUnlockUntilMs: 0,
-    installRequestStatus: null,
+    installUnlockUntilMs: isInstallUnlockedNow ? installUnlockUntilMs : 0,
+    installRequestStatus,
+    installUnlocks,
     isDeviceOwner: Boolean(deviceState?.isDeviceOwner),
     allowChildReply,
     isReplyAllowedNow,
@@ -511,6 +553,8 @@ const initializeSocket = (httpServer) => {
               where: { date: todayDate },
               select: {
                 packageName: true,
+                startTime: true,
+                endTime: true,
                 durationMinutes: true,
               },
             },
@@ -999,19 +1043,14 @@ const initializeSocket = (httpServer) => {
             });
             if (!ownedDevice) return;
 
-            const nextInstallMode =
-              installMode === "ALLOW_ALL"
-                ? "ALLOW_ALL"
-                : installMode === "BLOCK_ALL"
-                  ? "BLOCK_ALL"
-                  : ownedDevice.installMode;
+            const validModes = new Set(["ALLOW_ALL", "APPROVAL_REQUIRED", "BLOCK_ALL"]);
+            const nextInstallMode = validModes.has(installMode)
+              ? installMode
+              : ownedDevice.installMode;
 
-            const nextUninstallMode =
-              uninstallMode === "ALLOW_ALL"
-                ? "ALLOW_ALL"
-                : uninstallMode === "BLOCK_ALL"
-                  ? "BLOCK_ALL"
-                  : ownedDevice.uninstallMode;
+            const nextUninstallMode = validModes.has(uninstallMode)
+              ? uninstallMode
+              : ownedDevice.uninstallMode;
 
             await prisma.childDevice.update({
               where: { id: ownedDevice.id },
@@ -1020,7 +1059,9 @@ const initializeSocket = (httpServer) => {
                 uninstallMode: nextUninstallMode,
                 allowAppInstall: nextInstallMode === "ALLOW_ALL",
                 allowUninstall: nextUninstallMode === "ALLOW_ALL",
-                installUnlockUntil: null,
+                ...(nextInstallMode !== "APPROVAL_REQUIRED"
+                  ? { installUnlockUntil: null }
+                  : {}),
               },
             });
 
@@ -1204,7 +1245,6 @@ const initializeSocket = (httpServer) => {
                   data: {
                     isSystemApp: false,
                     isEmergencyApp: false,
-                    isBlocked: true,
                   },
                 });
               }
@@ -1318,8 +1358,16 @@ const initializeSocket = (httpServer) => {
             deviceId: device.id,
             hardwareId: device.hardwareId,
             syncedCount,
+            todayDate: getTodayIsoDate(),
             todayUsageByPackage,
             todayUsageSecondsByPackage,
+            ...(payload?.currentAppPackage !== undefined
+              ? {
+                  currentAppPackage: payload.currentAppPackage || null,
+                  currentAppName: payload.currentAppName || null,
+                  currentAppUpdatedAt: new Date().toISOString(),
+                }
+              : {}),
           };
 
           io.to(`parent:${device.parentId}`).emit(

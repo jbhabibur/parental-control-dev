@@ -26,6 +26,7 @@ export const syncChildApps = async (req, res) => {
         hardwareId: true,
         parentId: true,
         deviceName: true,
+        installMode: true,
       },
     });
 
@@ -36,11 +37,33 @@ export const syncChildApps = async (req, res) => {
       });
     }
 
+    const activeInstallApprovals = await prisma.permissionRequest.findMany({
+      where: {
+        childDeviceId: childDevice.id,
+        type: "APP_INSTALL",
+        status: "APPROVED",
+        expiresAt: { gt: new Date() },
+      },
+      select: { packageName: true, appName: true },
+    });
+    const approvedInstallPkgs = new Set(
+      activeInstallApprovals.map((r) => r.packageName).filter(Boolean),
+    );
+    const approvedInstallNames = new Set(
+      activeInstallApprovals
+        .map((r) => r.appName && String(r.appName).trim().toLowerCase())
+        .filter(Boolean),
+    );
+
     const uniqueAppsMap = new Map();
     for (const app of installedApps) {
       if (app?.packageName && app?.appName) {
         const pkg = String(app.packageName);
         const isExempt = isExemptSystemOrDialerApp(app);
+        const isApprovedInstall =
+          childDevice.installMode === "ALLOW_ALL" ||
+          approvedInstallPkgs.has(pkg) ||
+          approvedInstallNames.has(String(app.appName).trim().toLowerCase());
 
         uniqueAppsMap.set(pkg, {
           childDeviceId: childDevice.id,
@@ -50,7 +73,7 @@ export const syncChildApps = async (req, res) => {
           isSystemApp: Boolean(app.isSystemApp),
           isEmergencyApp: isExempt,
           isInstalled: true,
-          isBlocked: !isExempt,
+          isBlocked: !isExempt && !isApprovedInstall,
           isAlwaysAllowed: false,
         });
       }
@@ -87,7 +110,6 @@ export const syncChildApps = async (req, res) => {
             data: {
               isSystemApp: false,
               isEmergencyApp: false,
-              isBlocked: true,
             },
           });
         }
@@ -119,6 +141,20 @@ export const syncChildApps = async (req, res) => {
             uninstalledAt: null,
           },
         });
+
+        const approvedReinstalledPkgs = sanitizedApps
+          .filter((a) => !a.isBlocked)
+          .map((a) => a.packageName);
+        if (approvedReinstalledPkgs.length > 0) {
+          await tx.childApp.updateMany({
+            where: {
+              childDeviceId: childDevice.id,
+              packageName: { in: approvedReinstalledPkgs },
+              isInstalled: true,
+            },
+            data: { isBlocked: false },
+          });
+        }
 
         await tx.childApp.createMany({
           data: sanitizedApps,

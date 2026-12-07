@@ -144,11 +144,13 @@ stop_port() {
 }
 
 # ==========================================
-# DETECT CONNECTED DEVICES & REQUIRE PARENT EMULATOR
+# DETECT CONNECTED DEVICES & REQUIRE EMULATOR + PHYSICAL DEVICE
+# - Parent (emulator only)       -> emulator-*
+# - Child + SafeBrowser (physical) -> non-emulator-*
 # ==========================================
 
 echo ""
-echo "[1/8] Detecting ADB devices (Parent emulator is required)..."
+echo "[1/8] Detecting ADB devices (Emulator for Parent + Physical device for Child/SafeBrowser)..."
 
 adb start-server >/dev/null
 
@@ -158,16 +160,25 @@ mapfile -t DEVICES < <(
 
 if [[ ${#DEVICES[@]} -eq 0 ]]; then
   echo "ERROR: No authorized ADB devices found."
-  echo "Start an emulator (required for Parent) and/or connect physical Android devices (USB debugging ON)."
   adb devices
   exit 1
 fi
 
 EMULATOR_DEVICE="$(printf '%s\n' "${DEVICES[@]}" | awk '/^emulator-/ {print; exit}')"
 
-# Parent app requires an emulator; exit full script if missing.
+mapfile -t PHYSICAL_DEVICES < <(
+  printf '%s\n' "${DEVICES[@]}" | awk '$0 !~ /^emulator-/ {print}'
+)
+
 if [[ -z "$EMULATOR_DEVICE" ]]; then
-  echo "ERROR: Parent target (emulator) not found. Exiting script."
+  echo "ERROR: Parent target (emulator) not found. Start an emulator and try again."
+  adb devices
+  exit 1
+fi
+
+if [[ ${#PHYSICAL_DEVICES[@]} -eq 0 ]]; then
+  echo "ERROR: Child/SafeBrowser target (physical Android device) not found. Connect a physical device with USB debugging ON."
+  adb devices
   exit 1
 fi
 
@@ -176,31 +187,18 @@ printf ' - %s\n' "${DEVICES[@]}"
 
 # ==========================================
 # ASSIGN DEVICES
-# - Emulator: Parent app only
-# - Physical Android devices: Child + SafeBrowser
-#   (falls back to emulator if no physical device is connected)
 # ==========================================
 
 echo ""
 echo "[2/8] Assigning devices..."
 
 PARENT_DEVICE="$EMULATOR_DEVICE"
-
-mapfile -t PHYSICAL_DEVICES < <(
-  printf '%s\n' "${DEVICES[@]}" | awk '$0 !~ /^emulator-/ {print}'
-)
-
-if [[ ${#PHYSICAL_DEVICES[@]} -gt 0 ]]; then
-  CHILD_BROWSER_DEVICES=("${PHYSICAL_DEVICES[@]}")
-else
-  echo "WARNING: No physical Android devices found. Child + SafeBrowser will fall back to $EMULATOR_DEVICE."
-  CHILD_BROWSER_DEVICES=("$EMULATOR_DEVICE")
-fi
+CHILD_BROWSER_DEVICES=("${PHYSICAL_DEVICES[@]}")
 
 echo ""
 echo "Device Assignment:"
-echo "Parent (emulator only)     -> $PARENT_DEVICE"
-echo "Child + SafeBrowser active -> ${CHILD_BROWSER_DEVICES[*]}"
+echo "Parent (emulator only)       -> $PARENT_DEVICE"
+echo "Child + SafeBrowser (physical) -> ${CHILD_BROWSER_DEVICES[*]}"
 
 for d in "$PARENT_DEVICE" "${CHILD_BROWSER_DEVICES[@]}"; do
   if ! is_connected "$d"; then
@@ -449,8 +447,8 @@ echo "=========================================="
 
 echo ""
 echo "DEVICE ASSIGNMENT:"
-echo "Parent (emulator only)     : $PARENT_DEVICE"
-echo "Child + SafeBrowser active : ${CHILD_BROWSER_DEVICES[*]}"
+echo "Parent (emulator only)         : $PARENT_DEVICE"
+echo "Child + SafeBrowser (physical) : ${CHILD_BROWSER_DEVICES[*]}"
 
 echo ""
 echo "METRO PORTS:"
