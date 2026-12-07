@@ -14,7 +14,7 @@ const resolveSocketUrl = (): string => {
 const SOCKET_URL = resolveSocketUrl();
 
 export const socket: Socket = io(SOCKET_URL, {
-  transports: ['websocket', 'polling'],
+  transports: ['polling', 'websocket'],
   autoConnect: false,
   reconnection: true,
   reconnectionAttempts: Infinity,

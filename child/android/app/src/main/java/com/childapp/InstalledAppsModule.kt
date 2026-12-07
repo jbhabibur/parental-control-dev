@@ -377,6 +377,33 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun openPlayStoreDetails(packageName: String, promise: Promise) {
+        try {
+            val cleanPkg = packageName.trim()
+            try {
+                val playIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$cleanPkg")).apply {
+                    setPackage("com.android.vending")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(playIntent)
+                promise.resolve(true)
+                return
+            } catch (_: Exception) {
+            }
+            val webIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://play.google.com/store/apps/details?id=$cleanPkg")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactContext.startActivity(webIntent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("PLAY_STORE_INTENT_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
     fun verifyPackageInstalled(packageName: String, promise: Promise) {
         try {
             val isInstalled = try {

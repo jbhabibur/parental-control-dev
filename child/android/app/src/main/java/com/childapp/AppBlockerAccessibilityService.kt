@@ -2724,20 +2724,28 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
     private fun openStoreDetailsPage(pkg: String) {
         try {
-            val marketIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg")).apply {
+            val playIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg")).apply {
+                setPackage("com.android.vending")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            startActivity(marketIntent)
+            startActivity(playIntent)
         } catch (_: Exception) {
             try {
-                val webIntent = Intent(
-                    Intent.ACTION_VIEW,
-                    android.net.Uri.parse("https://play.google.com/store/apps/details?id=$pkg")
-                ).apply {
+                val marketIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg")).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                startActivity(webIntent)
-            } catch (_: Exception) {}
+                startActivity(marketIntent)
+            } catch (_: Exception) {
+                try {
+                    val webIntent = Intent(
+                        Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://play.google.com/store/apps/details?id=$pkg")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(webIntent)
+                } catch (_: Exception) {}
+            }
         }
     }
 

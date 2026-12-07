@@ -114,6 +114,7 @@ interface InstalledAppsNativeModule {
   openUsageAccessSettings?(): void;
   requestVpnPermission?(): Promise<boolean>;
   requestSystemUninstall?(packageName: string): Promise<boolean>;
+  openPlayStoreDetails?(packageName: string): Promise<boolean>;
   verifyPackageInstalled?(packageName: string): Promise<boolean>;
   isDeviceOwner?(): Promise<boolean>;
   releaseAllProtectionsOnUnbind?(): Promise<boolean>;
@@ -500,6 +501,28 @@ export default function ChildHomeScreen({
     setAppLimitRules(sanitizedRules);
     setTemporaryUnlocks(activeTempUnlocks);
     setUninstallUnlocks(activeUninstallUnlocks);
+    setRequestedPkgs(prev => {
+      if (Object.keys(prev).length === 0) return prev;
+      let changed = false;
+      const next = { ...prev };
+      const rejectedSet = new Set(
+        Array.isArray(policy.rejectedRequestPackages)
+          ? policy.rejectedRequestPackages.map((p: any) => String(p))
+          : [],
+      );
+      Object.keys(prev).forEach(k => {
+        const barePkg = k.includes(':') ? k.split(':').slice(1).join(':') : k;
+        if (
+          activeInstallUnlocks[barePkg] ||
+          activeUninstallUnlocks[barePkg] ||
+          rejectedSet.has(barePkg)
+        ) {
+          delete next[k];
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
     if (Object.keys(nextUninstallStatuses).length > 0) {
       setUninstallStatusByPkg(prev => ({
         ...prev,
@@ -1093,12 +1116,6 @@ export default function ChildHomeScreen({
         setUninstallMode(nextUninst);
         await InstalledAppsModule?.applyProtectionModes?.(nextInst, nextUninst);
       } catch {}
-    };
-
-    const openPlayStoreForApp = (pkg: string) => {
-      Linking.openURL(`market://details?id=${pkg}`).catch(() => {
-        Linking.openURL(`https://play.google.com/store/apps/details?id=${pkg}`).catch(() => {});
-      });
     };
 
     const handleInstallApproval = async (payload: {
@@ -1807,6 +1824,40 @@ export default function ChildHomeScreen({
     };
   }, [playStoreQuery]);
 
+  const hasPendingRequests = Object.keys(requestedPkgs).length > 0;
+  useEffect(() => {
+    const hwId = boundChild?.hardwareId;
+    if (!hasPendingRequests || !hwId) return;
+    let active = true;
+    const pollPending = async () => {
+      try {
+        const res = await apiClient.get(`/app-management/child-policy/${hwId}`);
+        if (active && res.data?.policy) {
+          await applyAndCacheServerPolicy(res.data.policy);
+        }
+      } catch {}
+    };
+    const timer = setInterval(pollPending, 3000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [hasPendingRequests, boundChild?.hardwareId, applyAndCacheServerPolicy]);
+
+  const openPlayStoreForApp = (pkg: string) => {
+    if (InstalledAppsModule?.openPlayStoreDetails) {
+      InstalledAppsModule.openPlayStoreDetails(pkg).catch(() => {
+        Linking.openURL(
+          `https://play.google.com/store/apps/details?id=${pkg}`,
+        ).catch(() => {});
+      });
+      return;
+    }
+    Linking.openURL(
+      `https://play.google.com/store/apps/details?id=${pkg}`,
+    ).catch(() => {});
+  };
+
   const handleSearchPlayStore = async () => {
     const q = playStoreQuery.trim();
     if (q.length < 2) {
@@ -2343,11 +2394,7 @@ export default function ChildHomeScreen({
                       <TouchableOpacity
                         activeOpacity={0.8}
                         onPress={() => {
-                          Linking.openURL(`market://details?id=${app.packageName}`).catch(() => {
-                            Linking.openURL(
-                              `https://play.google.com/store/apps/details?id=${app.packageName}`,
-                            ).catch(() => {});
-                          });
+                          openPlayStoreForApp(app.packageName);
                         }}
                         style={{
                           backgroundColor: '#059669',
