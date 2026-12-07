@@ -83,6 +83,7 @@ object CrashSafeAppFilter {
         if (
             packageName == "com.miui.home" ||
             packageName == "com.mi.android.globallauncher" ||
+            packageName == "com.poco.launcher" ||
             packageName == "com.sec.android.app.launcher" ||
             packageName == "com.google.android.apps.nexuslauncher" ||
             packageName == "com.android.launcher" ||
@@ -91,7 +92,12 @@ object CrashSafeAppFilter {
             packageName == "com.bbk.launcher2" ||
             packageName == "com.vivo.launcher" ||
             packageName == "com.huawei.android.launcher" ||
-            packageName == "com.oneplus.launcher"
+            packageName == "com.oneplus.launcher" ||
+            packageName == "com.transsion.hioslauncher" ||
+            packageName == "com.transsion.xoslauncher" ||
+            packageName == "com.itel.launcher" ||
+            packageName == "com.infinix.launcher" ||
+            packageName == "com.tecno.launcher"
         ) {
             return true
         }

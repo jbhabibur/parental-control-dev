@@ -15,6 +15,196 @@ import {
 
 const VALID_TEMPORARY_DURATIONS = new Set([1, 10, 15, 30, 60, 120]);
 
+const STORE_ONLY_PACKAGES = new Set([
+  "com.android.vending",
+  "com.sec.android.app.samsungapps",
+  "com.xiaomi.mipicks",
+  "com.xiaomi.market",
+  "com.oppo.market",
+  "com.heytap.market",
+  "com.oplus.appmarket",
+  "com.vivo.appstore",
+  "com.transsnet.store",
+  "com.transsion.palmstore",
+  "com.palm.store",
+]);
+
+/**
+ * Fallback lookup when the Child device cancelled Play Store before Android created
+ * a PackageInstaller session: fetches the top matching app packageId from Play Store search.
+ */
+const resolvePlayStorePackageByName = async (rawName) => {
+  try {
+    const clean = String(rawName || "").trim();
+    if (
+      !clean ||
+      clean.length < 2 ||
+      /^app install/i.test(clean) ||
+      STORE_ONLY_PACKAGES.has(clean.toLowerCase())
+    ) {
+      return null;
+    }
+    const url = `https://play.google.com/store/search?q=${encodeURIComponent(clean)}&c=apps&hl=en&gl=us`;
+    const resp = await fetch(url, {
+      signal: AbortSignal.timeout(2200),
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+      },
+    });
+    if (!resp.ok) return null;
+    const html = await resp.text();
+    const match = html.match(/\/store\/apps\/details\?id=([a-zA-Z0-9._]+)/);
+    const pkg = match?.[1] || null;
+    if (!pkg || STORE_ONLY_PACKAGES.has(pkg.toLowerCase())) return null;
+    return pkg;
+  } catch {
+    return null;
+  }
+};
+
+const resolvePlayStoreTitleByPackage = async (packageName) => {
+  try {
+    const clean = String(packageName || "").trim();
+    if (!clean || !clean.includes(".")) return null;
+    const url = `https://play.google.com/store/apps/details?id=${encodeURIComponent(clean)}&hl=en&gl=us`;
+    const resp = await fetch(url, {
+      signal: AbortSignal.timeout(2200),
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+      },
+    });
+    if (!resp.ok) return null;
+    const html = await resp.text();
+    const ogMatch = html.match(/<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i);
+    const titleRaw = ogMatch?.[1] || "";
+    const cleaned = titleRaw
+      .replace(/\s*-\s*Apps on Google Play\s*$/i, "")
+      .trim();
+    return cleaned.length >= 2 ? cleaned : null;
+  } catch {
+    return null;
+  }
+};
+
+const PLAY_STORE_META_CACHE = new Map();
+const PLAY_STORE_SEARCH_CACHE = new Map();
+const PLAY_STORE_CACHE_TTL_MS = 30 * 60 * 1000;
+
+const decodeHtmlEntities = (str = "") =>
+  String(str)
+    .replace(/&amp;/g, "&")
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/gi, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">");
+
+const fetchPlayStoreAppMeta = async (packageName) => {
+  try {
+    const clean = String(packageName || "").trim();
+    if (!clean || !clean.includes(".")) return null;
+    const cached = PLAY_STORE_META_CACHE.get(clean);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+    const url = `https://play.google.com/store/apps/details?id=${encodeURIComponent(clean)}&hl=en&gl=us`;
+    const resp = await fetch(url, {
+      signal: AbortSignal.timeout(2500),
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+      },
+    });
+    if (!resp.ok) return null;
+    const html = await resp.text();
+    const titleMatch = html.match(/<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i);
+    const imageMatch = html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/i);
+    const titleRaw = decodeHtmlEntities(titleMatch?.[1] || "")
+      .replace(/\s*-\s*Apps on Google Play\s*$/i, "")
+      .trim();
+    const meta = {
+      packageName: clean,
+      appName: titleRaw.length >= 2 ? titleRaw : clean,
+      iconUrl: imageMatch?.[1] || null,
+    };
+    if (PLAY_STORE_META_CACHE.size > 400) {
+      const oldestKey = PLAY_STORE_META_CACHE.keys().next().value;
+      if (oldestKey) PLAY_STORE_META_CACHE.delete(oldestKey);
+    }
+    PLAY_STORE_META_CACHE.set(clean, {
+      data: meta,
+      expiresAt: Date.now() + PLAY_STORE_CACHE_TTL_MS,
+    });
+    return meta;
+  } catch {
+    return null;
+  }
+};
+
+// @desc    Search relevant apps on Google Play Store for Child in-app install/uninstall requests
+// @route   GET /api/device/playstore-search?q=facebook
+export const searchPlayStoreApps = async (req, res, next) => {
+  try {
+    const q = String(req.query?.q || "").trim();
+    if (q.length < 2) {
+      return res.status(200).json({ success: true, apps: [] });
+    }
+    const cacheKey = q.toLowerCase();
+    const cachedSearch = PLAY_STORE_SEARCH_CACHE.get(cacheKey);
+    if (cachedSearch && cachedSearch.expiresAt > Date.now()) {
+      return res.status(200).json({ success: true, apps: cachedSearch.apps });
+    }
+    const url = `https://play.google.com/store/search?q=${encodeURIComponent(q)}&c=apps&hl=en&gl=us`;
+    const resp = await fetch(url, {
+      signal: AbortSignal.timeout(3500),
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+      },
+    });
+    if (!resp.ok) {
+      return res.status(200).json({ success: true, apps: [] });
+    }
+    const html = await resp.text();
+    const pkgMatches = [...html.matchAll(/\/store\/apps\/details\?id=([a-zA-Z0-9._]+)/g)];
+    const uniquePkgs = [];
+    const seen = new Set(["com.childapp", "com.safebrowser"]);
+    for (const m of pkgMatches) {
+      const pkg = m[1];
+      if (!pkg || !pkg.includes(".") || seen.has(pkg) || STORE_ONLY_PACKAGES.has(pkg.toLowerCase())) {
+        continue;
+      }
+      seen.add(pkg);
+      uniquePkgs.push(pkg);
+      if (uniquePkgs.length >= 8) break;
+    }
+
+    const settled = await Promise.allSettled(
+      uniquePkgs.map((pkg) => fetchPlayStoreAppMeta(pkg)),
+    );
+    const apps = settled
+      .filter((r) => r.status === "fulfilled" && r.value)
+      .map((r) => r.value);
+
+    if (apps.length > 0) {
+      if (PLAY_STORE_SEARCH_CACHE.size > 200) {
+        const oldestKey = PLAY_STORE_SEARCH_CACHE.keys().next().value;
+        if (oldestKey) PLAY_STORE_SEARCH_CACHE.delete(oldestKey);
+      }
+      PLAY_STORE_SEARCH_CACHE.set(cacheKey, {
+        apps,
+        expiresAt: Date.now() + PLAY_STORE_CACHE_TTL_MS,
+      });
+    }
+
+    return res.status(200).json({ success: true, apps });
+  } catch (error) {
+    next(error);
+  }
+};
+
 const resolveMainDomainSafe = (rawInput = "") => {
   if (typeof getMainDomain === "function") {
     return getMainDomain(rawInput) || normalizeDomain(rawInput);
@@ -51,6 +241,7 @@ const resolveMainDomainSafe = (rawInput = "") => {
 export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
   try {
     const now = new Date();
+    const pendingCutoff = new Date(now.getTime() - 15 * 60 * 1000);
 
     const [
       expiredAccessApps,
@@ -59,6 +250,7 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
       expiredUninstallRequests,
       expiredInstallDevices,
       expiredInstallRequests,
+      expiredPendingInstallUninstallRequests,
     ] = await Promise.all([
       prisma.childApp.findMany({
         where: {
@@ -149,6 +341,18 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
           },
         },
       }),
+      prisma.permissionRequest.findMany({
+        where: {
+          type: { in: ["APP_INSTALL", "APP_UNINSTALL"] },
+          status: "PENDING",
+          createdAt: { lte: pendingCutoff },
+        },
+        include: {
+          childDevice: {
+            select: { id: true, hardwareId: true, parentId: true },
+          },
+        },
+      }),
     ]);
 
     if (
@@ -157,9 +361,19 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
       expiredUninstallApps.length === 0 &&
       expiredUninstallRequests.length === 0 &&
       expiredInstallDevices.length === 0 &&
-      expiredInstallRequests.length === 0
+      expiredInstallRequests.length === 0 &&
+      expiredPendingInstallUninstallRequests.length === 0
     ) {
       return [];
+    }
+
+    if (expiredPendingInstallUninstallRequests.length > 0) {
+      await prisma.permissionRequest.updateMany({
+        where: {
+          id: { in: expiredPendingInstallUninstallRequests.map((r) => r.id) },
+        },
+        data: { status: "EXPIRED" },
+      });
     }
 
     if (expiredInstallDevices.length > 0) {
@@ -355,7 +569,8 @@ export const expireTemporaryAppUnlocks = async (ioInstance = null) => {
 // @route   POST /api/device/permission-request
 export const createPermissionRequest = async (req, res, next) => {
   try {
-    await expireTemporaryAppUnlocks();
+    // Run expiry sweep in background so request creation responds immediately
+    expireTemporaryAppUnlocks().catch(() => null);
 
     const {
       childDeviceId,
@@ -363,6 +578,7 @@ export const createPermissionRequest = async (req, res, next) => {
       type = "APP_ACCESS",
       packageName,
       appName,
+      appIconUrl,
       reason,
     } = req.body;
 
@@ -426,7 +642,7 @@ export const createPermissionRequest = async (req, res, next) => {
 
     let resolvedPackageName = packageName || null;
     let resolvedAppName = appName || packageName || null;
-    let resolvedAppIconUrl = null;
+    let resolvedAppIconUrl = typeof appIconUrl === "string" && appIconUrl.trim() ? appIconUrl.trim() : null;
 
     // Normalize website access requests to main domain so rules & requests match cleanly
     if (type === "WEBSITE_ACCESS") {
@@ -456,6 +672,29 @@ export const createPermissionRequest = async (req, res, next) => {
       }
     }
 
+    if (
+      type === "APP_INSTALL" &&
+      (!resolvedPackageName || resolvedPackageName === "com.android.vending") &&
+      resolvedAppName
+    ) {
+      if (resolvedPackageName === "com.android.vending") {
+        resolvedPackageName = null;
+      }
+      const lookedUpPkg = await resolvePlayStorePackageByName(resolvedAppName);
+      if (lookedUpPkg) {
+        resolvedPackageName = lookedUpPkg;
+      }
+    } else if (
+      type === "APP_INSTALL" &&
+      resolvedPackageName &&
+      (!resolvedAppName || resolvedAppName === resolvedPackageName)
+    ) {
+      const lookedUpTitle = await resolvePlayStoreTitleByPackage(resolvedPackageName);
+      if (lookedUpTitle) {
+        resolvedAppName = lookedUpTitle;
+      }
+    }
+
     if (type === "APP_ACCESS" || type === "APP_UNINSTALL") {
       if (!resolvedPackageName) {
         return res.status(400).json({
@@ -464,7 +703,10 @@ export const createPermissionRequest = async (req, res, next) => {
         });
       }
 
-      if (type === "APP_UNINSTALL" && resolvedPackageName === "com.childapp") {
+      if (
+        type === "APP_UNINSTALL" &&
+        (resolvedPackageName === "com.childapp" || resolvedPackageName === "com.safebrowser")
+      ) {
         return res.status(403).json({
           success: false,
           message: "The Parental Control Child app cannot be uninstalled.",
@@ -512,11 +754,21 @@ export const createPermissionRequest = async (req, res, next) => {
       }
     }
 
+    if (!resolvedAppIconUrl && resolvedPackageName && (type === "APP_INSTALL" || type === "APP_UNINSTALL")) {
+      const cachedMeta = PLAY_STORE_META_CACHE.get(resolvedPackageName);
+      if (cachedMeta?.data?.iconUrl) {
+        resolvedAppIconUrl = cachedMeta.data.iconUrl;
+      }
+    }
+
     const existingPending = await prisma.permissionRequest.findFirst({
       where: {
         childDeviceId: childDevice.id,
         type,
         packageName: resolvedPackageName || null,
+        ...(type === "APP_INSTALL" && resolvedAppName
+          ? { appName: resolvedAppName }
+          : {}),
         status: "PENDING",
       },
       orderBy: {
@@ -766,7 +1018,7 @@ export const respondToPermissionRequest = async (req, res, next) => {
       });
     }
 
-    const defaultMins = isUninstallReq ? 10 : 15;
+    const defaultMins = 15;
     const rawDuration = Number(
       durationMinutes ?? unlockDurationMinutes ?? defaultMins,
     );
@@ -914,17 +1166,9 @@ export const respondToPermissionRequest = async (req, res, next) => {
             },
           });
         } else if (existingRequest.type === "APP_INSTALL") {
-          const unlockUntil =
-            expiresAt ||
-            new Date(now.getTime() + resolvedDurationMinutes * 60 * 1000);
-
-          updatedDevice = await tx.childDevice.update({
-            where: { id: childDevice.id },
-            data: {
-              allowAppInstall: true,
-              installUnlockUntil: unlockUntil,
-            },
-          });
+          // Per-app install approval: keep global installMode as APPROVAL_REQUIRED
+          // and grant a 10-minute temporary window via PermissionRequest.expiresAt -> installUnlocks.
+          updatedDevice = childDevice;
         }
       } else if (status === "REJECTED" && isWebsiteReq && existingRequest.packageName) {
         const mainDomain = resolveMainDomainSafe(existingRequest.packageName);
@@ -1021,6 +1265,48 @@ export const respondToPermissionRequest = async (req, res, next) => {
       ? resolveMainDomainSafe(result.updatedRequest.packageName || "")
       : result.updatedRequest.packageName;
 
+    const isInstallOrUninstall =
+      result.updatedRequest.type === "APP_INSTALL" ||
+      result.updatedRequest.type === "APP_UNINSTALL";
+    if (isInstallOrUninstall) {
+      try {
+        const ioFast = req.app?.get("io") || getIO();
+        const fastApprovalPayload = {
+          requestId: result.updatedRequest.id,
+          type: result.updatedRequest.type,
+          status: result.updatedRequest.status,
+          packageName: result.updatedRequest.packageName || null,
+          appName: result.updatedRequest.appName || null,
+          expiresAtMs: result.updatedRequest.expiresAt
+            ? new Date(result.updatedRequest.expiresAt).getTime()
+            : 0,
+        };
+        ioFast.to(`device:${childDevice.id}`).emit("child:install_approval", fastApprovalPayload);
+        ioFast.to(`child_${childDevice.hardwareId}`).emit("child:install_approval", fastApprovalPayload);
+      } catch (_) {}
+    }
+
+    const activeInstallReqs = await prisma.permissionRequest.findMany({
+      where: {
+        childDeviceId: childDevice.id,
+        type: "APP_INSTALL",
+        status: "APPROVED",
+        expiresAt: { gt: new Date() },
+      },
+      select: { packageName: true, appName: true, expiresAt: true },
+    });
+    const installUnlocks = {};
+    for (const r of activeInstallReqs) {
+      const expMs = r.expiresAt ? new Date(r.expiresAt).getTime() : 0;
+      if (!Number.isFinite(expMs) || expMs <= Date.now()) continue;
+      if (r.packageName && r.packageName !== "com.android.vending") {
+        installUnlocks[r.packageName] = expMs;
+      }
+      if (r.appName) {
+        installUnlocks[String(r.appName).trim().toLowerCase()] = expMs;
+      }
+    }
+
     const policyPayload = {
       requestId: result.updatedRequest.id,
       type: "PERMISSION_RESPONSE",
@@ -1060,6 +1346,7 @@ export const respondToPermissionRequest = async (req, res, next) => {
       temporaryUnlocks,
       uninstallUnlockedPackages,
       uninstallUnlocks,
+      installUnlocks,
       appLimitRules: result.activeRules,
     };
 
@@ -1408,7 +1695,10 @@ export const getPermissionRequests = async (req, res, next) => {
 
     const enrichedRequests = requests.map((r) => ({
       ...r,
-      appIconUrl: r.packageName ? iconMap.get(r.packageName) || null : null,
+      appIconUrl:
+        (r.packageName ? iconMap.get(r.packageName) : null) ||
+        (r.packageName ? PLAY_STORE_META_CACHE.get(r.packageName)?.data?.iconUrl : null) ||
+        null,
     }));
 
     const pending = enrichedRequests.filter(

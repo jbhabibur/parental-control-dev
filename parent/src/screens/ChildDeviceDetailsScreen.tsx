@@ -103,13 +103,15 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
   const [refreshing, setRefreshing] = useState<boolean>(false);
 
   const [installMode, setInstallMode] = useState<AppManagementMode>(
-    route.params.device?.installMode === 'ALLOW_ALL'
-      ? 'ALLOW_ALL'
+    route.params.device?.installMode === 'ALLOW_ALL' ||
+      route.params.device?.installMode === 'APPROVAL_REQUIRED'
+      ? route.params.device.installMode
       : 'BLOCK_ALL',
   );
   const [uninstallMode, setUninstallMode] = useState<AppManagementMode>(
-    route.params.device?.uninstallMode === 'ALLOW_ALL'
-      ? 'ALLOW_ALL'
+    route.params.device?.uninstallMode === 'ALLOW_ALL' ||
+      route.params.device?.uninstallMode === 'APPROVAL_REQUIRED'
+      ? route.params.device.uninstallMode
       : 'BLOCK_ALL',
   );
 
@@ -420,7 +422,7 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
   ) => {
     try {
       setRespondingReqId(requestId);
-      const durationMinutes = reqType === 'APP_INSTALL' ? 15 : 10;
+      const durationMinutes = 15;
       const res = await apiClient.post(
         `/device/permission-request/${requestId}/respond`,
         {
@@ -728,13 +730,17 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
                     color:
                       installMode === 'ALLOW_ALL'
                         ? colors.success
-                        : colors.danger,
+                        : installMode === 'APPROVAL_REQUIRED'
+                          ? colors.warning
+                          : colors.danger,
                   },
                 ]}
               >
                 {installMode === 'ALLOW_ALL'
                   ? t('allowAll') || 'Allow All'
-                  : t('blockAll') || 'Block All'}
+                  : installMode === 'APPROVAL_REQUIRED'
+                    ? 'Ask Parent'
+                    : t('blockAll') || 'Block All'}
               </Text>
             </View>
 
@@ -773,13 +779,17 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
                     color:
                       uninstallMode === 'ALLOW_ALL'
                         ? colors.success
-                        : colors.danger,
+                        : uninstallMode === 'APPROVAL_REQUIRED'
+                          ? colors.warning
+                          : colors.danger,
                   },
                 ]}
               >
                 {uninstallMode === 'ALLOW_ALL'
                   ? t('allowAll') || 'Allow All'
-                  : t('blockAll') || 'Block All'}
+                  : uninstallMode === 'APPROVAL_REQUIRED'
+                    ? 'Ask Parent'
+                    : t('blockAll') || 'Block All'}
               </Text>
             </View>
           </View>
@@ -794,7 +804,7 @@ const ChildDeviceDetailsScreen: React.FC<Props> = ({ route, navigation }) => {
             ]}
           >
             {t('protectionBannerHint') ||
-              'Tap to configure global app install and uninstall protection modes (Block All or Allow All).'}
+              'Tap to configure app install & uninstall protection modes (Strict Lock, Allow All, or Ask Parent).'}
           </Text>
         </TouchableOpacity>
 

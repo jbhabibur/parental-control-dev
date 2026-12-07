@@ -100,6 +100,30 @@ const TIME_SLOTS = [
   '06:00 PM',
 ];
 
+function getDhakaDateKey(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    const d = new Date(Date.now() + 6 * 3600 * 1000);
+    return d.toISOString().slice(0, 10);
+  }
+}
+
+function formatLiveDuration(totalSeconds: number): string {
+  const secs = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(secs / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  const rem = secs % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m ${rem}s`;
+  if (mins > 0) return `${mins}m ${rem}s`;
+  return `${rem}s`;
+}
+
 const formatMinutes = (mins: number) => {
   const h = Math.floor(mins / 60);
   const m = mins % 60;
@@ -116,6 +140,7 @@ const GLOBAL_LIMITS_CACHE = new Map<
     blockedPackages: string[];
     alwaysAllowedPackages: string[];
     todayUsageByPackage: Record<string, number>;
+    todayUsageSecondsByPackage?: Record<string, number>;
     cachedAtMs: number;
   }
 >();
@@ -170,6 +195,20 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
       cachedEntry?.todayUsageByPackage ??
       ((device as any)?.todayUsageByPackage || {}),
   );
+  const [todayUsageSecondsByPkg, setTodayUsageSecondsByPkg] = useState<
+    Record<string, number>
+  >(
+    () =>
+      cachedEntry?.todayUsageSecondsByPackage ??
+      ((device as any)?.todayUsageSecondsByPackage || {}),
+  );
+  const [currentAppPackage, setCurrentAppPackage] = useState<string | null>(
+    (device as any)?.currentAppPackage || null,
+  );
+  const [isDeviceActive, setIsDeviceActive] = useState<boolean>(
+    Boolean((device as any)?.isActive),
+  );
+  const dhakaDateRef = useRef<string>(getDhakaDateKey());
   const [loadingSync, setLoadingSync] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [savingRule, setSavingRule] = useState(false);
@@ -318,6 +357,11 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             typeof data.todayUsageByPackage === 'object'
               ? data.todayUsageByPackage
               : todayUsageByPkg;
+          const nextUsageSecs =
+            data.todayUsageSecondsByPackage &&
+            typeof data.todayUsageSecondsByPackage === 'object'
+              ? data.todayUsageSecondsByPackage
+              : todayUsageSecondsByPkg;
 
           if (Array.isArray(data.installedApps)) setLiveApps(nextApps);
           if (Array.isArray(data.rules)) setLiveRules(nextRules);
@@ -330,6 +374,12 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
           ) {
             setTodayUsageByPkg(nextUsage);
           }
+          if (
+            data.todayUsageSecondsByPackage &&
+            typeof data.todayUsageSecondsByPackage === 'object'
+          ) {
+            setTodayUsageSecondsByPkg(nextUsageSecs);
+          }
 
           GLOBAL_LIMITS_CACHE.set(device.id, {
             installedApps: nextApps,
@@ -337,6 +387,7 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
             blockedPackages: nextBlocked,
             alwaysAllowedPackages: nextAlways,
             todayUsageByPackage: nextUsage,
+            todayUsageSecondsByPackage: nextUsageSecs,
             cachedAtMs: Date.now(),
           });
         }
@@ -439,8 +490,41 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
     };
 
     const handleUsageSync = (payload: any) => {
-      if (payload?.deviceId !== device.id || !payload?.todayUsageByPackage) return;
-      setTodayUsageByPkg(payload.todayUsageByPackage);
+      if (payload?.deviceId !== device.id) return;
+      if (payload?.todayDate && payload.todayDate !== dhakaDateRef.current) {
+        dhakaDateRef.current = payload.todayDate;
+      }
+      if (payload?.todayUsageByPackage) {
+        setTodayUsageByPkg(payload.todayUsageByPackage);
+      }
+      if (payload?.todayUsageSecondsByPackage) {
+        setTodayUsageSecondsByPkg(payload.todayUsageSecondsByPackage);
+      }
+      if (payload?.currentAppPackage !== undefined) {
+        setCurrentAppPackage(payload.currentAppPackage || null);
+      }
+    };
+
+    const handleDeviceStatus = (payload: any) => {
+      if (payload?.deviceId !== device.id) return;
+      if (typeof payload.isActive === 'boolean') {
+        setIsDeviceActive(payload.isActive);
+      }
+    };
+
+    const handleFamilySync = (payload: any) => {
+      const matched = Array.isArray(payload?.devices)
+        ? payload.devices.find((d: any) => d.id === device.id)
+        : null;
+      if (!matched) return;
+      if (typeof matched.isActive === 'boolean') setIsDeviceActive(matched.isActive);
+      if (matched.currentAppPackage !== undefined) {
+        setCurrentAppPackage(matched.currentAppPackage || null);
+      }
+      if (matched.todayUsageByPackage) setTodayUsageByPkg(matched.todayUsageByPackage);
+      if (matched.todayUsageSecondsByPackage) {
+        setTodayUsageSecondsByPkg(matched.todayUsageSecondsByPackage);
+      }
     };
 
     socket.on('connect', handleSocketConnect);
@@ -452,6 +536,8 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
     socket.on('GEOFENCE_PLACE_UPSERTED', handlePolicyUpdate);
     socket.on('GEOFENCE_PLACE_DELETED', handlePolicyUpdate);
     socket.on('parent:usage_synced', handleUsageSync);
+    socket.on('device:status', handleDeviceStatus);
+    socket.on('family:sync', handleFamilySync);
     return () => {
       socket.off('connect', handleSocketConnect);
       socket.off('disconnect', handleSocketDisconnect);
@@ -462,8 +548,31 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
       socket.off('GEOFENCE_PLACE_UPSERTED', handlePolicyUpdate);
       socket.off('GEOFENCE_PLACE_DELETED', handlePolicyUpdate);
       socket.off('parent:usage_synced', handleUsageSync);
+      socket.off('device:status', handleDeviceStatus);
+      socket.off('family:sync', handleFamilySync);
     };
   }, [device?.id, fetchLimitsFromBackend]);
+
+  // Real-time 1-second ticking clock + Bangladesh (Asia/Dhaka) 12:00 AM reset
+  useEffect(() => {
+    const ticker = setInterval(() => {
+      const nowDhaka = getDhakaDateKey();
+      if (nowDhaka !== dhakaDateRef.current) {
+        dhakaDateRef.current = nowDhaka;
+        setTodayUsageByPkg({});
+        setTodayUsageSecondsByPkg({});
+        fetchLimitsFromBackend({ silent: true });
+        return;
+      }
+      if (isDeviceActive && currentAppPackage && AppState.currentState === 'active') {
+        setTodayUsageSecondsByPkg(prev => {
+          const nextSecs = (prev[currentAppPackage] ?? (todayUsageByPkg[currentAppPackage] || 0) * 60) + 1;
+          return { ...prev, [currentAppPackage]: nextSecs };
+        });
+      }
+    }, 1000);
+    return () => clearInterval(ticker);
+  }, [isDeviceActive, currentAppPackage, todayUsageByPkg, fetchLimitsFromBackend]);
 
   const loadRuleIntoForm = (rule: AppLimitRulePayload) => {
     setEditingRuleId(rule.id);
@@ -1754,6 +1863,10 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         >
           {selectedApps.map((app, index) => {
             const usedMins = todayUsageByPkg[app.packageName] || 0;
+            const usedSecs =
+              todayUsageSecondsByPkg[app.packageName] ?? usedMins * 60;
+            const isLiveNow =
+              isDeviceActive && currentAppPackage === app.packageName;
             return (
               <View key={app.packageName}>
                 {index > 0 && <View style={styles.divider} />}
@@ -1838,12 +1951,17 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
                       <Text
                         style={{
                           fontSize: rFont(11.5, screenWidth),
-                          color: usedMins > 0 ? '#3B66F5' : '#6B7280',
+                          color: isLiveNow
+                            ? '#16A34A'
+                            : usedSecs > 0
+                              ? '#3B66F5'
+                              : '#6B7280',
                           fontWeight: '600',
                           marginTop: 2,
                         }}
                       >
-                        Used today: {formatMinutes(usedMins)}
+                        Used today: {formatLiveDuration(usedSecs)}
+                        {isLiveNow ? '  ● Live' : ''}
                       </Text>
                     </View>
                   </TouchableOpacity>
