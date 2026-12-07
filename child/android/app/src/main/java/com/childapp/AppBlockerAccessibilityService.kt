@@ -12,10 +12,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
-import android.os.Bundle
-import android.os.PowerManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -25,7 +22,6 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -46,14 +42,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile
         var instance: AppBlockerAccessibilityService? = null
-
-        @Volatile
-        var deviceAdminSetupGraceUntilMs: Long = 0L
-
-        @JvmStatic
-        fun grantDeviceAdminSetupGraceWindow(durationMs: Long = 20000L) {
-            deviceAdminSetupGraceUntilMs = System.currentTimeMillis() + durationMs
-        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -104,67 +92,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             reevaluateActiveForegroundApp()
         }
 
-    @Volatile private var cachedGeofenceLocation: Location? = null
-    @Volatile private var locationUpdatesActive: Boolean = false
-
-    private val geofenceLocationListener = object : LocationListener {
-        override fun onLocationChanged(location: Location) {
-            val prev = cachedGeofenceLocation
-            if (prev == null || location.time >= prev.time) {
-                cachedGeofenceLocation = location
-            }
-        }
-        @Deprecated("Deprecated in Java")
-        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-        override fun onProviderEnabled(provider: String) {}
-        override fun onProviderDisabled(provider: String) {}
-    }
-
-    private fun ensureLocationUpdatesActive() {
-        val hasFine = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
-        val hasCoarse = checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!hasFine && !hasCoarse) {
-            locationUpdatesActive = false
-            return
-        }
-        if (locationUpdatesActive) return
-        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
-        try {
-            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    15_000L,
-                    10f,
-                    geofenceLocationListener,
-                    Looper.getMainLooper()
-                )
-            }
-            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER,
-                    15_000L,
-                    10f,
-                    geofenceLocationListener,
-                    Looper.getMainLooper()
-                )
-            }
-            locationUpdatesActive = true
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun stopLocationUpdates() {
-        if (!locationUpdatesActive) return
-        locationUpdatesActive = false
-        try {
-            val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
-            lm.removeUpdates(geofenceLocationListener)
-        } catch (_: Exception) {
-        }
-    }
-
     private val watchdogRunnable = object : Runnable {
         override fun run() {
             try {
@@ -180,12 +107,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                         !CrashSafeAppFilter.isTransientSystemOverlayOrIme(
                             this@AppBlockerAccessibilityService,
                             rootPkg
-                        ) &&
-                        (
-                            overlayView == null ||
-                                !CrashSafeAppFilter.isCrashSafeApp(this@AppBlockerAccessibilityService, rootPkg) ||
-                                CrashSafeAppFilter.isHomeLauncher(this@AppBlockerAccessibilityService, rootPkg)
-                            )
+                        )
                     ) {
                         activeForegroundPackage = rootPkg
                     }
@@ -195,14 +117,8 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     // throttles the background React Native JS thread, Approve/Reject updates in real time!
                     val now = System.currentTimeMillis()
                     PolicyStore.checkAndExpireLocalUninstallUnlocks(this@AppBlockerAccessibilityService)
-                    // Only run dialog guard when an installer, store, settings, or launcher is active
-                    activeForegroundPackage?.let { fg ->
-                        if (isInstallerPackage(fg) || isSettingsPackage(fg) || isStorePackage(fg) ||
-                            CrashSafeAppFilter.isHomeLauncher(this@AppBlockerAccessibilityService, fg)
-                        ) {
-                            guardInstallerUninstallDialog()
-                        }
-                    }
+                    // Always run dialog guard so child app self-protection and active install/uninstall blocks work continuously
+                    guardInstallerUninstallDialog()
                     if (!PolicyStore.isInstallAllowedNow()) {
                         activeForegroundPackage?.let { fg ->
                             if (isStorePackage(fg) || isInstallerPackage(fg)) {
@@ -211,50 +127,27 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                         }
                     }
                     val shouldPollFast = overlayView != null ||
-                        approvalModalView != null ||
                         PolicyStore.pendingRequestPackages.isNotEmpty() ||
                         PolicyStore.temporaryUnlocks.isNotEmpty() ||
                         PolicyStore.uninstallUnlocks.isNotEmpty()
-                    val pollInterval = if (shouldPollFast) 1500L else 3000L
+                    val pollInterval = if (shouldPollFast) 2000L else 5000L
                     if (now - lastPolicyPollMs >= pollInterval) {
                         pollServerPolicyFromNative()
                     }
 
-                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    val isScreenInteractive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
-                        pm?.isInteractive == true
-                    } else {
-                        @Suppress("DEPRECATION")
-                        pm?.isScreenOn == true
-                    }
-                    if (isScreenInteractive && overlayView == null && !PolicyStore.isDeviceLocked) {
-                        activeForegroundPackage?.let { fgPkg ->
-                            if (fgPkg != packageName && !CrashSafeAppFilter.isTransientSystemOverlayOrIme(this@AppBlockerAccessibilityService, fgPkg)) {
-                                PolicyStore.incrementUsageSecond(this@AppBlockerAccessibilityService, fgPkg)
-                            }
-                        }
-                    }
-
-                    ensureLocationUpdatesActive()
                     reevaluateActiveForegroundApp()
                 }
             } catch (_: Exception) {
             } finally {
-                mainHandler.postDelayed(this, 1000L)
+                mainHandler.postDelayed(this, 1500L)
             }
         }
     }
-
-    @Volatile private var accessibilityJustConnectedGraceUntilMs: Long = 0L
-    @Volatile private var startupToastSuppressUntilMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         suppressUntilMs = 0L
-        val nowMs = System.currentTimeMillis()
-        accessibilityJustConnectedGraceUntilMs = nowMs + 3500L
-        startupToastSuppressUntilMs = nowMs + 8000L
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         PolicyStore.reloadFromDisk(this)
         PolicyStore.onDeviceLockStateChanged = { locked ->
@@ -269,108 +162,11 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         if (PolicyStore.isDeviceLocked) {
             mainHandler.post { showDevicePinLockOverlayOnMain() }
         }
-        ensureLocationUpdatesActive()
         MonitorForegroundService.startIfNeeded(this)
         rulesPrefs = getSharedPreferences("ParentalControlRules", Context.MODE_PRIVATE)
         rulesPrefs.registerOnSharedPreferenceChangeListener(prefsListener)
-        registerInstallSessionCallback()
         mainHandler.removeCallbacks(watchdogRunnable)
         mainHandler.postDelayed(watchdogRunnable, 1000L)
-    }
-
-    private val installSessionCallback = object : android.content.pm.PackageInstaller.SessionCallback() {
-        override fun onCreated(sessionId: Int) {
-            handleInstallerSessionEvent(sessionId)
-        }
-
-        override fun onBadgingChanged(sessionId: Int) {
-            handleInstallerSessionEvent(sessionId)
-        }
-
-        override fun onActiveChanged(sessionId: Int, active: Boolean) {
-            if (active) handleInstallerSessionEvent(sessionId)
-        }
-
-        override fun onProgressChanged(sessionId: Int, progress: Float) {}
-
-        override fun onFinished(sessionId: Int, success: Boolean) {}
-    }
-
-    private fun registerInstallSessionCallback() {
-        try {
-            packageManager.packageInstaller.unregisterSessionCallback(installSessionCallback)
-        } catch (_: Exception) {}
-        try {
-            packageManager.packageInstaller.registerSessionCallback(installSessionCallback, mainHandler)
-        } catch (_: Exception) {}
-    }
-
-    private fun handleInstallerSessionEvent(sessionId: Int) {
-        val info = try {
-            packageManager.packageInstaller.getSessionInfo(sessionId)
-        } catch (_: Exception) {
-            null
-        } ?: return
-
-        val sessionPkg = info.appPackageName?.trim()
-        if (sessionPkg.isNullOrBlank() ||
-            sessionPkg == packageName ||
-            sessionPkg == "com.safebrowser" ||
-            info.installerPackageName == "com.android.shell"
-        ) return
-        val rawSessionLabel = info.appLabel?.toString()?.trim()
-        val sessionLabel = rawSessionLabel?.takeIf { !isGenericInstallerLabel(it) }
-
-        lastCapturedInstallPkg = sessionPkg
-        if (!sessionLabel.isNullOrBlank()) {
-            lastCapturedInstallLabel = sessionLabel
-        }
-        lastCapturedInstallAtMs = System.currentTimeMillis()
-
-        android.util.Log.d(
-            "ApprovalFlow",
-            "SESSION event id=$sessionId pkg=$sessionPkg label=$sessionLabel mode=${PolicyStore.installMode}"
-        )
-
-        if (PolicyStore.installMode == "ALLOW_ALL") return
-        if (PolicyStore.isInstallAllowedForApp(sessionPkg, sessionLabel, null)) return
-
-        val fg = activeForegroundPackage ?: "com.android.vending"
-        tryCancelStoreDownloadInRoots(fg)
-        dismissCancelButtonsInAllWindows()
-        val sessionSweeps = longArrayOf(150L, 380L, 750L, 1300L, 2000L)
-        for (delayMs in sessionSweeps) {
-            mainHandler.postDelayed({
-                if (PolicyStore.installMode != "ALLOW_ALL" &&
-                    !PolicyStore.isInstallAllowedForApp(sessionPkg, sessionLabel, null)
-                ) {
-                    tryCancelStoreDownloadInRoots(fg)
-                    dismissCancelButtonsInAllWindows()
-                }
-            }, delayMs)
-        }
-
-        if (PolicyStore.installMode != "ALLOW_ALL" &&
-            !PolicyStore.isInstallAllowedForApp(sessionPkg, sessionLabel, null) &&
-            info.installerPackageName != "com.android.vending"
-        ) {
-            try {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-            } catch (_: Exception) {}
-            try {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-            } catch (_: Exception) {}
-        }
-
-        val now = System.currentTimeMillis()
-        if (now - lastInstallPromptMs > 1800L) {
-            lastInstallPromptMs = now
-            if (PolicyStore.installMode == "APPROVAL_REQUIRED") {
-                showModernBottomToast("🛡️ Ask Parent required: search & request inside ChildApp.")
-            } else {
-                showModernBottomToast("🔒 Parent blocked installing from any source")
-            }
-        }
     }
 
     /**
@@ -550,9 +346,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private fun notifyPolicyChangesIfAny(prev: PolicySnapshot) {
         if (!prev.hadPolicy || !PolicyStore.hasServerPolicy) return
         val now = System.currentTimeMillis()
-        if (now < startupToastSuppressUntilMs) return
-        // Skip first initial hydration toast right after reinstall/bind when previous blocked set was empty
-        val isInitialHydration = prev.blocked.isEmpty() && prev.alwaysAllowed.isEmpty() && PolicyStore.blockedPackages.size > 1
 
         val msg: String? = when {
             !prev.isLocked && PolicyStore.isDeviceLocked ->
@@ -576,14 +369,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     .filterNot { prev.blocked.contains(it) }
                 val newlyUnblocked = prev.blocked
                     .filterNot { PolicyStore.blockedPackages.contains(it) }
-                    .filter { pkg ->
-                        try {
-                            packageManager.getApplicationInfo(pkg, 0)
-                            true
-                        } catch (_: Exception) {
-                            false
-                        }
-                    }
                 val newlyAlways = PolicyStore.alwaysAllowedPackages
                     .filterNot { prev.alwaysAllowed.contains(it) }
                 val nowInstallAllowed = PolicyStore.isInstallAllowedNow()
@@ -597,7 +382,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                         "Parent declined request for ${resolveAppLabel(newRejected.first())}"
                     newlyBlocked.size == 1 ->
                         "${resolveAppLabel(newlyBlocked.first())} blocked by Parent"
-                    newlyBlocked.size > 1 && !isInitialHydration ->
+                    newlyBlocked.size > 1 ->
                         "${newlyBlocked.size} apps blocked by Parent"
                     newlyUnblocked.size == 1 ->
                         "${resolveAppLabel(newlyUnblocked.first())} unblocked by Parent"
@@ -607,21 +392,15 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                         "${resolveAppLabel(newlyAlways.first())} set to Always Allowed"
                     newlyAlways.size > 1 ->
                         "${newlyAlways.size} apps set to Always Allowed"
-                    prev.installMode != PolicyStore.installMode ->
-                        when (PolicyStore.installMode) {
-                            "ALLOW_ALL" -> "Parent unblocked installing from any source"
-                            "APPROVAL_REQUIRED" -> "Parent set install mode to approval required"
-                            else -> "Parent blocked installing from any source"
-                        }
                     !prev.installAllowed && nowInstallAllowed ->
-                        "Parent unblocked installing from any source"
+                        "App installation allowed by Parent"
                     prev.installAllowed && !nowInstallAllowed ->
-                        "Parent blocked installing from any source"
+                        "App installation blocked by Parent"
                     prev.uninstallMode != PolicyStore.uninstallMode ->
-                        when (PolicyStore.uninstallMode) {
-                            "ALLOW_ALL" -> "Parent unblocked uninstalling from any source"
-                            "APPROVAL_REQUIRED" -> "Parent set uninstall mode to approval required"
-                            else -> "Parent blocked uninstalling from any source"
+                        if (PolicyStore.uninstallMode == "ALLOW_ALL") {
+                            "App uninstallation allowed by Parent"
+                        } else {
+                            "App uninstallation protected by Parent"
                         }
                     prev.rulesJson != PolicyStore.appLimitRulesJson ->
                         "App time limits updated by Parent"
@@ -635,33 +414,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun showPolicyModeChangeToast(instMode: String, uninstMode: String) {
-        val msg = when {
-            instMode == "BLOCK_ALL" && uninstMode == "BLOCK_ALL" ->
-                "🔒 Parent blocked installing & uninstalling from any source"
-            instMode == "APPROVAL_REQUIRED" && uninstMode == "APPROVAL_REQUIRED" ->
-                "🛡️ Ask Parent mode ON: Request apps inside ChildApp for Parent approval"
-            instMode == "ALLOW_ALL" && uninstMode == "ALLOW_ALL" ->
-                "✅ Parent unblocked installing & uninstalling from any source"
-            instMode == "ALLOW_ALL" && uninstMode == "BLOCK_ALL" ->
-                "✅ Parent unblocked installing from any source • 🔒 Parent blocked uninstalling from any source"
-            instMode == "BLOCK_ALL" && uninstMode == "ALLOW_ALL" ->
-                "🔒 Parent blocked installing from any source • ✅ Parent unblocked uninstalling from any source"
-            instMode == "ALLOW_ALL" ->
-                "✅ Parent unblocked installing from any source"
-            uninstMode == "ALLOW_ALL" ->
-                "✅ Parent unblocked uninstalling from any source"
-            instMode == "APPROVAL_REQUIRED" ->
-                "🛡️ Parent approval required to install apps"
-            uninstMode == "APPROVAL_REQUIRED" ->
-                "🛡️ Parent approval required to uninstall apps"
-            else ->
-                "🔒 Parent blocked installing & uninstalling from any source"
-        }
-        showModernBottomToast(msg)
-    }
-
-    fun showModernBottomToast(message: String) {
+    private fun showModernBottomToast(message: String) {
         mainHandler.post {
             val wm = windowManager ?: return@post
             bottomToastDismissRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -681,10 +434,10 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     (11 * d).toInt()
                 )
                 background = GradientDrawable().apply {
-                    setColor(Color.argb(220, 15, 23, 42))
+                    setColor(Color.argb(128, 0, 0, 0)) // Black 50% transparent
                     cornerRadius = 22 * d
                 }
-                alpha = 1f
+                alpha = 0f
             }
 
             val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
@@ -712,21 +465,20 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             try {
                 wm.addView(textView, params)
                 bottomToastView = textView
+                textView.animate().alpha(1f).setDuration(180).start()
 
                 val dismissTask = Runnable {
-                    removeBottomToastOnMain()
+                    val v = bottomToastView ?: return@Runnable
+                    v.animate()
+                        .alpha(0f)
+                        .setDuration(180)
+                        .withEndAction { removeBottomToastOnMain() }
+                        .start()
                 }
                 bottomToastDismissRunnable = dismissTask
-                mainHandler.postDelayed(dismissTask, 3000L)
+                mainHandler.postDelayed(dismissTask, 3200L)
             } catch (_: Exception) {
                 bottomToastView = null
-                try {
-                    android.widget.Toast.makeText(
-                        applicationContext,
-                        message,
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
-                } catch (_: Exception) {}
             }
         }
     }
@@ -854,32 +606,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
         if (PolicyStore.isTemporarilyUnlockedNow(pkg)) {
             return null
-        }
-
-        // Allow Store/Installer screen while an approved 15m per-app install window is active,
-        // even if Play Store / OEM App Store is blocked by App Block overlay.
-        if ((isStorePackage(pkg) || isInstallerPackage(pkg)) &&
-            ((autoInstallTargetPkg != null &&
-                System.currentTimeMillis() < autoInstallUntilMs &&
-                PolicyStore.isInstallAllowedForApp(autoInstallTargetPkg, null, null)) ||
-                PolicyStore.hasAnyActiveInstallUnlock())
-        ) {
-            return null
-        }
-
-        // When install is blocked/approval-only and no per-app unlock is active,
-        // block OEM App Stores (GetApps, PalmStore, Galaxy Store, AppMarket, APKPure, etc.)
-        // directly because OEM stores use privileged silent installers.
-        if (PolicyStore.installMode != "ALLOW_ALL" &&
-            !PolicyStore.isInstallAllowedNow() &&
-            isStorePackage(pkg) &&
-            pkg.lowercase(Locale.ROOT) != "com.android.vending"
-        ) {
-            return if (PolicyStore.installMode == "APPROVAL_REQUIRED") {
-                "OEM App Stores are disabled. Search & request apps inside ChildApp for Parent approval."
-            } else {
-                "Installing apps from this store is blocked by your Parent."
-            }
         }
 
         val blockedPackages = PolicyStore.blockedPackages
@@ -1036,7 +762,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             LocationManager.PASSIVE_PROVIDER
         )
 
-        var bestLocation: Location? = cachedGeofenceLocation
+        var bestLocation: Location? = null
         for (provider in providers) {
             val loc = try {
                 lm.getLastKnownLocation(provider)
@@ -1047,13 +773,9 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             }
             if (loc != null && (bestLocation == null || loc.time > bestLocation.time)) {
                 bestLocation = loc
-                cachedGeofenceLocation = loc
             }
         }
-        if (bestLocation == null) {
-            ensureLocationUpdatesActive()
-            return false
-        }
+        if (bestLocation == null) return false
 
         val results = FloatArray(1)
         Location.distanceBetween(
@@ -1098,12 +820,8 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             if (pkg == packageName) return
             val nodeText = event.text?.joinToString(" ")?.lowercase(Locale.ROOT) ?: ""
             val contentDesc = event.contentDescription?.toString()?.lowercase(Locale.ROOT) ?: ""
-            val reqVisible = !(isStorePackage(pkg) || isInstallerPackage(pkg))
-            val sourceText = extractNodeTreeText(event.source, maxNodes = 25, maxDepth = 4, requireVisible = reqVisible)
-            val parentText = if (sourceText.isBlank() && nodeText.isBlank() && contentDesc.isBlank()) {
-                extractNodeTreeText(event.source?.parent, maxNodes = 12, maxDepth = 2, requireVisible = reqVisible)
-            } else ""
-            val combined = "$nodeText $contentDesc $sourceText $parentText"
+            val sourceText = extractNodeTreeText(event.source, maxNodes = 25, maxDepth = 4)
+            val combined = "$nodeText $contentDesc $sourceText"
 
             // Remember the most recently clicked/long-pressed installed app icon on Launcher/Settings/Store
             if (!combined.contains("uninstall") && !combined.contains("আনইনস্টল")) {
@@ -1126,51 +844,18 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     combined.contains("মুছুন") ||
                     combined.contains("ডিলিট")
                 ) {
-                    showModernBottomToast("🚫 Deleting gallery photos is blocked by Parent.")
+                    mainHandler.post {
+                        Toast.makeText(
+                            this,
+                            "🚫 Deleting gallery photos is blocked by Parent.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                     try {
                         performGlobalAction(GLOBAL_ACTION_BACK)
                     } catch (_: Exception) {}
                     return
                 }
-            }
-
-            // Fast-path: intercept Install taps inside Stores / Installers BEFORE scanning all windows (0ms PIN Lock!)
-            if (!PolicyStore.isInstallAllowedNow() && (isStorePackage(pkg) || isInstallerPackage(pkg))) {
-                val isInstallTapFast = (
-                    combined.contains("install") ||
-                        Regex("\\bget\\b").containsMatchIn(combined) ||
-                        Regex("\\bfree\\b").containsMatchIn(combined) ||
-                        combined.contains("download") ||
-                        combined.contains("update") ||
-                        combined.contains("ইনস্টল") ||
-                        combined.contains("ইন্সটল") ||
-                        combined.contains("ডাউনলোড") ||
-                        combined.contains("পান")
-                    ) && !combined.contains("uninstall") && !combined.contains("আনইনস্টল")
-                android.util.Log.d("ApprovalFlow", "STORE click pkg=$pkg fast=$isInstallTapFast text=${combined.trim().take(80)}")
-                if (isInstallTapFast) {
-                    handleBlockedInstallAttempt(pkg)
-                    return
-                }
-            }
-
-            // Fast-path: intercept Uninstall taps in Play Store / Launcher / Settings BEFORE full window scan (0ms!)
-            if (PolicyStore.uninstallMode != "ALLOW_ALL" && shouldBlockUninstallInUi(combined)) {
-                val quickRootText = if (CrashSafeAppFilter.isHomeLauncher(this, pkg)) {
-                    ""
-                } else {
-                    extractNodeTreeText(rootInActiveWindow, maxNodes = 30, maxDepth = 4)
-                }
-                val quickText = "$combined $quickRootText"
-                if (!CrashSafeAppFilter.isHomeLauncher(this, pkg) &&
-                    (isSettingsPackage(pkg) || isInstallerPackage(pkg)) &&
-                    mentionsChildAppInText(quickText)
-                ) {
-                    handleChildAppSelfProtectionTriggered()
-                    return
-                }
-                handleBlockedUninstallAttempt(quickText)
-                return
             }
 
             val rootScreenText = extractAllInteractiveWindowsText(maxNodesPerWin = 65, maxDepth = 6)
@@ -1183,28 +868,29 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             }
 
             // 2. Intercept Uninstall taps across ALL sources (Launcher, Play Store, Xiaomi/Samsung/Itel/Oppo/Vivo Store, Settings, PackageInstaller)
-            if (shouldBlockUninstallInUi(combined) || isUninstallDialogText(fullEventAndScreenText)) {
-                android.util.Log.d("ApprovalFlow", "UNINSTALL click pkg=$pkg combined=${combined.take(100)} mode=${PolicyStore.uninstallMode}")
+            if (shouldBlockUninstallInUi(fullEventAndScreenText)) {
                 handleBlockedUninstallAttempt(fullEventAndScreenText)
                 return
             }
 
-            // 3. Intercept Install taps across Stores / Installers / Browsers / FileManagers when Install != ALLOW_ALL
+            // 3. Intercept Install taps across ALL sources when Install == BLOCK_ALL
             if (!PolicyStore.isInstallAllowedNow()) {
                 val isInstallTap = (
                     combined.contains("install") ||
-                        Regex("\\bget\\b").containsMatchIn(combined) ||
+                        combined.contains("get") ||
                         combined.contains("download") ||
                         combined.contains("update") ||
                         combined.contains("ইনস্টল") ||
-                        combined.contains("ইন্সটল") ||
                         combined.contains("ডাউনলোড")
                     ) && !combined.contains("uninstall") && !combined.contains("আনইনস্টল")
                 if (isInstallTap) {
                     val isAppStore = isStorePackage(pkg)
                     val isPackageInst = isInstallerPackage(pkg)
                     val isBrowserOrFileManager = isBrowserOrFileManagerPackage(pkg)
-                    if (isAppStore || isPackageInst || isBrowserOrFileManager) {
+                    val isLauncherOrSystem = CrashSafeAppFilter.isHomeLauncher(this, pkg) ||
+                        isSettingsPackage(pkg) ||
+                        pkg.lowercase().contains("dialer")
+                    if (isAppStore || isPackageInst || isBrowserOrFileManager || isLauncherOrSystem) {
                         handleBlockedInstallAttempt(pkg)
                         return
                     }
@@ -1214,12 +900,9 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            if (pkg == packageName) return
-            val fg = activeForegroundPackage ?: pkg
-            if (PolicyStore.uninstallMode != "ALLOW_ALL") {
-                guardInstallerUninstallDialog()
-            }
+            guardInstallerUninstallDialog()
             if (!PolicyStore.isInstallAllowedNow()) {
+                val fg = activeForegroundPackage ?: pkg
                 if (isStorePackage(fg) || isInstallerPackage(fg)) {
                     guardActiveStoreOrInstallerInstall(fg)
                 }
@@ -1228,19 +911,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            if (pkg == packageName) return
             if (isSettingsPackage(pkg) && guardProtectedSettingsScreen(pkg)) {
                 return
             }
             if (!PolicyStore.isInstallAllowedNow() && (isStorePackage(pkg) || isInstallerPackage(pkg))) {
                 guardActiveStoreOrInstallerInstall(pkg)
             }
-            if (PolicyStore.uninstallMode != "ALLOW_ALL") {
-                guardInstallerUninstallDialog()
-                if (isStorePackage(pkg) && pkg.lowercase(Locale.ROOT) != "com.android.vending") {
-                    guardOemStoreUninstallScreen(pkg)
-                }
-            }
+            guardInstallerUninstallDialog()
             if (PolicyStore.externalBrowserProtection && (isExternalBrowserPackage(pkg) || isInAppWebViewHostPackage(pkg))) {
                 inspectExternalBrowserUrlBar(pkg)
             }
@@ -1264,30 +941,18 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             (event.text?.joinToString(" ") ?: "") + " " +
                 (event.contentDescription?.toString() ?: "")
             ).lowercase(Locale.ROOT)
-        val sourceTreeText = extractNodeTreeText(event.source, maxNodes = 40, maxDepth = 5)
         val allWinText = extractAllInteractiveWindowsText(maxNodesPerWin = 65, maxDepth = 6)
-        val mergedText = "$clsLowerCheck $eventTextLower $sourceTreeText $allWinText"
-        val isDeviceAdminSetup = isDeviceAdminActivationAllowed(mergedText)
-        val isUninstallDlg = !isDeviceAdminSetup && (
-            isUninstallDialogText(mergedText) ||
-                clsLowerCheck.contains("deletedialog") ||
-                (isInstallerPackage(pkg) && clsLowerCheck.contains("uninstall"))
-            )
-        val mentionsSelf = mentionsChildAppInText(eventTextLower.ifBlank {
-            extractNodeTreeText(rootInActiveWindow, maxNodes = 40, maxDepth = 5)
-        })
-        if (mergedText.contains("uninstall") || isInstallerPackage(pkg) || clsLowerCheck.contains("uninstall") || clsLowerCheck.contains("deletedialog")) {
-            android.util.Log.d("ApprovalFlow", "UNINSTALL state pkg=$pkg cls=$cls isDlg=$isUninstallDlg self=$mentionsSelf mode=${PolicyStore.uninstallMode} text=${mergedText.take(120)}")
-        }
+        val mergedText = "$clsLowerCheck $eventTextLower $allWinText"
 
-        if (isUninstallDlg) {
-            if (mentionsSelf) {
+        if (isUninstallDialogText(mergedText) || (isInstallerPackage(pkg) && clsLowerCheck.contains("uninstall"))) {
+            if (mentionsChildAppInText(mergedText)) {
                 handleChildAppSelfProtectionTriggered()
                 removeOverlay()
                 return
             }
             if (PolicyStore.uninstallMode != "ALLOW_ALL") {
                 handleBlockedUninstallAttempt(mergedText)
+                removeOverlay()
                 return
             }
         }
@@ -1315,6 +980,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 }
                 if (PolicyStore.uninstallMode != "ALLOW_ALL") {
                     handleBlockedUninstallAttempt(rootText)
+                    removeOverlay()
                     return
                 } else {
                     removeOverlay()
@@ -1322,9 +988,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                 }
             } else {
                 // APK PackageInstaller Install screen
-                val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 45, maxDepth = 5)
-                val (targetPkg, appLabel) = extractStoreTargetAppName(pkg)
-                if (PolicyStore.isInstallAllowedForApp(targetPkg, appLabel, screenText)) {
+                if (PolicyStore.isInstallAllowedNow()) {
                     removeOverlay()
                     return
                 } else {
@@ -1335,10 +999,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             }
         }
 
-        if (!event.isFullScreen && overlayView != null && !CrashSafeAppFilter.isHomeLauncher(this, pkg)) {
-            return
-        }
-
         activeForegroundPackage = pkg
 
         if (isSettingsPackage(pkg) && guardProtectedSettingsScreen(pkg)) {
@@ -1346,15 +1006,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
 
         if (CrashSafeAppFilter.isCrashSafeApp(this, pkg)) {
-            if (currentBlockedPackage == "__uninstall_guard__" &&
-                System.currentTimeMillis() < uninstallGuardOverlayUntilMs
-            ) {
-                return
-            }
-            // Only dismiss active block overlay on real fullscreen switch (e.g. Home Launcher / Settings)
-            if (event.isFullScreen || CrashSafeAppFilter.isHomeLauncher(this, pkg)) {
-                removeOverlay()
-            }
+            removeOverlay()
             return
         }
 
@@ -1406,7 +1058,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             lower == "com.vivo.appstore" ||
             lower == "com.bbk.appstore" ||
             lower == "com.huawei.appmarket" ||
-            lower == "com.hihonor.appmarket" ||
             lower == "com.amazon.venezia" ||
             lower == "com.aurora.store" ||
             lower == "org.fdroid.fdroid" ||
@@ -1429,8 +1080,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         return lower == "com.android.packageinstaller" ||
             lower == "com.google.android.packageinstaller" ||
             lower == "com.miui.packageinstaller" ||
-            lower == "com.miui.global.packageinstaller" ||
-            lower == "com.xiaomi.packageinstaller" ||
             lower == "com.samsung.android.packageinstaller" ||
             lower == "com.coloros.packageinstaller" ||
             lower == "com.oplus.packageinstaller" ||
@@ -1994,26 +1643,19 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
     }
 
-    private var lastOverlayReasonText: String? = null
-
     private fun showOrUpdateOverlayOnMain(appName: String, pkg: String, reasonText: String) {
         if (System.currentTimeMillis() < suppressUntilMs) return
 
+        val iconDrawable = resolveAppIcon(pkg)
+
         if (overlayView != null) {
             val pkgChanged = currentBlockedPackage != pkg
-            val reasonChanged = lastOverlayReasonText != reasonText
-            if (!pkgChanged && !reasonChanged) {
-                updateRequestButtonStateOnMain(pkg)
-                return
-            }
             currentBlockedPackage = pkg
             currentBlockedAppName = appName
-            lastOverlayReasonText = reasonText
             titleView?.text = "$appName is Blocked"
             subtitleView?.text = "$reasonText\n($pkg)"
             if (pkgChanged) {
                 isSubmittingRequest = false
-                val iconDrawable = resolveAppIcon(pkg)
                 if (iconDrawable != null) {
                     appIconView?.setImageDrawable(iconDrawable)
                     appIconView?.visibility = View.VISIBLE
@@ -2027,10 +1669,8 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             return
         }
 
-        val iconDrawable = resolveAppIcon(pkg)
         currentBlockedPackage = pkg
         currentBlockedAppName = appName
-        lastOverlayReasonText = reasonText
         isSubmittingRequest = false
         val root = buildOverlayView(appName, pkg, reasonText, iconDrawable)
 
@@ -2507,7 +2147,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         requestPermissionBtn = null
         currentBlockedPackage = null
         currentBlockedAppName = null
-        lastOverlayReasonText = null
         isSubmittingRequest = false
         try {
             wm?.removeViewImmediate(view)
@@ -2528,45 +2167,35 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private var cachedInstalledAppsMap: List<Pair<String, String>> = emptyList()
     private var lastInstalledAppsCacheMs: Long = 0L
 
-    private val appCacheExecutor = Executors.newSingleThreadExecutor()
-    @Volatile
-    private var isRefreshingInstalledApps = false
-
-    private fun refreshInstalledManageableAppsAsync() {
-        if (isRefreshingInstalledApps) return
-        isRefreshingInstalledApps = true
-        appCacheExecutor.execute {
-            try {
-                val pm = packageManager
-                val apps = pm.getInstalledApplications(0)
-                val list = mutableListOf<Pair<String, String>>()
-                for (info in apps) {
-                    val p = info.packageName ?: continue
-                    if (p == packageName || CrashSafeAppFilter.isCrashSafeApp(this, p)) continue
-                    val label = try {
-                        pm.getApplicationLabel(info)?.toString()?.trim() ?: ""
-                    } catch (_: Exception) {
-                        ""
-                    }
-                    if (label.length >= 2) {
-                        list.add(p to label)
-                    }
-                }
-                cachedInstalledAppsMap = list.sortedByDescending { it.second.length }
-                lastInstalledAppsCacheMs = System.currentTimeMillis()
-            } catch (_: Exception) {
-            } finally {
-                isRefreshingInstalledApps = false
-            }
-        }
-    }
-
     private fun getInstalledManageableAppsList(): List<Pair<String, String>> {
         val now = System.currentTimeMillis()
-        if (cachedInstalledAppsMap.isEmpty() || now - lastInstalledAppsCacheMs >= 60000L) {
-            refreshInstalledManageableAppsAsync()
+        if (cachedInstalledAppsMap.isNotEmpty() && now - lastInstalledAppsCacheMs < 25000L) {
+            return cachedInstalledAppsMap
         }
-        return cachedInstalledAppsMap
+        return try {
+            val pm = packageManager
+            val apps = pm.getInstalledApplications(0)
+            val list = mutableListOf<Pair<String, String>>()
+            for (info in apps) {
+                val p = info.packageName ?: continue
+                if (p == packageName || CrashSafeAppFilter.isCrashSafeApp(this, p)) continue
+                val label = try {
+                    pm.getApplicationLabel(info)?.toString()?.trim() ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                if (label.length >= 2) {
+                    list.add(p to label)
+                }
+            }
+            // Sort by longest label first so specific names (e.g. "TikTok Lite") match before shorter prefixes
+            val sorted = list.sortedByDescending { it.second.length }
+            cachedInstalledAppsMap = sorted
+            lastInstalledAppsCacheMs = now
+            sorted
+        } catch (_: Exception) {
+            cachedInstalledAppsMap
+        }
     }
 
     private fun findInstalledAppInText(
@@ -2624,67 +2253,30 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         val ignored = setOf(
             "install", "uninstall", "open", "cancel", "update", "get", "download",
             "pending...", "pending", "installing...", "installing", "downloading...",
-            "google play", "play store", "app center", "palm store",
-            "for you", "you", "top charts", "children", "categories", "apps", "games", "books",
-            "offers", "search", "share", "add to wishlist", "about this app", "what's new",
-            "data safety", "see more", "see all", "contains ads", "in-app purchases", "more info",
-            "play", "try now", "pre-register", "events", "similar apps", "ratings and reviews",
-            "everyone", "teen", "mature", "pegi 3", "pegi 7", "pegi 12", "pegi 16", "pegi 18"
+            "google play", "play store", "app center", "palm store"
         )
         for (root in roots) {
             val queue = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
             queue.add(root)
             var visited = 0
-            while (queue.isNotEmpty() && visited < 150) {
+            while (queue.isNotEmpty() && visited < 120) {
                 val node = queue.removeFirst()
                 visited++
-                // In Play Store / OEM stores, the app title is a non-clickable TextView (not a tab/button)
-                if (!node.isClickable) {
-                    val t = node.text?.toString()?.trim() ?: ""
-                    val d = node.contentDescription?.toString()?.trim() ?: ""
-                    for (candidate in listOf(t, d)) {
-                        val rawFirstLine = candidate.lines().firstOrNull()?.trim() ?: ""
-                        val firstLine = rawFirstLine
-                            .replace(Regex("\\s*\\([0-9.,]+\\s*(?:MB|GB|KB)\\)$", RegexOption.IGNORE_CASE), "")
-                            .trim()
-                        val lower = firstLine.lowercase(Locale.ROOT)
-                        if (
-                            firstLine.length in 2..45 &&
-                            lower !in ignored &&
-                            !lower.startsWith("search ") &&
-                            !lower.startsWith("rated for") &&
-                            !lower.startsWith("updated on") &&
-                            !lower.contains("auto-open") &&
-                            !lower.contains("when ready") &&
-                            !lower.contains("jump into") &&
-                            !lower.contains("after it installs") &&
-                            !lower.contains("suggested for") &&
-                            !lower.contains("you might also like") &&
-                            !lower.contains("tap into") &&
-                            !lower.startsWith("loading") &&
-                            !lower.contains("rating") &&
-                            !lower.contains("reviews") &&
-                            !lower.contains("downloads") &&
-                            !lower.contains("search") &&
-                            !lower.contains("similar app") &&
-                            !lower.contains("you might like") &&
-                            !lower.contains("offers") &&
-                            !lower.contains("pending") &&
-                            !lower.contains("installing") &&
-                            !lower.contains("downloading") &&
-                            !lower.contains("waiting for") &&
-                            !lower.contains("sponsored") &&
-                            !lower.contains("available") &&
-                            !lower.startsWith("ad ") &&
-                            !lower.contains("contains ads") &&
-                            !lower.contains("in-app") &&
-                            !lower.endsWith(" mb") &&
-                            !lower.endsWith(" gb") &&
-                            !lower.endsWith(" kb") &&
-                            !firstLine.all { it.isDigit() || it == '.' || it == ',' || it == '+' || it == '%' || it == '★' }
-                        ) {
-                            return firstLine
-                        }
+                val t = node.text?.toString()?.trim() ?: ""
+                val d = node.contentDescription?.toString()?.trim() ?: ""
+                for (candidate in listOf(t, d)) {
+                    val firstLine = candidate.lines().firstOrNull()?.trim() ?: ""
+                    val lower = firstLine.lowercase(Locale.ROOT)
+                    if (
+                        firstLine.length in 2..45 &&
+                        lower !in ignored &&
+                        !lower.contains("rating") &&
+                        !lower.contains("reviews") &&
+                        !lower.contains("downloads") &&
+                        !lower.contains("search") &&
+                        !lower.contains("mb")
+                    ) {
+                        return firstLine
                     }
                 }
                 for (i in 0 until node.childCount) {
@@ -2693,72 +2285,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             }
         }
         return null
-    }
-
-    @Volatile
-    private var autoInstallTargetPkg: String? = null
-    @Volatile
-    private var autoInstallUntilMs: Long = 0L
-
-    fun armAutoInstallForApprovedPackage(pkg: String) {
-        val clean = pkg.trim()
-        if (clean.isBlank()) return
-        val alreadyOpenForSame = autoInstallTargetPkg == clean && System.currentTimeMillis() < autoInstallUntilMs
-        autoInstallTargetPkg = clean
-        autoInstallUntilMs = System.currentTimeMillis() + 90_000L
-        mainHandler.post {
-            removeOverlayImmediate()
-            removeApprovalModalImmediate()
-            if (!alreadyOpenForSame) {
-                openStoreDetailsPage(clean)
-            }
-        }
-    }
-
-    fun onApprovedPackageInstalled(installedPkg: String) {
-        if (autoInstallTargetPkg == installedPkg) {
-            autoInstallTargetPkg = null
-            autoInstallUntilMs = 0L
-        }
-    }
-
-    private fun openStoreDetailsPage(pkg: String) {
-        try {
-            val marketIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(marketIntent)
-        } catch (_: Exception) {
-            try {
-                val webIntent = Intent(
-                    Intent.ACTION_VIEW,
-                    android.net.Uri.parse("https://play.google.com/store/apps/details?id=$pkg")
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(webIntent)
-            } catch (_: Exception) {}
-        }
-    }
-
-    fun launchApprovedUninstallDialog(pkg: String) {
-        if (pkg.isBlank() || pkg == "com.childapp" || pkg == "com.safebrowser") return
-        mainHandler.post {
-            try {
-                val deleteIntent = Intent(
-                    Intent.ACTION_DELETE,
-                    android.net.Uri.parse("package:$pkg")
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(deleteIntent)
-                android.widget.Toast.makeText(
-                    applicationContext,
-                    "Uninstall approved. Confirm to remove app.",
-                    android.widget.Toast.LENGTH_SHORT
-                ).show()
-            } catch (_: Exception) {}
-        }
     }
 
     private fun tryCancelStoreDownloadInRoots(storePkg: String): Boolean {
@@ -2790,12 +2316,8 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     cancelNode == null &&
                     (t.trim() == "cancel" ||
                         d.trim() == "cancel" ||
-                        t.trim() == "cancel download" ||
-                        d.trim() == "cancel download" ||
-                        t.trim() == "বাতিল" ||
-                        d.trim() == "বাতিল" ||
-                        t.trim() == "stop" ||
-                        d.trim() == "stop")
+                        t.contains("cancel") ||
+                        d.contains("cancel"))
                 ) {
                     var clickable: android.view.accessibility.AccessibilityNodeInfo? = node
                     var steps = 0
@@ -2811,15 +2333,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     node.getChild(i)?.let { queue.add(it) }
                 }
             }
-            if (cancelNode != null && hasActiveInstall) {
+            if (cancelNode != null && (hasActiveInstall || isStorePackage(storePkg))) {
                 try {
                     if (cancelNode.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
                         clickedCancel = true
                     }
                 } catch (_: Exception) {
                 }
-            } else if (hasActiveInstall) {
-                clickedCancel = true
             }
         }
         return clickedCancel
@@ -2860,8 +2380,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private fun extractNodeTreeText(
         root: android.view.accessibility.AccessibilityNodeInfo?,
         maxNodes: Int = 25,
-        maxDepth: Int = 4,
-        requireVisible: Boolean = true
+        maxDepth: Int = 4
     ): String {
         if (root == null) return ""
         val sb = StringBuilder()
@@ -2871,7 +2390,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         while (queue.isNotEmpty() && visited < maxNodes) {
             val (node, depth) = queue.removeFirst()
             visited++
-            if (requireVisible && !node.isVisibleToUser) continue
             node.text?.toString()?.takeIf { it.isNotBlank() }?.let {
                 sb.append(it.lowercase(Locale.ROOT)).append(' ')
             }
@@ -2894,20 +2412,16 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         val sb = StringBuilder()
         try {
             val active = rootInActiveWindow
-            val activePkg = active?.packageName?.toString()
-            if (active != null && activePkg != packageName && activePkg != "com.android.systemui") {
-                val reqVis = !(activePkg == "com.android.vending" || isInstallerPackage(activePkg ?: ""))
-                sb.append(extractNodeTreeText(active, maxNodesPerWin, maxDepth, requireVisible = reqVis)).append(' ')
+            if (active != null) {
+                sb.append(extractNodeTreeText(active, maxNodesPerWin, maxDepth)).append(' ')
             }
         } catch (_: Exception) {
         }
         try {
             windows?.forEach { win ->
                 val r = try { win.root } catch (_: Exception) { null }
-                val rPkg = r?.packageName?.toString()
-                if (r != null && rPkg != packageName && rPkg != "com.android.systemui") {
-                    val reqVis = !(rPkg == "com.android.vending" || isInstallerPackage(rPkg ?: ""))
-                    sb.append(extractNodeTreeText(r, maxNodesPerWin, maxDepth, requireVisible = reqVis)).append(' ')
+                if (r != null && r.packageName?.toString() != packageName) {
+                    sb.append(extractNodeTreeText(r, maxNodesPerWin, maxDepth)).append(' ')
                 }
             }
         } catch (_: Exception) {
@@ -2918,25 +2432,17 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private fun isUninstallDialogText(rawText: String): Boolean {
         val lower = rawText.lowercase(Locale.ROOT)
         return lower.contains("do you want to uninstall") ||
-            lower.contains("are you sure you want to uninstall") ||
             lower.contains("uninstall this app") ||
-            lower.contains("uninstall this") ||
             lower.contains("want to uninstall") ||
             lower.contains("uninstall app") ||
             lower.contains("will be uninstalled") ||
-            lower.contains("uninstalling will remove") ||
-            lower.contains("remove all app data") ||
             lower.contains("uninstall from all") ||
             lower.contains("uninstall for all") ||
             lower.contains("delete all its data") ||
             lower.contains("remove this app") ||
             lower.contains("আনইনস্টল করতে চান") ||
             lower.contains("আনইন্সটল করতে চান") ||
-            lower.contains("মুছে ফেলতে চান") ||
-            (lower.contains("uninstall") && (lower.contains("cancel") || lower.contains("ok") || lower.contains("yes") || lower.contains("delete") || lower.contains("remove") || lower.contains("confirm") || lower.contains("বাতিল"))) ||
-            (lower.contains("delete") && (lower.contains("cancel") || lower.contains("বাতিল")) &&
-                (lower.contains("app") || lower.contains("home") || lower.contains("screen") || lower.contains("data") || lower.contains("?"))) ||
-            (lower.contains("remove") && (lower.contains("cancel") || lower.contains("বাতিল")) && lower.contains("app")) ||
+            (lower.contains("uninstall") && lower.contains("cancel")) ||
             (lower.contains("uninstall?") && lower.contains("ok")) ||
             (lower.contains("আনইনস্টল") && (lower.contains("বাতিল") || lower.contains("cancel")))
     }
@@ -2953,53 +2459,22 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         try {
             val roots = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
             try {
-                windows?.reversed()?.forEach { w ->
+                rootInActiveWindow?.let { roots.add(it) }
+            } catch (_: Exception) {}
+            try {
+                windows?.forEach { w ->
                     val r = try { w.root } catch (_: Exception) { null }
                     if (r != null && roots.none { it == r }) {
                         roots.add(r)
                     }
                 }
             } catch (_: Exception) {}
-            try {
-                rootInActiveWindow?.let { r ->
-                    if (roots.none { it == r }) roots.add(r)
-                }
-            } catch (_: Exception) {}
 
             for (root in roots) {
-                var clickedNative = false
-                for (cancelLabel in listOf("Cancel", "বাতিল", "Keep", "No")) {
-                    val matches = try {
-                        root.findAccessibilityNodeInfosByText(cancelLabel)
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                    for (node in matches) {
-                        val t = node.text?.toString()?.trim()?.lowercase(Locale.ROOT) ?: ""
-                        val d = node.contentDescription?.toString()?.trim()?.lowercase(Locale.ROOT) ?: ""
-                        if (t == cancelLabel.lowercase(Locale.ROOT) || d == cancelLabel.lowercase(Locale.ROOT)) {
-                            var clickable: android.view.accessibility.AccessibilityNodeInfo? = node
-                            var steps = 0
-                            while (clickable != null && !clickable.isClickable && steps < 6) {
-                                clickable = clickable.parent
-                                steps++
-                            }
-                            if (clickable != null && clickable.isClickable) {
-                                if (clickable.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
-                                    clickedNative = true
-                                    break
-                                }
-                            }
-                        }
-                    }
-                    if (clickedNative) break
-                }
-                if (clickedNative) continue
-
                 val queue = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
                 queue.add(root)
                 var visited = 0
-                while (queue.isNotEmpty() && visited < 260) {
+                while (queue.isNotEmpty() && visited < 80) {
                     val node = queue.removeFirst()
                     visited++
                     val t = node.text?.toString()?.trim()?.lowercase(Locale.ROOT) ?: ""
@@ -3008,17 +2483,9 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     if (
                         t == "cancel" ||
                         d == "cancel" ||
-                        t == "no" ||
-                        t == "না" ||
-                        t == "close" ||
                         t == "বাতিল" ||
                         d == "বাতিল" ||
-                        t == "keep" ||
-                        t == "don't uninstall" ||
-                        viewId.endsWith(":id/button2") ||
-                        viewId.endsWith(":id/negative_button") ||
-                        viewId.endsWith(":id/cancel") ||
-                        viewId.contains("negative")
+                        viewId.endsWith(":id/button2")
                     ) {
                         var clickable: android.view.accessibility.AccessibilityNodeInfo? = node
                         var steps = 0
@@ -3040,556 +2507,77 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
     }
 
-    private var lastAutoInstallReqMs: Long = 0L
-    private var lastAutoUninstallReqMs: Long = 0L
-    private var approvalModalView: View? = null
-    private var approvalDialogDismissedUntilMs: Long = 0L
-
-    private var approvalModalType: String? = null
-    private var approvalModalLabel: String? = null
-    private var approvalModalPkg: String? = null
-    private var approvalModalBodyView: TextView? = null
-
-    private fun removeApprovalModalImmediate() {
-        val view = approvalModalView ?: return
-        approvalModalView = null
-        approvalModalType = null
-        approvalModalLabel = null
-        approvalModalPkg = null
-        approvalModalBodyView = null
-        try {
-            windowManager?.removeViewImmediate(view)
-        } catch (_: Exception) {
-            try {
-                windowManager?.removeView(view)
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    private fun showApprovalRequestDialog(
-        type: String,
-        appLabel: String,
-        targetPkg: String?
-    ) {
-        val showBlock = Runnable {
-            try {
-                val now = System.currentTimeMillis()
-                if (now < approvalDialogDismissedUntilMs) return@Runnable
-                if (approvalModalView != null) return@Runnable
-
-                val wm = windowManager ?: return@Runnable
-                val d = resources.displayMetrics.density
-                fun dp(v: Int): Int = (v * d).toInt()
-
-                val isInstall = type == "APP_INSTALL"
-                val titleText = if (isInstall) {
-                    "Ask Parent to Install?"
-                } else {
-                    "Ask Parent to Uninstall?"
-                }
-                val pkgLine = if (!targetPkg.isNullOrBlank()) "\nPackage: $targetPkg" else ""
-                val bodyText = if (isInstall) {
-                    "Installing \"$appLabel\"$pkgLine\n\nSend a request to your Parent? Once approved, this app will unlock & install for 15 minutes."
-                } else {
-                    "Uninstalling \"$appLabel\"$pkgLine\n\nSend a request to your Parent? Once approved, you can uninstall this app for 15 minutes."
-                }
-
-                val backdrop = FrameLayout(this).apply {
-                    setBackgroundColor(Color.argb(175, 15, 23, 42))
-                    setPadding(dp(24), dp(24), dp(24), dp(24))
-                    isClickable = true
-                    isFocusable = true
-                }
-
-                val card = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(20), dp(20), dp(20), dp(18))
-                    background = GradientDrawable().apply {
-                        setColor(Color.WHITE)
-                        cornerRadius = dp(20).toFloat()
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        elevation = dp(12).toFloat()
-                    }
-                    isClickable = true
-                }
-
-                val badge = TextView(this).apply {
-                    text = if (isInstall) "INSTALL PROTECTION" else "UNINSTALL PROTECTION"
-                    textSize = 10.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#B45309"))
-                    setPadding(dp(10), dp(4), dp(10), dp(4))
-                    background = GradientDrawable().apply {
-                        setColor(Color.parseColor("#FEF3C7"))
-                        cornerRadius = dp(999).toFloat()
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    )
-                }
-
-                val titleView = TextView(this).apply {
-                    text = titleText
-                    textSize = 18f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#0F172A"))
-                    setPadding(0, dp(10), 0, dp(6))
-                }
-
-                val bodyView = TextView(this).apply {
-                    text = bodyText
-                    textSize = 13.5f
-                    setTextColor(Color.parseColor("#475569"))
-                    setLineSpacing(dp(3).toFloat(), 1.0f)
-                    setPadding(0, 0, 0, dp(18))
-                }
-
-                approvalModalType = type
-                approvalModalLabel = appLabel
-                approvalModalPkg = targetPkg
-                approvalModalBodyView = bodyView
-
-                val btnRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.END
-                }
-
-                val cancelBtn = Button(this).apply {
-                    text = "Cancel"
-                    isAllCaps = false
-                    textSize = 14f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#334155"))
-                    background = GradientDrawable().apply {
-                        setColor(Color.parseColor("#F1F5F9"))
-                        cornerRadius = dp(12).toFloat()
-                    }
-                    setPadding(dp(16), dp(10), dp(16), dp(10))
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginEnd = dp(10)
-                    }
-                    setOnClickListener {
-                        approvalDialogDismissedUntilMs = System.currentTimeMillis() + 4500L
-                        removeApprovalModalImmediate()
-                        if (isInstall) {
-                            tryCancelStoreDownloadInRoots(approvalModalPkg ?: targetPkg ?: "com.android.vending")
-                        } else {
-                            dismissCancelButtonsInAllWindows()
-                            try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Exception) {}
-                        }
-                    }
-                }
-
-                val sendBtn = Button(this).apply {
-                    text = "Send Request"
-                    isAllCaps = false
-                    textSize = 14f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.WHITE)
-                    background = GradientDrawable().apply {
-                        setColor(Color.parseColor("#2563EB"))
-                        cornerRadius = dp(12).toFloat()
-                    }
-                    setPadding(dp(16), dp(10), dp(16), dp(10))
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    setOnClickListener {
-                        val sendLabel = approvalModalLabel ?: appLabel
-                        val sendPkg = approvalModalPkg ?: targetPkg
-                        approvalDialogDismissedUntilMs = System.currentTimeMillis() + 4500L
-                        removeApprovalModalImmediate()
-                        showModernBottomToast("📩 Sending request to Parent...")
-                        submitInstallOrUninstallRequestAsync(type, sendLabel, sendPkg, forceSend = true)
-                    }
-                }
-
-                btnRow.addView(cancelBtn)
-                btnRow.addView(sendBtn)
-                card.addView(badge)
-                card.addView(titleView)
-                card.addView(bodyView)
-                card.addView(btnRow)
-
-                val cardParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
-                )
-                backdrop.addView(card, cardParams)
-
-                val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WindowManager.LayoutParams.TYPE_PHONE
-                }
-
-                val params = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    windowType,
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                    PixelFormat.TRANSLUCENT
-                )
-
-                wm.addView(backdrop, params)
-                approvalModalView = backdrop
-            } catch (_: Exception) {
-                removeApprovalModalImmediate()
-                submitInstallOrUninstallRequestAsync(type, appLabel, targetPkg)
-            }
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            showBlock.run()
-        } else {
-            mainHandler.post(showBlock)
-        }
-    }
-
-    private fun submitInstallOrUninstallRequestAsync(
-        type: String,
-        appName: String,
-        targetPkg: String? = null,
-        forceSend: Boolean = false
-    ) {
-        val now = System.currentTimeMillis()
-        if (!forceSend) {
-            if (type == "APP_INSTALL") {
-                if (now - lastAutoInstallReqMs < 15_000L) return
-                lastAutoInstallReqMs = now
-            } else {
-                if (now - lastAutoUninstallReqMs < 15_000L) return
-                lastAutoUninstallReqMs = now
-            }
-        }
-
-        networkExecutor.execute {
-            try {
-                PolicyStore.ensureInitialized(this)
-                val baseUrl = PolicyStore.getServerBaseUrl(this)
-                val rawAndroidId = try {
-                    Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
-                } catch (_: Exception) { "" }
-                val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
-                val deviceId = PolicyStore.childDeviceId
-                if (hwId.isBlank() && deviceId.isBlank()) return@execute
-
-                val body = JSONObject().apply {
-                    if (deviceId.isNotBlank()) put("childDeviceId", deviceId)
-                    if (hwId.isNotBlank()) put("hardwareId", hwId)
-                    put("type", type)
-                    put("appName", appName)
-                    if (!targetPkg.isNullOrBlank()) put("packageName", targetPkg)
-                    put("reason", "Requested from Child device")
-                }
-
-                val conn = (URL("$baseUrl/device/permission-request").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 6000
-                    readTimeout = 6000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    setRequestProperty("Accept", "application/json")
-                }
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(body.toString())
-                    writer.flush()
-                }
-                val code = conn.responseCode
-                conn.disconnect()
-
-                if (code in 200..299) {
-                    val label = if (type == "APP_INSTALL") "Install" else "Uninstall"
-                    showModernBottomToast("📩 $label request sent to Parent (valid 15m).")
-                }
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    private fun isUninstallAllowedForCandidateOrScreen(candidatePkg: String?, screenText: String): Boolean {
-        if (PolicyStore.isUninstallAllowedNow(candidatePkg)) return true
-        if (PolicyStore.uninstallMode != "APPROVAL_REQUIRED") return false
-        // Package known -> strictly decided by that package only (no fuzzy screen match).
-        if (!candidatePkg.isNullOrBlank()) return false
-        val lower = screenText.lowercase(Locale.ROOT)
-        val now = System.currentTimeMillis()
-        for ((pkg, untilMs) in PolicyStore.uninstallUnlocks) {
-            if (untilMs <= now) continue
-            if (lower.contains(pkg.lowercase(Locale.ROOT))) return true
-            val label = resolveAppLabel(pkg).lowercase(Locale.ROOT)
-            if (label.length >= 2 && lower.contains(label)) return true
-        }
-        return false
-    }
-
-    private fun handleBlockedUninstallAttempt(screenText: String) {
-        // Fast 0ms block when BLOCK_ALL is active (no lookup delay before cancelling)
-        val isPlayStoreFg = activeForegroundPackage == "com.android.vending" ||
-            rootInActiveWindow?.packageName?.toString() == "com.android.vending"
-        if (PolicyStore.uninstallMode == "BLOCK_ALL") {
-            dismissCancelButtonsInAllWindows()
-            if (!isPlayStoreFg) {
-                try {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                } catch (_: Exception) {}
-            }
-        }
-
-        val candidate = findInstalledAppInText(screenText, allowFallback = false)
-            ?: lastInteractedAppCandidate
-            ?: findInstalledAppInText(screenText, allowFallback = true)
-        android.util.Log.d("ApprovalFlow", "UNINSTALL attempt candidate=${candidate?.first} mode=${PolicyStore.uninstallMode} allowed=${isUninstallAllowedForCandidateOrScreen(candidate?.first, screenText)}")
-        if (isUninstallAllowedForCandidateOrScreen(candidate?.first, screenText) ||
-            hasApprovedUnlockVisibleInRoots(isInstall = false)
-        ) {
-            return
-        }
-
-        // Zero-downtime: show blocked toast IMMEDIATELY before UI cancel sweeps
-        val now = System.currentTimeMillis()
-        if (now - lastUninstallToastMs > 1800L) {
-            lastUninstallToastMs = now
-            val appDisplay = candidate?.second?.takeIf { it.isNotBlank() } ?: candidate?.first
-            if (PolicyStore.uninstallMode == "APPROVAL_REQUIRED") {
-                val appLabel = appDisplay ?: "App"
-                showApprovalRequestDialog("APP_UNINSTALL", appLabel, candidate?.first)
-                showModernBottomToast("🛡️ Parent approval required to uninstall apps.")
-            } else {
-                showModernBottomToast("🔒 Parent blocked uninstalling from any source")
-            }
-        }
-
+    private fun handleBlockedUninstallAttempt(@Suppress("UNUSED_PARAMETER") screenText: String) {
         // 1. Immediately click Cancel button on the uninstall confirmation dialog across all interactive windows
         dismissCancelButtonsInAllWindows()
 
-        // 2. Immediately navigate BACK (+ HOME only for non-Play-Store & non-Launcher) so dialog closes without kicking user out of Play Store
-        if (!isPlayStoreFg) {
-            try {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-            } catch (_: Exception) {
-            }
-            val fgNow = activeForegroundPackage
-            if (fgNow == null || !CrashSafeAppFilter.isHomeLauncher(this, fgNow)) {
-                try {
-                    performGlobalAction(GLOBAL_ACTION_HOME)
-                } catch (_: Exception) {
-                }
-            }
+        // 2. Immediately navigate BACK and schedule follow-up sweeps so no background uninstall can proceed
+        try {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+        } catch (_: Exception) {
         }
-        val sweeps = longArrayOf(60L, 150L, 300L, 550L, 900L)
+        val sweeps = longArrayOf(90L, 220L, 420L)
         for (delay in sweeps) {
             mainHandler.postDelayed({
-                if (!isUninstallAllowedForCandidateOrScreen(candidate?.first, screenText)) {
+                if (PolicyStore.uninstallMode != "ALLOW_ALL") {
                     dismissCancelButtonsInAllWindows()
-                    val dlgStillOpen = findUninstallDialogTextAcrossAllDepths() != null ||
-                        isUninstallDialogText(extractAllInteractiveWindowsText(maxNodesPerWin = 55, maxDepth = 6))
-                    if (dlgStillOpen) {
+                    if (isUninstallDialogText(extractAllInteractiveWindowsText(maxNodesPerWin = 50, maxDepth = 5))) {
                         try {
                             performGlobalAction(GLOBAL_ACTION_BACK)
                         } catch (_: Exception) {}
-                        val fgSweep = activeForegroundPackage
-                        val playStoreSweep = fgSweep == "com.android.vending" ||
-                            rootInActiveWindow?.packageName?.toString() == "com.android.vending"
-                        if (!playStoreSweep && (fgSweep == null || !CrashSafeAppFilter.isHomeLauncher(this, fgSweep))) {
-                            try {
-                                performGlobalAction(GLOBAL_ACTION_HOME)
-                            } catch (_: Exception) {}
-                        }
+                        try {
+                            performGlobalAction(GLOBAL_ACTION_HOME)
+                        } catch (_: Exception) {}
                     }
                 }
             }, delay)
         }
-    }
 
-    private fun extractStoreTargetAppName(
-        sourcePkg: String,
-        preExtractedText: String? = null
-    ): Pair<String?, String> {
-        val storeTitle = extractStoreAppTitle(sourcePkg)
-        // Unique package from the live installer session (Play Store / Galaxy Store / GetApps / APK).
-        val sessionPkg = resolveInstallSessionPackage(storeTitle)
-        if (!sessionPkg.isNullOrBlank()) {
-            return sessionPkg to (resolveInstallSessionLabel(sessionPkg)
-                ?: storeTitle?.takeIf { it.isNotBlank() } ?: resolveAppLabel(sessionPkg))
-        }
-        // Real store title wins over fuzzy "installed app mentioned in text" (that matched wrong apps).
-        if (!storeTitle.isNullOrBlank()) {
-            return null to storeTitle
-        }
-        val screenText = preExtractedText
-            ?: extractAllInteractiveWindowsText(maxNodesPerWin = 50, maxDepth = 6)
-        val matchedInstalled = findInstalledAppInText(screenText, allowFallback = true)
-        if (matchedInstalled != null) {
-            return matchedInstalled.first to matchedInstalled.second
-        }
-        return null to "App Install (Play Store)"
-    }
-
-    /**
-     * Resolves the unique package name of the app currently being installed via PackageInstaller
-     * sessions (works for every source that uses the system installer). Matches by label when
-     * possible, otherwise only when exactly one active session exists.
-     */
-    private fun isGenericInstallerLabel(label: String?): Boolean {
-        val lower = label?.trim()?.lowercase(Locale.ROOT) ?: return true
-        return lower.isBlank() ||
-            lower == "pending" ||
-            lower == "pending..." ||
-            lower == "downloading" ||
-            lower == "installing" ||
-            lower == "waiting" ||
-            lower == "loading" ||
-            lower == "loading..." ||
-            lower == "loading…" ||
-            lower == "app"
-    }
-
-    private fun resolveInstallSessionLabel(pkg: String?): String? {
-        if (pkg.isNullOrBlank()) return null
-        return try {
-            packageManager.packageInstaller.allSessions
-                .firstOrNull { it.appPackageName == pkg }
-                ?.appLabel?.toString()?.trim()?.takeIf { !isGenericInstallerLabel(it) }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    @Volatile
-    private var lastCapturedInstallPkg: String? = null
-    @Volatile
-    private var lastCapturedInstallLabel: String? = null
-    @Volatile
-    private var lastCapturedInstallAtMs: Long = 0L
-
-    private fun recentCapturedInstallPkg(): String? {
-        return if (System.currentTimeMillis() - lastCapturedInstallAtMs <= 4000L) lastCapturedInstallPkg else null
-    }
-
-    private fun resolveInstallSessionPackage(label: String?): String? {
-        return try {
-            val sessions = packageManager.packageInstaller.allSessions.filter {
-                !it.appPackageName.isNullOrBlank() && it.appPackageName != packageName
-            }
-            val wanted = label?.trim()?.lowercase(Locale.ROOT)
-            val byLabel = if (!wanted.isNullOrBlank()) {
-                sessions.firstOrNull {
-                    it.appLabel?.toString()?.trim()?.lowercase(Locale.ROOT) == wanted
-                }
-            } else null
-            val matched = byLabel
-                ?: sessions.singleOrNull { it.isActive }
-                ?: sessions.singleOrNull()
-            val pkg = matched?.appPackageName
-            if (!pkg.isNullOrBlank()) {
-                lastCapturedInstallPkg = pkg
-                val lbl = matched.appLabel?.toString()?.trim()
-                if (!lbl.isNullOrBlank()) lastCapturedInstallLabel = lbl
-                lastCapturedInstallAtMs = System.currentTimeMillis()
-            }
-            pkg
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun hasApprovedUnlockVisibleInRoots(isInstall: Boolean): Boolean {
-        val mode = if (isInstall) PolicyStore.installMode else PolicyStore.uninstallMode
-        if (mode == "ALLOW_ALL") return true
-        if (mode != "APPROVAL_REQUIRED") return false
-        val map = if (isInstall) PolicyStore.installUnlocks else PolicyStore.uninstallUnlocks
         val now = System.currentTimeMillis()
-        val activeKeys = map.filterValues { it > now }.keys.filter { it.length >= 2 }
-        if (activeKeys.isEmpty()) return false
-
-        val roots = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
-        try {
-            rootInActiveWindow?.let { r ->
-                val rPkg = r.packageName?.toString()
-                if (rPkg != packageName && rPkg != "com.android.systemui") roots.add(r)
-            }
-        } catch (_: Exception) {}
-        try {
-            windows?.forEach { w ->
-                val r = try { w.root } catch (_: Exception) { null }
-                val rPkg = r?.packageName?.toString()
-                if (r != null && rPkg != packageName && rPkg != "com.android.systemui" && roots.none { it == r }) {
-                    roots.add(r)
-                }
-            }
-        } catch (_: Exception) {}
-
-        for (root in roots) {
-            for (key in activeKeys) {
-                val matches = try {
-                    root.findAccessibilityNodeInfosByText(key)
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                if (matches.isNotEmpty()) return true
-            }
+        if (now - lastUninstallToastMs > 1800L) {
+            lastUninstallToastMs = now
+            showModernActionBlockedBanner(
+                badgeText = "UNINSTALL PROTECTED",
+                titleText = "App Uninstallation Blocked",
+                messageText = "Your Parent has blocked uninstalling apps on this device.",
+                accentHex = "#DC2626",
+                toastText = "🛡️ App uninstallation is blocked by your Parent."
+            )
         }
-        return false
     }
 
     private fun handleBlockedInstallAttempt(sourcePkg: String) {
-        val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 95, maxDepth = 8)
-        val (targetPkg, appLabel) = extractStoreTargetAppName(sourcePkg, screenText)
-        android.util.Log.d("ApprovalFlow", "INSTALL attempt src=$sourcePkg pkg=$targetPkg label=$appLabel mode=${PolicyStore.installMode} allowed=${PolicyStore.isInstallAllowedForApp(targetPkg, appLabel, screenText)}")
-        if (PolicyStore.isInstallAllowedForApp(targetPkg, appLabel, screenText) ||
-            hasApprovedUnlockVisibleInRoots(isInstall = true)
-        ) {
-            return
-        }
+        tryCancelStoreDownloadInRoots(sourcePkg)
+        dismissCancelButtonsInAllWindows()
 
-        var resolvedPkg: String? = targetPkg ?: resolveInstallSessionPackage(appLabel)
-        var shownLabel: String = resolveInstallSessionLabel(resolvedPkg) ?: appLabel
-
-        val now = System.currentTimeMillis()
-        if (now - lastInstallPromptMs > 1800L) {
-            lastInstallPromptMs = now
-            if (PolicyStore.installMode == "APPROVAL_REQUIRED") {
-                showModernBottomToast("🛡️ Search & request inside ChildApp for Parent approval.")
-            } else {
-                showModernBottomToast("🔒 Parent blocked installing from any source")
-            }
-        }
-
-        // If session isn't created yet on the initial Install tap, give Play Store ~380ms
-        // to register the PackageInstaller session (with real packageName) before cancelling.
-        if (resolvedPkg != null) {
-            tryCancelStoreDownloadInRoots(sourcePkg)
-            dismissCancelButtonsInAllWindows()
-        }
-
-        val cancelSweeps = longArrayOf(380L, 620L, 900L, 1300L, 1800L)
+        val cancelSweeps = longArrayOf(120L, 280L, 550L, 950L, 1500L)
         for (delay in cancelSweeps) {
             mainHandler.postDelayed({
-                if (resolvedPkg == null) {
-                    resolvedPkg = resolveInstallSessionPackage(appLabel) ?: recentCapturedInstallPkg()
-                    (resolveInstallSessionLabel(resolvedPkg) ?: lastCapturedInstallLabel)?.let { shownLabel = it }
-                }
-                if (!PolicyStore.isInstallAllowedForApp(resolvedPkg, appLabel, screenText) &&
-                    !hasApprovedUnlockVisibleInRoots(isInstall = true)
-                ) {
+                if (!PolicyStore.isInstallAllowedNow()) {
                     tryCancelStoreDownloadInRoots(sourcePkg)
                 }
             }, delay)
         }
 
-        if (isInstallerPackage(sourcePkg) || sourcePkg.lowercase(Locale.ROOT) != "com.android.vending") {
+        if (isInstallerPackage(sourcePkg)) {
             try {
                 performGlobalAction(GLOBAL_ACTION_BACK)
             } catch (_: Exception) {}
             try {
                 performGlobalAction(GLOBAL_ACTION_HOME)
             } catch (_: Exception) {}
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - lastInstallPromptMs > 1800L) {
+            lastInstallPromptMs = now
+            showModernActionBlockedBanner(
+                badgeText = "INSTALL PROTECTED",
+                titleText = "App Installation Blocked",
+                messageText = "Your Parent has blocked installing new apps on this device.",
+                accentHex = "#2563EB",
+                toastText = "🛡️ App installation is blocked by your Parent."
+            )
         }
     }
 
@@ -3726,19 +2714,28 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         try {
             performGlobalAction(GLOBAL_ACTION_BACK)
         } catch (_: Exception) {}
-        val fgNow = activeForegroundPackage
-        if (fgNow == null || !CrashSafeAppFilter.isHomeLauncher(this, fgNow)) {
-            try {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-            } catch (_: Exception) {}
-        }
+        try {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+        } catch (_: Exception) {}
 
         mainHandler.postDelayed({
             dismissCancelButtonsInAllWindows()
             try {
-                performGlobalAction(GLOBAL_ACTION_BACK)
+                performGlobalAction(GLOBAL_ACTION_HOME)
             } catch (_: Exception) {}
         }, 120L)
+
+        val now = System.currentTimeMillis()
+        if (now - lastSettingsGuardToastMs > 1800L) {
+            lastSettingsGuardToastMs = now
+            showModernActionBlockedBanner(
+                badgeText = "CORE DEVICE GUARD",
+                titleText = "Parental Control Protected",
+                messageText = "Uninstalling, Force Stop, or clearing Storage & Cache is locked until your Parent unbinds this device.",
+                accentHex = "#7C3AED",
+                toastText = "🔒 Protected by Parent. Unbind from Parent App to modify or uninstall."
+            )
+        }
     }
 
     private fun removeActionBannerImmediate() {
@@ -3758,17 +2755,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
      * Auto-dismisses after 3.2 seconds or when tapped.
      */
     private fun showModernActionBlockedBanner(
-        @Suppress("UNUSED_PARAMETER") badgeText: String,
-        @Suppress("UNUSED_PARAMETER") titleText: String,
-        @Suppress("UNUSED_PARAMETER") messageText: String,
-        @Suppress("UNUSED_PARAMETER") accentHex: String,
-        toastText: String
-    ) {
-        showModernBottomToast(toastText)
-    }
-
-    @Suppress("UNUSED")
-    private fun showLegacyTopCardUnused(
         badgeText: String,
         titleText: String,
         messageText: String,
@@ -3777,7 +2763,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     ) {
         mainHandler.post {
             try {
-                showModernBottomToast(toastText)
+                Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
             } catch (_: Exception) {}
 
             try {
@@ -3918,6 +2904,99 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun showUninstallApprovalPrompt(targetPkg: String?, targetAppName: String?) {
+        val displayLabel = targetAppName?.takeIf { it.isNotBlank() }
+            ?: targetPkg?.let { resolveAppLabel(it) }
+            ?: "this app"
+
+        // Automatically send the APP_UNINSTALL request so Parent immediately gets the notification
+        submitUninstallPermissionRequest(targetPkg, displayLabel)
+
+        mainHandler.post {
+            try {
+                val dialog = android.app.AlertDialog.Builder(
+                    this,
+                    android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+                )
+                    .setTitle("🔒 Uninstall Approval Required")
+                    .setMessage("Uninstalling \"$displayLabel\" requires Parent approval. A request has been sent to your Parent. You can uninstall once Parent approves.")
+                    .setPositiveButton("OK", null)
+                    .create()
+
+                val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WindowManager.LayoutParams.TYPE_PHONE
+                }
+                dialog.window?.setType(windowType)
+                dialog.show()
+            } catch (_: Exception) {
+                Toast.makeText(
+                    this,
+                    "🔒 Uninstall request for \"$displayLabel\" sent to Parent!",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun submitUninstallPermissionRequest(targetPkg: String?, appName: String) {
+        networkExecutor.execute {
+            try {
+                PolicyStore.ensureInitialized(this)
+                val baseUrl = PolicyStore.getServerBaseUrl(this)
+                val rawAndroidId = try {
+                    Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                val hwId = PolicyStore.hardwareId.ifBlank { rawAndroidId }
+                val devId = PolicyStore.childDeviceId
+
+                val resolvedPkg = targetPkg?.takeIf { it.isNotBlank() }
+                    ?: findInstalledAppInText(appName, allowFallback = true)?.first
+                    ?: return@execute
+
+                val payload = JSONObject().apply {
+                    if (devId.isNotBlank()) put("childDeviceId", devId)
+                    if (hwId.isNotBlank()) put("hardwareId", hwId)
+                    put("type", "APP_UNINSTALL")
+                    put("packageName", resolvedPkg)
+                    put("appName", appName)
+                    put("reason", "Child requested permission to uninstall $appName.")
+                }
+
+                val url = URL("$baseUrl/device/permission-request")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("Accept", "application/json")
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(payload.toString())
+                    writer.flush()
+                }
+                val code = conn.responseCode
+                conn.disconnect()
+
+                mainHandler.post {
+                    if (code in 200..299) {
+                        Toast.makeText(
+                            this,
+                            "✅ Uninstall request for \"$appName\" sent to Parent!",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun shouldBlockUninstallInUi(combinedText: String): Boolean {
         if (PolicyStore.uninstallMode == "ALLOW_ALL") return false
         val lower = combinedText.lowercase(Locale.ROOT)
@@ -3933,23 +3012,8 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private fun guardActiveStoreOrInstallerInstall(pkg: String) {
         if (PolicyStore.isInstallAllowedNow()) return
         val now = System.currentTimeMillis()
-        if (now - lastInstallGuardCheckMs < 350L) return
+        if (now - lastInstallGuardCheckMs < 250L) return
         lastInstallGuardCheckMs = now
-        if (approvalModalView != null || now < approvalDialogDismissedUntilMs) return
-        val activeApprovedPkg = autoInstallTargetPkg
-        if (!activeApprovedPkg.isNullOrBlank() &&
-            now < autoInstallUntilMs &&
-            PolicyStore.isInstallAllowedForApp(activeApprovedPkg, null, null)
-        ) {
-            return
-        }
-        val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 95, maxDepth = 8)
-        val (targetPkg, appLabel) = extractStoreTargetAppName(pkg, screenText)
-        if (PolicyStore.isInstallAllowedForApp(targetPkg, appLabel, screenText) ||
-            hasApprovedUnlockVisibleInRoots(isInstall = true)
-        ) {
-            return
-        }
 
         val root = try {
             rootInActiveWindow
@@ -3967,156 +3031,30 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
         // Inside Play Store or OEM App Store: if an app download/install is Pending/Downloading/Installing,
         // automatically click Cancel and show the modern Install Blocked UI card.
-        if (tryCancelStoreDownloadInRoots(pkg) && (now - lastInstallPromptMs > 1800L)) {
+        if (tryCancelStoreDownloadInRoots(pkg)) {
             handleBlockedInstallAttempt(pkg)
         }
     }
 
     private var lastInstallPromptMs: Long = 0L
-    private var lastUninstallGuardCheckMs: Long = 0L
-    private var lastOemUninstallGuardMs: Long = 0L
-    @Volatile
-    private var uninstallGuardOverlayUntilMs: Long = 0L
-
-    private fun showShortUninstallGuardOverlay(reason: String) {
-        val until = System.currentTimeMillis() + 1400L
-        uninstallGuardOverlayUntilMs = until
-        mainHandler.post {
-            showOrUpdateOverlayOnMain("Uninstall", "__uninstall_guard__", reason)
-            scheduleUninstallGuardAutoHide()
-        }
-    }
-
-    private fun scheduleUninstallGuardAutoHide() {
-        mainHandler.postDelayed({
-            if (currentBlockedPackage != "__uninstall_guard__") return@postDelayed
-            if (System.currentTimeMillis() < uninstallGuardOverlayUntilMs - 40L) return@postDelayed
-            val stillOpen = findUninstallDialogTextAcrossAllDepths() != null
-            if (stillOpen && PolicyStore.uninstallMode != "ALLOW_ALL") {
-                dismissCancelButtonsInAllWindows()
-                try {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                } catch (_: Exception) {}
-                uninstallGuardOverlayUntilMs = System.currentTimeMillis() + 900L
-                scheduleUninstallGuardAutoHide()
-            } else {
-                removeOverlay()
-            }
-        }, 1420L)
-    }
-
-    private fun findUninstallDialogTextAcrossAllDepths(): String? {
-        val roots = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
-        try {
-            windows?.reversed()?.forEach { w ->
-                val r = try { w.root } catch (_: Exception) { null }
-                val rPkg = r?.packageName?.toString()
-                if (r != null && rPkg != packageName && rPkg != "com.android.systemui" && roots.none { it == r }) {
-                    roots.add(r)
-                }
-            }
-        } catch (_: Exception) {}
-        try {
-            rootInActiveWindow?.let { r ->
-                val rPkg = r.packageName?.toString()
-                if (rPkg != packageName && rPkg != "com.android.systemui" && roots.none { it == r }) {
-                    roots.add(r)
-                }
-            }
-        } catch (_: Exception) {}
-
-        for (root in roots) {
-            try {
-                val rPkg = root.packageName?.toString() ?: ""
-                val onlyVisible = CrashSafeAppFilter.isHomeLauncher(this, rPkg)
-                val rawUninstallMatches = root.findAccessibilityNodeInfosByText("uninstall") +
-                    root.findAccessibilityNodeInfosByText("আনইনস্টল") +
-                    root.findAccessibilityNodeInfosByText("Do you want to uninstall")
-                val uninstallMatches = if (onlyVisible) {
-                    rawUninstallMatches.filter { it.isVisibleToUser }
-                } else {
-                    rawUninstallMatches
-                }
-                if (uninstallMatches.isEmpty()) continue
-                val matchedTexts = uninstallMatches.mapNotNull {
-                    (it.text?.toString() ?: it.contentDescription?.toString())?.trim()?.lowercase(Locale.ROOT)
-                }.filter { it.isNotBlank() && it.length <= 80 }
-                val combinedMatched = matchedTexts.joinToString(" ")
-                val rawCancelMatches = root.findAccessibilityNodeInfosByText("cancel") +
-                    root.findAccessibilityNodeInfosByText("Keep") +
-                    root.findAccessibilityNodeInfosByText("Don't uninstall") +
-                    root.findAccessibilityNodeInfosByText("বাতিল")
-                val cancelMatches = if (onlyVisible) {
-                    rawCancelMatches.filter { it.isVisibleToUser }
-                } else {
-                    rawCancelMatches
-                }
-                if (rPkg == "com.android.vending") {
-                    android.util.Log.d("ApprovalFlow", "PLAYSTORE_UNINSTALL_SCAN texts=$matchedTexts cancels=${cancelMatches.size}")
-                }
-                val hasStrongPrompt = combinedMatched.contains("want to uninstall") ||
-                    combinedMatched.contains("uninstall this") ||
-                    combinedMatched.contains("will be uninstalled") ||
-                    combinedMatched.contains("আনইনস্টল করতে চান") ||
-                    (combinedMatched.contains("uninstall") && combinedMatched.contains("?"))
-                if (hasStrongPrompt || (cancelMatches.isNotEmpty() && matchedTexts.size >= 2)) {
-                    return combinedMatched
-                }
-            } catch (_: Exception) {}
-        }
-        return null
-    }
-
-    private fun guardOemStoreUninstallScreen(pkg: String) {
-        if (PolicyStore.uninstallMode == "ALLOW_ALL") return
-        val now = System.currentTimeMillis()
-        if (now - lastOemUninstallGuardMs < 250L) return
-        lastOemUninstallGuardMs = now
-        val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 55, maxDepth = 5)
-        if (screenText.isBlank()) return
-        val hasUninstallUi = (screenText.contains("uninstall") || screenText.contains("আনইনস্টল")) &&
-            (screenText.contains("installed") || screenText.contains("manage") ||
-                screenText.contains("select all") || screenText.contains("app manager") ||
-                screenText.contains("delete"))
-        if (!hasUninstallUi) return
-        if (isUninstallAllowedForCandidateOrScreen(null, screenText)) return
-        handleBlockedUninstallAttempt(screenText)
-    }
 
     private fun guardInstallerUninstallDialog() {
-        if (activeForegroundPackage == packageName ||
-            rootInActiveWindow?.packageName?.toString() == packageName
-        ) {
-            return
-        }
         val now = System.currentTimeMillis()
-        if (now - lastUninstallGuardCheckMs < 60L) return
-        lastUninstallGuardCheckMs = now
+        if (now - lastInstallGuardCheckMs < 80L) return
+        lastInstallGuardCheckMs = now
 
-        val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 120, maxDepth = 12)
-        val deepUninstallText = findUninstallDialogTextAcrossAllDepths()
-        val combinedGuardText = listOf(screenText, deepUninstallText ?: "")
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-        if (combinedGuardText.isBlank()) return
-        if (isDeviceAdminActivationAllowed(combinedGuardText)) return
-        if (combinedGuardText.contains("uninstall") || combinedGuardText.contains("delete app") || combinedGuardText.contains("আনইনস্টল")) {
-            android.util.Log.d("ApprovalFlow", "UNINSTALL guard deep=${deepUninstallText != null} screen=${combinedGuardText.take(140)} mode=${PolicyStore.uninstallMode}")
-        }
+        val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 75, maxDepth = 7)
+        if (screenText.isBlank()) return
 
-        if (deepUninstallText != null || isUninstallDialogText(combinedGuardText)) {
-            val fgPkg = activeForegroundPackage ?: ""
-            // 1. Ironclad Self-Protection: NEVER allow uninstalling the Child App from Installer/Settings even if uninstallMode == ALLOW_ALL
-            if (!CrashSafeAppFilter.isHomeLauncher(this, fgPkg) &&
-                (isInstallerPackage(fgPkg) || isSettingsPackage(fgPkg)) &&
-                mentionsChildAppInText(combinedGuardText)
-            ) {
+        if (isUninstallDialogText(screenText)) {
+            // 1. Ironclad Self-Protection: NEVER allow uninstalling the Child App even if uninstallMode == ALLOW_ALL
+            if (mentionsChildAppInText(screenText)) {
                 handleChildAppSelfProtectionTriggered()
                 return
             }
             // 2. General App Uninstall Protection: block if uninstallMode != ALLOW_ALL
             if (PolicyStore.uninstallMode != "ALLOW_ALL") {
-                handleBlockedUninstallAttempt(combinedGuardText)
+                handleBlockedUninstallAttempt(screenText)
             }
         }
     }
@@ -4138,32 +3076,16 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             lower == "com.transsion.ossettingsext"
     }
 
-    private fun isDeviceAdminActivationAllowed(screenText: String): Boolean {
-        if (PolicyStore.isDeviceAdminActive(this)) return false
-        val lower = screenText.lowercase(Locale.ROOT)
-        if (lower.contains("deactivate")) return false
-        if (System.currentTimeMillis() < deviceAdminSetupGraceUntilMs) return true
-        val looksLikeDeviceAdmin = lower.contains("device admin") ||
-            lower.contains("admin app") ||
-            (lower.contains("activate") && (lower.contains("admin") || lower.contains("device")))
-        return looksLikeDeviceAdmin
-    }
-
     /**
      * Prevents child from disabling Accessibility, Usage Access, Overlay, Device Admin,
      * or clearing storage/cache/permissions/uninstalling the Child App inside Settings unless Parent unbinds.
      */
     private fun guardProtectedSettingsScreen(pkg: String): Boolean {
         if (System.currentTimeMillis() < suppressUntilMs) return false
-        if (System.currentTimeMillis() < accessibilityJustConnectedGraceUntilMs) return false
         if (PolicyStore.childDeviceId.isBlank() && PolicyStore.lockedGrantedPermissions.isEmpty()) return false
 
         val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 95, maxDepth = 7)
         if (screenText.isBlank()) return false
-
-        if (isDeviceAdminActivationAllowed(screenText)) {
-            return false
-        }
 
         // Never block Android's runtime permission grant dialog when requesting an ungranted permission
         if (isRuntimePermissionGrantPrompt(pkg, screenText)) {
@@ -4191,15 +3113,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
 
         // Allow opening a specific permission's Settings page ONLY while it is NOT granted yet,
         // so setup or fixing a missing permission works; once granted, it is strictly locked.
-        val isDeviceAdminScreen = screenText.contains("device admin") ||
-            screenText.contains("admin app") ||
-            (screenText.contains("activate") && screenText.contains("admin"))
-        if (isDeviceAdminScreen) {
+        val isDeviceAdminScreen = screenText.contains("device admin")
+        if (isDeviceAdminScreen && !hasHardTamperWord) {
             val isAdminActive = PolicyStore.isDeviceAdminActive(this)
-            if (!isAdminActive && !screenText.contains("deactivate")) {
+            if (!isAdminActive && !PolicyStore.isPermissionLockedGranted("deviceAdmin")) {
                 return false
             }
-            if (isAdminActive && (mentionsOurApp || screenText.contains("deactivate"))) {
+            if (mentionsOurApp || screenText.contains("deactivate")) {
                 handleChildAppSelfProtectionTriggered()
                 return true
             }
@@ -4356,7 +3276,6 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacks(dismissActionBannerRunnable)
         mainHandler.post {
             removeActionBannerImmediate()
-            removeApprovalModalImmediate()
             removeOverlayImmediate()
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -4375,18 +3294,13 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         mainHandler.removeCallbacks(watchdogRunnable)
         mainHandler.removeCallbacks(dismissActionBannerRunnable)
-        stopLocationUpdates()
         if (::rulesPrefs.isInitialized) {
             rulesPrefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         }
-        try {
-            packageManager.packageInstaller.unregisterSessionCallback(installSessionCallback)
-        } catch (_: Exception) {}
         if (instance === this) {
             instance = null
         }
         removeActionBannerImmediate()
-        removeApprovalModalImmediate()
         removeOverlayImmediate()
         super.onDestroy()
     }

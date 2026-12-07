@@ -486,12 +486,6 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 "{}"
             }
 
-            val installUnlocksJson = if (policyMap.hasKey("installUnlocksJson") && !policyMap.isNull("installUnlocksJson")) {
-                policyMap.getString("installUnlocksJson") ?: "{}"
-            } else {
-                "{}"
-            }
-
             val uninstallUnlocksJson = if (policyMap.hasKey("uninstallUnlocksJson") && !policyMap.isNull("uninstallUnlocksJson")) {
                 policyMap.getString("uninstallUnlocksJson") ?: "{}"
             } else {
@@ -578,7 +572,6 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 allowed = allowedSet,
                 rulesJson = rulesJson,
                 tempUnlocksJson = tempUnlocksJson,
-                instUnlocksJson = installUnlocksJson,
                 uninstUnlocksJson = uninstallUnlocksJson,
                 uninstStatusesJson = uninstallStatusesJson,
                 pendingReqs = pendingSet,
@@ -1066,9 +1059,6 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun openDeviceAdminSettings() {
         try {
-            if (!PolicyStore.isDeviceAdminActive(reactContext)) {
-                AppBlockerAccessibilityService.grantDeviceAdminSetupGraceWindow(20000L)
-            }
             val adminComponent = ChildDeviceAdminReceiver.getComponentName(reactContext)
             val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
                 putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
@@ -1159,48 +1149,6 @@ class InstalledAppsModule(private val reactContext: ReactApplicationContext) :
                 promise.resolve(true)
             } catch (e: Exception) {
                 promise.reject("REMOTE_CONTROL_ERROR", e.message, e)
-            }
-        }
-    }
-
-    @ReactMethod
-    fun applyProtectionModes(
-        installMode: String,
-        uninstallMode: String,
-        promise: Promise
-    ) {
-        ioExecutor.execute {
-            try {
-                PolicyStore.applyProtectionModesImmediate(reactContext, installMode, uninstallMode)
-                promise.resolve(true)
-            } catch (e: Exception) {
-                promise.reject("PROTECTION_MODE_ERROR", e.message, e)
-            }
-        }
-    }
-
-    @ReactMethod
-    fun applyInstallApproval(
-        type: String,
-        packageName: String?,
-        appName: String?,
-        expiresAtMs: Double,
-        status: String,
-        promise: Promise
-    ) {
-        ioExecutor.execute {
-            try {
-                PolicyStore.applyInstallApprovalImmediate(
-                    reactContext,
-                    type,
-                    packageName,
-                    appName,
-                    expiresAtMs.toLong(),
-                    status
-                )
-                promise.resolve(true)
-            } catch (e: Exception) {
-                promise.reject("INSTALL_APPROVAL_ERROR", e.message, e)
             }
         }
     }

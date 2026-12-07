@@ -163,8 +163,8 @@ const SignInScreen: React.FC<Props> = ({ navigation }) => {
   const contentMaxWidth = isTablet ? 480 : undefined;
   const hPad = rScale(isSmallScreen ? 18 : 24, screenWidth);
 
-  const [email, setEmail] = useState<string>('');
-  const [password, setPassword] = useState<string>('');
+  const [email, setEmail] = useState<string>('habibur.cse.diu@gmail.com');
+  const [password, setPassword] = useState<string>('habibur123');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
 

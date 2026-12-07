@@ -23,14 +23,6 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useFocusEffect } from '@react-navigation/native';
-import { BarChart, LineChart } from 'react-native-gifted-charts';
-import {
-  Activity,
-  BarChart3,
-  Clock,
-  Flame,
-  TrendingUp,
-} from 'lucide-react-native';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { ChildAppItem, ChildDeviceItem } from './AppManagementScreen';
 import { AppLimitRulePayload } from './AppLimitsScreen';
@@ -128,20 +120,6 @@ const rFont = (size: number, screenWidth: number): number => {
     PixelRatio.roundToNearestPixel(rScale(size, screenWidth, 0.45)),
   );
 };
-
-function getDhakaDateKey(): string {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Dhaka',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-  } catch {
-    const d = new Date(Date.now() + 6 * 3600 * 1000);
-    return d.toISOString().slice(0, 10);
-  }
-}
 
 const formatDuration = (mins: number) => {
   const safe = Math.max(0, Math.round(mins || 0));
@@ -262,14 +240,6 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
 
   // Interactive bar selection state for touch-to-inspect tooltip
   const [selectedBarIndex, setSelectedBarIndex] = useState<number | null>(null);
-  const [chartType, setChartType] = useState<'BAR' | 'LINE'>('BAR');
-  const [isDeviceActive, setIsDeviceActive] = useState<boolean>(
-    Boolean((device as any)?.isActive),
-  );
-  const [currentAppPackage, setCurrentAppPackage] = useState<string | null>(
-    (device as any)?.currentAppPackage || null,
-  );
-  const dhakaDateRef = useRef<string>(getDhakaDateKey());
 
   const [loading, setLoading] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -537,50 +507,6 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     return () => sub.remove();
   }, [fetchAppUsageDetails]);
 
-  // 1-second real-time ticking clock + Bangladesh (Asia/Dhaka) 12:00 AM reset
-  useEffect(() => {
-    if (selectedTab !== 'TODAY') return;
-    const secondTicker = setInterval(() => {
-      const nowDhaka = getDhakaDateKey();
-      if (nowDhaka !== dhakaDateRef.current) {
-        dhakaDateRef.current = nowDhaka;
-        setUsageData(prev => ({
-          ...prev,
-          totalMinutes: 0,
-          totalSeconds: 0,
-          launchCount: 0,
-          sessions: [],
-          hourlyBreakdown: DEFAULT_HOURLY_SLOTS,
-        }));
-        fetchAppUsageDetails(false, true);
-        return;
-      }
-      if (
-        isFocusedRef.current &&
-        AppState.currentState === 'active' &&
-        isDeviceActive &&
-        currentAppPackage === app.packageName
-      ) {
-        setUsageData(prev => {
-          const nextSecs =
-            (prev.totalSeconds ?? prev.totalMinutes * 60) + 1;
-          return {
-            ...prev,
-            totalSeconds: nextSecs,
-            totalMinutes: Math.floor(nextSecs / 60),
-          };
-        });
-      }
-    }, 1000);
-    return () => clearInterval(secondTicker);
-  }, [
-    selectedTab,
-    isDeviceActive,
-    currentAppPackage,
-    app.packageName,
-    fetchAppUsageDetails,
-  ]);
-
   // 10-second live sync / fallback pull for TODAY tab while screen is active
   useEffect(() => {
     if (selectedTab !== 'TODAY') return;
@@ -622,18 +548,10 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
 
     const handleUsageSynced = (payload: {
       deviceId?: string;
-      todayDate?: string;
-      currentAppPackage?: string | null;
       todayUsageByPackage?: Record<string, number>;
       todayUsageSecondsByPackage?: Record<string, number>;
     }) => {
       if (payload?.deviceId === device.id) {
-        if (payload?.todayDate && payload.todayDate !== dhakaDateRef.current) {
-          dhakaDateRef.current = payload.todayDate;
-        }
-        if (payload?.currentAppPackage !== undefined) {
-          setCurrentAppPackage(payload.currentAppPackage || null);
-        }
         if (selectedTab === 'TODAY') {
           const liveSecs =
             payload?.todayUsageSecondsByPackage?.[app.packageName];
@@ -647,26 +565,6 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
           lastSyncedAtRef.current = Date.now();
           fetchAppUsageDetails(false, true);
         }
-      }
-    };
-
-    const handleDeviceStatus = (payload: any) => {
-      if (payload?.deviceId !== device.id) return;
-      if (typeof payload.isActive === 'boolean') {
-        setIsDeviceActive(payload.isActive);
-      }
-    };
-
-    const handleFamilySync = (payload: any) => {
-      const matched = Array.isArray(payload?.devices)
-        ? payload.devices.find((d: any) => d.id === device.id)
-        : null;
-      if (!matched) return;
-      if (typeof matched.isActive === 'boolean') {
-        setIsDeviceActive(matched.isActive);
-      }
-      if (matched.currentAppPackage !== undefined) {
-        setCurrentAppPackage(matched.currentAppPackage || null);
       }
     };
 
@@ -751,8 +649,6 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
     socket.on('connect', handleSocketConnect);
     socket.on('disconnect', handleSocketDisconnect);
     socket.on('parent:usage_synced', handleUsageSynced);
-    socket.on('device:status', handleDeviceStatus);
-    socket.on('family:sync', handleFamilySync);
     socket.on('parent:apps_updated', handleAppsUpdated);
     socket.on('parent:permission_request', handleIncomingPermissionRequest);
     socket.on(
@@ -764,8 +660,6 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
       socket.off('connect', handleSocketConnect);
       socket.off('disconnect', handleSocketDisconnect);
       socket.off('parent:usage_synced', handleUsageSynced);
-      socket.off('device:status', handleDeviceStatus);
-      socket.off('family:sync', handleFamilySync);
       socket.off('parent:apps_updated', handleAppsUpdated);
       socket.off('parent:permission_request', handleIncomingPermissionRequest);
       socket.off(
@@ -1742,136 +1636,21 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
             </View>
           )}
 
-          {/* Chart Type Toggle (Bar / Trend) + Interactive Selected Bar Tooltip Banner */}
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              marginBottom: 10,
-              gap: 8,
-            }}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Activity size={14} color="#2563EB" />
-              <Text
-                style={{
-                  fontSize: rFont(12, screenWidth),
-                  fontWeight: '700',
-                  color: '#334155',
-                }}
-              >
-                {selectedTab === '30D' || selectedTab === '7D'
-                  ? 'Daily Usage Breakdown'
-                  : 'Hourly Usage Breakdown'}
-              </Text>
-              {selectedTab === 'TODAY' &&
-                isDeviceActive &&
-                currentAppPackage === app.packageName && (
-                  <View
-                    style={{
-                      backgroundColor: '#DCFCE7',
-                      paddingHorizontal: 7,
-                      paddingVertical: 2,
-                      borderRadius: 999,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: rFont(10, screenWidth),
-                        fontWeight: '800',
-                        color: '#15803D',
-                      }}
-                    >
-                      ● LIVE
-                    </Text>
-                  </View>
-                )}
-            </View>
-
-            <View
-              style={{
-                flexDirection: 'row',
-                backgroundColor: '#F1F5F9',
-                borderRadius: 10,
-                padding: 3,
-                gap: 2,
-              }}
-            >
-              <TouchableOpacity
-                onPress={() => setChartType('BAR')}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 4,
-                  paddingHorizontal: 9,
-                  paddingVertical: 4,
-                  borderRadius: 8,
-                  backgroundColor:
-                    chartType === 'BAR' ? '#FFFFFF' : 'transparent',
-                }}
-              >
-                <BarChart3
-                  size={13}
-                  color={chartType === 'BAR' ? '#2563EB' : '#64748B'}
-                />
-                <Text
-                  style={{
-                    fontSize: rFont(11, screenWidth),
-                    fontWeight: '700',
-                    color: chartType === 'BAR' ? '#2563EB' : '#64748B',
-                  }}
-                >
-                  Bar
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => setChartType('LINE')}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 4,
-                  paddingHorizontal: 9,
-                  paddingVertical: 4,
-                  borderRadius: 8,
-                  backgroundColor:
-                    chartType === 'LINE' ? '#FFFFFF' : 'transparent',
-                }}
-              >
-                <TrendingUp
-                  size={13}
-                  color={chartType === 'LINE' ? '#2563EB' : '#64748B'}
-                />
-                <Text
-                  style={{
-                    fontSize: rFont(11, screenWidth),
-                    fontWeight: '700',
-                    color: chartType === 'LINE' ? '#2563EB' : '#64748B',
-                  }}
-                >
-                  Trend
-                </Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-
+          {/* Interactive Selected Bar Tooltip Banner */}
           <View style={styles.interactiveTooltipBar}>
             {selectedSlotPoint ? (
               <View style={styles.tooltipActiveRow}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                  <Clock size={13} color="#1E40AF" />
-                  <Text
-                    style={[
-                      styles.tooltipTitle,
-                      { fontSize: rFont(12, screenWidth) },
-                    ]}
-                  >
-                    {selectedSlotPoint.label} Window:{' '}
-                    <Text style={{ fontWeight: '800', color: '#1E40AF' }}>
-                      {formatDuration(selectedSlotPoint.minutes)}
-                    </Text>
+                <Text
+                  style={[
+                    styles.tooltipTitle,
+                    { fontSize: rFont(12, screenWidth) },
+                  ]}
+                >
+                  🕒 {selectedSlotPoint.label} Window:{' '}
+                  <Text style={{ fontWeight: '800', color: '#1E40AF' }}>
+                    {formatDuration(selectedSlotPoint.minutes)}
                   </Text>
-                </View>
+                </Text>
                 <Text
                   style={[
                     styles.tooltipShare,
@@ -1887,21 +1666,18 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
                 </Text>
               </View>
             ) : (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Flame size={13} color="#D97706" />
-                <Text
-                  style={[
-                    styles.tooltipHintText,
-                    { fontSize: rFont(11.5, screenWidth) },
-                  ]}
-                >
-                  Tap any {chartType === 'BAR' ? 'bar' : 'point'} below to inspect{' '}
-                  {selectedTab === '30D' || selectedTab === '7D'
-                    ? 'daily'
-                    : 'hourly'}{' '}
-                  usage
-                </Text>
-              </View>
+              <Text
+                style={[
+                  styles.tooltipHintText,
+                  { fontSize: rFont(11.5, screenWidth) },
+                ]}
+              >
+                💡 Tap any bar below to inspect{' '}
+                {selectedTab === '30D' || selectedTab === '7D'
+                  ? 'daily'
+                  : 'hourly'}{' '}
+                usage details
+              </Text>
             )}
           </View>
 
@@ -1912,130 +1688,154 @@ const AppDetailUsageScreen: React.FC<Props> = ({ route, navigation }) => {
               <ActivityIndicator color="#2563EB" />
             </View>
           ) : (
-            <View style={{ paddingTop: 10, paddingBottom: 4 }}>
-              {chartType === 'BAR' ? (
-                <BarChart
-                  data={chartPoints.map((point, idx) => {
-                    const isPeak =
-                      point.minutes > 0 && idx === peakSlotInfo.maxIdx;
-                    const isSelected = selectedBarIndex === idx;
-                    const frontColor =
-                      point.minutes <= 0
-                        ? '#E2E8F0'
-                        : isSelected
-                          ? '#1D4ED8'
-                          : isPeak
-                            ? '#F59E0B'
-                            : '#3B82F6';
-                    return {
-                      value: point.minutes,
-                      label: point.label,
-                      frontColor,
-                      onPress: () =>
-                        setSelectedBarIndex(prev => (prev === idx ? null : idx)),
-                      topLabelComponent: () =>
-                        point.minutes > 0 ? (
-                          <Text
-                            style={{
-                              fontSize: rFont(9, screenWidth),
-                              fontWeight: isPeak || isSelected ? '800' : '600',
-                              color: isPeak
-                                ? '#D97706'
-                                : isSelected
-                                  ? '#1D4ED8'
-                                  : '#475569',
-                              marginBottom: 2,
-                            }}
-                            numberOfLines={1}
-                          >
-                            {point.minutes}m
-                          </Text>
-                        ) : null,
-                    };
-                  })}
-                  width={Math.max(220, screenWidth - 96)}
-                  height={rScale(145, screenWidth)}
-                  barWidth={
-                    selectedTab === '30D'
-                      ? 18
-                      : selectedTab === '7D'
-                        ? 26
-                        : Math.max(22, Math.floor((screenWidth - 140) / Math.max(chartPoints.length, 6)) - 10)
-                  }
-                  spacing={selectedTab === '30D' ? 14 : 16}
-                  initialSpacing={10}
-                  roundedTop
-                  roundedBottom={false}
-                  noOfSections={3}
-                  maxValue={Math.max(10, maxChartMinutes)}
-                  yAxisThickness={0}
-                  xAxisThickness={1}
-                  xAxisColor="#E2E8F0"
-                  rulesType="dashed"
-                  rulesColor="#E2E8F0"
-                  yAxisTextStyle={{
-                    fontSize: rFont(10, screenWidth),
-                    color: '#64748B',
-                  }}
-                  xAxisLabelTextStyle={{
-                    fontSize: rFont(isSmallScreen ? 8.5 : 10, screenWidth),
-                    color: '#64748B',
-                    fontWeight: '600',
-                  }}
-                  formatYLabel={val => `${Math.round(Number(val))}m`}
-                  isAnimated
-                  animationDuration={350}
-                />
-              ) : (
-                <LineChart
-                  data={chartPoints.map((point, idx) => ({
-                    value: point.minutes,
-                    label: point.label,
-                    dataPointColor:
-                      idx === peakSlotInfo.maxIdx && point.minutes > 0
-                        ? '#F59E0B'
-                        : '#2563EB',
-                    onPress: () =>
-                      setSelectedBarIndex(prev => (prev === idx ? null : idx)),
-                  }))}
-                  width={Math.max(220, screenWidth - 96)}
-                  height={rScale(145, screenWidth)}
-                  spacing={
-                    selectedTab === '30D'
-                      ? 28
-                      : Math.max(36, Math.floor((screenWidth - 110) / Math.max(chartPoints.length, 5)))
-                  }
-                  initialSpacing={16}
-                  color="#2563EB"
-                  thickness={2.5}
-                  areaChart
-                  startFillColor="rgba(59, 130, 246, 0.24)"
-                  endFillColor="rgba(59, 130, 246, 0.02)"
-                  startOpacity={0.9}
-                  endOpacity={0.1}
-                  dataPointsRadius={4}
-                  noOfSections={3}
-                  maxValue={Math.max(10, maxChartMinutes)}
-                  yAxisThickness={0}
-                  xAxisThickness={1}
-                  xAxisColor="#E2E8F0"
-                  rulesType="dashed"
-                  rulesColor="#E2E8F0"
-                  yAxisTextStyle={{
-                    fontSize: rFont(10, screenWidth),
-                    color: '#64748B',
-                  }}
-                  xAxisLabelTextStyle={{
-                    fontSize: rFont(isSmallScreen ? 8.5 : 10, screenWidth),
-                    color: '#64748B',
-                    fontWeight: '600',
-                  }}
-                  formatYLabel={val => `${Math.round(Number(val))}m`}
-                  curved
-                  isAnimated
-                  animationDuration={350}
-                />
-              )}
+            <View
+              style={[
+                styles.chartContainer,
+                { height: rScale(170, screenWidth) },
+              ]}
+            >
+              <View style={styles.yAxisColumn}>
+                <Text
+                  style={[
+                    styles.axisLabel,
+                    { fontSize: rFont(10.5, screenWidth) },
+                  ]}
+                >
+                  {maxChartMinutes}m
+                </Text>
+                <Text
+                  style={[
+                    styles.axisLabel,
+                    { fontSize: rFont(10.5, screenWidth) },
+                  ]}
+                >
+                  {Math.round(maxChartMinutes / 2)}m
+                </Text>
+                <Text
+                  style={[
+                    styles.axisLabel,
+                    { fontSize: rFont(10.5, screenWidth) },
+                  ]}
+                >
+                  0m
+                </Text>
+              </View>
+
+              <ScrollView
+                horizontal={selectedTab === '30D'}
+                showsHorizontalScrollIndicator={selectedTab === '30D'}
+                contentContainerStyle={[
+                  styles.barsArea,
+                  selectedTab === '30D' && {
+                    width: Math.max(screenWidth - 96, chartPoints.length * 42),
+                    flex: 0,
+                  },
+                ]}
+                style={selectedTab === '30D' ? { flex: 1 } : { flex: 1 }}
+              >
+                {/* Subtle Horizontal Dashed Reference Lines */}
+                <View style={[styles.gridLine, { top: 18 }]} />
+                <View style={[styles.gridLine, { top: '52%' }]} />
+                <View style={[styles.gridLine, { bottom: 22 }]} />
+
+                {chartPoints.map((point, idx) => {
+                  const heightPercent = Math.min(
+                    100,
+                    Math.round((point.minutes / maxChartMinutes) * 100),
+                  );
+                  const isPeak =
+                    point.minutes > 0 && idx === peakSlotInfo.maxIdx;
+                  const isSelected = selectedBarIndex === idx;
+
+                  const barColor =
+                    point.minutes <= 0
+                      ? '#E5E7EB'
+                      : isSelected
+                      ? '#1D4ED8'
+                      : isPeak
+                      ? '#F59E0B'
+                      : heightPercent >= 60
+                      ? '#2563EB'
+                      : '#60A5FA';
+
+                  return (
+                    <TouchableOpacity
+                      key={idx}
+                      activeOpacity={0.75}
+                      onPress={() =>
+                        setSelectedBarIndex(prev => (prev === idx ? null : idx))
+                      }
+                      style={[
+                        styles.barColumn,
+                        isSelected && styles.barColumnSelected,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.barTopValue,
+                          {
+                            fontSize: rFont(9.5, screenWidth),
+                            color: isPeak
+                              ? '#D97706'
+                              : isSelected
+                              ? '#1D4ED8'
+                              : '#4B5563',
+                            fontWeight: isPeak || isSelected ? '800' : '600',
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {isPeak
+                          ? `🔥${point.minutes}m`
+                          : point.minutes > 0
+                          ? `${point.minutes}m`
+                          : ''}
+                      </Text>
+                      <View
+                        style={[
+                          styles.barTrack,
+                          {
+                            width: barWidth,
+                            height: rScale(112, screenWidth),
+                            borderRadius: barWidth / 2,
+                            backgroundColor: isSelected ? '#DBEAFE' : '#F3F4F6',
+                          },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.barFill,
+                            {
+                              height: `${Math.max(
+                                heightPercent,
+                                point.minutes > 0 ? 8 : 3,
+                              )}%`,
+                              backgroundColor: barColor,
+                              borderRadius: barWidth / 2,
+                            },
+                          ]}
+                        />
+                      </View>
+                      <Text
+                        style={[
+                          styles.xAxisLabel,
+                          {
+                            fontSize: rFont(
+                              isSmallScreen ? 8.5 : 10,
+                              screenWidth,
+                            ),
+                            color: isSelected ? '#1D4ED8' : '#6B7280',
+                            fontWeight: isSelected ? '800' : '500',
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {point.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
             </View>
           )}
 

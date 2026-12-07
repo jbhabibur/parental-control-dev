@@ -269,7 +269,7 @@ class MonitorForegroundService : Service() {
                 }
             } catch (_: Exception) {
             }
-        }, 2L, 5L, TimeUnit.SECONDS)
+        }, 3L, 10L, TimeUnit.SECONDS)
 
         // Fast 4-second poller for Parent Remote Camera / Screen Mirroring commands
         scheduler.scheduleAtFixedRate({

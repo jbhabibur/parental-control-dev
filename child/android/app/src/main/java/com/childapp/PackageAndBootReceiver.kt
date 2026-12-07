@@ -50,7 +50,6 @@ class PackageAndBootReceiver : BroadcastReceiver() {
                 val addedPkg = intent.data?.schemeSpecificPart ?: return
                 if (!isReplacing && addedPkg.isNotBlank()) {
                     ioExecutor.execute {
-                        AppBlockerAccessibilityService.instance?.onApprovedPackageInstalled(addedPkg)
                         PolicyStore.markNewlyInstalledPackageBlocked(context, addedPkg)
                         PolicyStore.enforceUninstallProtectionForSinglePackage(context, addedPkg)
                         MonitorForegroundService.triggerAppsSyncNow(context)

@@ -24,7 +24,6 @@ import {
   respondToPermissionRequest,
   getPermissionRequests,
   reportUninstallCompleted,
-  searchPlayStoreApps,
 } from "../controllers/permission-request.controller.js";
 import { protectParent } from "../middlewares/auth.middleware.js";
 
@@ -71,7 +70,6 @@ deviceRouter.post("/verify-lock-pin", verifyChildLockPin);
 // ==========================================
 
 // Child sends permission / uninstall request -> saves to DB + alerts parent_${parentId}
-deviceRouter.get("/playstore-search", searchPlayStoreApps);
 deviceRouter.post("/permission-request", createPermissionRequest);
 
 // Child native PackageAndBootReceiver confirms package removal -> marks request COMPLETED

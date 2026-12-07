@@ -157,19 +157,11 @@ export default function DeviceMetaInfoScreen({ route, navigation }: Props) {
             ],
             [
               'App Install Mode',
-              device.installMode === 'ALLOW_ALL'
-                ? 'Allow All'
-                : device.installMode === 'APPROVAL_REQUIRED'
-                  ? 'Ask Parent'
-                  : 'Block All',
+              device.installMode === 'ALLOW_ALL' ? 'Allow All' : 'Block All',
             ],
             [
               'App Uninstall Mode',
-              device.uninstallMode === 'ALLOW_ALL'
-                ? 'Allow All'
-                : device.uninstallMode === 'APPROVAL_REQUIRED'
-                  ? 'Ask Parent'
-                  : 'Block All',
+              device.uninstallMode === 'ALLOW_ALL' ? 'Allow All' : 'Block All',
             ],
             [
               'Gallery Delete Guard',

@@ -1,6 +1,5 @@
 import React, { useMemo, useState, useEffect, useCallback } from 'react';
 import {
-  ScrollView,
   View,
   Text,
   Image,
@@ -12,8 +11,6 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
-  Platform,
-  ToastAndroid,
   useWindowDimensions,
   PixelRatio,
 } from 'react-native';
@@ -23,26 +20,11 @@ import {
 } from 'react-native-safe-area-context';
 import * as Keychain from 'react-native-keychain';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import {
-  ArrowLeft,
-  Bell,
-  Download,
-  Globe,
-  Shield,
-  Smartphone,
-} from 'lucide-react-native';
 import type { RootStackParamList } from '../navigation/AppNavigator';
 import apiClient from '../api/client';
 import { socket } from '../services/socketService';
-import { useTheme } from '../theme/theme';
 
-export type AlertCategory =
-  | 'all'
-  | 'app_access'
-  | 'website'
-  | 'install_uninstall'
-  | 'device'
-  | 'permissions';
+export type AlertCategory = 'all' | 'device' | 'permissions';
 
 export type AppPermissionRequestType =
   | 'APP_INSTALL'
@@ -68,14 +50,13 @@ export interface BackendPermissionRequest {
   status: PermissionRequestStatus;
   approvalType?: 'TEMPORARY' | 'PERMANENT' | null;
   approvedDurationMinutes?: number | null;
-  approvalPin?: string | null;
   expiresAt?: string | null;
   createdAt: string;
 }
 
 export interface UnifiedAlertItem {
   id: string;
-  category: 'device' | 'permissions';
+  category: Exclude<AlertCategory, 'all'>;
   title: string;
   description: string;
   deviceName: string;
@@ -89,7 +70,6 @@ export interface UnifiedAlertItem {
   requestStatus?: PermissionRequestStatus;
   approvalType?: 'TEMPORARY' | 'PERMANENT' | null;
   approvedDurationMinutes?: number | null;
-  approvalPin?: string | null;
   expiresAt?: string | null;
 }
 
@@ -173,7 +153,6 @@ const formatRelativeTime = (isoDate?: string): string => {
 const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const { theme, themeMode } = useTheme();
 
   // Responsive breakpoints
   const isSmallScreen = screenWidth < 360;
@@ -426,12 +405,6 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
       requestStatus: req.status,
       approvalType: req.approvalType,
       approvedDurationMinutes: req.approvedDurationMinutes,
-      approvalPin:
-        req.approvalPin ||
-        (typeof (req as any).parentNote === 'string' &&
-        (req as any).parentNote.startsWith('PIN:')
-          ? (req as any).parentNote.slice(4)
-          : null),
       expiresAt: req.expiresAt,
     }));
   }, [permissionRequests, resolvedDeviceName, iconByPackage]);
@@ -447,25 +420,12 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
 
   const counts = useMemo(() => {
     const unreadDevice = deviceEvents.filter(item => !item.isRead).length;
-    const pendingAppAccess = permissionRequests.filter(
-      req => req.status === 'PENDING' && req.type === 'APP_ACCESS',
+    const pendingPermissions = permissionRequests.filter(
+      req => req.status === 'PENDING',
     ).length;
-    const pendingWebsite = permissionRequests.filter(
-      req => req.status === 'PENDING' && req.type === 'WEBSITE_ACCESS',
-    ).length;
-    const pendingInstallUninstall = permissionRequests.filter(
-      req =>
-        req.status === 'PENDING' &&
-        (req.type === 'APP_INSTALL' || req.type === 'APP_UNINSTALL'),
-    ).length;
-    const pendingPermissions =
-      pendingAppAccess + pendingWebsite + pendingInstallUninstall;
 
     return {
       all: unreadDevice + pendingPermissions,
-      app_access: pendingAppAccess,
-      website: pendingWebsite,
-      install_uninstall: pendingInstallUninstall,
       device: unreadDevice,
       permissions: pendingPermissions,
     };
@@ -477,21 +437,6 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
 
   const visibleItems = useMemo(() => {
     if (activeTab === 'all') return allItems;
-    if (activeTab === 'app_access') {
-      return permissionAlertItems.filter(i => i.requestType === 'APP_ACCESS');
-    }
-    if (activeTab === 'website') {
-      return permissionAlertItems.filter(
-        i => i.requestType === 'WEBSITE_ACCESS',
-      );
-    }
-    if (activeTab === 'install_uninstall') {
-      return permissionAlertItems.filter(
-        i =>
-          i.requestType === 'APP_INSTALL' ||
-          i.requestType === 'APP_UNINSTALL',
-      );
-    }
     if (activeTab === 'permissions') return permissionAlertItems;
     return deviceEvents;
   }, [activeTab, allItems, permissionAlertItems, deviceEvents]);
@@ -535,27 +480,6 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
       if (response.data?.success) {
         setApprovalModalReqId(null);
         const updatedReq = response.data?.request;
-        const existingReq = permissionRequests.find(req => req.id === requestId);
-        const targetReq = updatedReq || existingReq;
-        const targetLabel =
-          targetReq?.appName || targetReq?.domain || targetReq?.packageName || 'Request';
-        if (Platform.OS === 'android') {
-          let toastMsg = '';
-          if (status === 'APPROVED') {
-            if (targetReq?.type === 'APP_INSTALL') {
-              toastMsg = `Approved install for ${targetLabel} (${durationMinutes}m). Child will open store.`;
-            } else if (targetReq?.type === 'APP_UNINSTALL') {
-              toastMsg = `Approved uninstall for ${targetLabel} (${durationMinutes}m). Child will prompt uninstall.`;
-            } else if (approvalType === 'PERMANENT') {
-              toastMsg = `Permanently approved ${targetLabel}.`;
-            } else {
-              toastMsg = `Approved ${targetLabel} for ${durationMinutes}m.`;
-            }
-          } else {
-            toastMsg = `Rejected request for ${targetLabel}.`;
-          }
-          ToastAndroid.show(toastMsg, ToastAndroid.SHORT);
-        }
         setPermissionRequests(prev =>
           prev.map(req =>
             req.id === requestId
@@ -927,7 +851,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
 
           {/* Approve / Reject (or Allow / Block / Flag for WEBSITE_ACCESS) */}
           {isPendingPermission && item.requestId && (
-            false ? (
+            item.requestType === 'WEBSITE_ACCESS' ? (
               <View
                 style={[
                   styles.decisionRow,
@@ -1068,19 +992,15 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
                 activeOpacity={0.8}
                 disabled={isBusy}
                 onPress={() => {
-                  if (
-                    item.requestType === 'APP_UNINSTALL' ||
-                    item.requestType === 'APP_INSTALL'
-                  ) {
-                    // Direct Approve (15m) for install/uninstall requests (no Permanent/Temporary modal)
+                  if (item.requestType === 'APP_UNINSTALL') {
+                    // For APP_UNINSTALL, directly grant the 10-minute temporary package uninstall window
                     handleRespondToRequest(
                       item.requestId!,
                       'APPROVED',
                       'TEMPORARY',
-                      15,
+                      10,
                     );
                   } else {
-                    // APP_ACCESS block-overlay request keeps Permanent & Temporary options
                     setApprovalModalReqId(item.requestId!);
                     setSelectedApprovalType('TEMPORARY');
                     setSelectedDurationMinutes(15);
@@ -1121,14 +1041,12 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
 
   const tabs = [
     { key: 'all' as const, label: 'All', count: counts.all },
-    { key: 'app_access' as const, label: 'App Access', count: counts.app_access },
-    { key: 'website' as const, label: 'Website', count: counts.website },
-    {
-      key: 'install_uninstall' as const,
-      label: 'Install / Uninstall',
-      count: counts.install_uninstall,
-    },
     { key: 'device' as const, label: 'Device Events', count: counts.device },
+    {
+      key: 'permissions' as const,
+      label: 'App Access Requests',
+      count: counts.permissions,
+    },
   ];
 
   // ==================================================
@@ -1136,23 +1054,16 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
   // ==================================================
 
   return (
-    <SafeAreaView
-      style={[styles.container, { backgroundColor: theme.screenBg }]}
-      edges={['left', 'right']}
-    >
-      <StatusBar barStyle="light-content" />
+    <SafeAreaView style={styles.container} edges={['left', 'right']}>
+      <StatusBar barStyle="dark-content" />
 
       {/* ============================================
-          HEADER (HomeScreen Theme)
+          HEADER
       ============================================ */}
       <View
         style={[
           styles.topBar,
           {
-            backgroundColor: theme.primary,
-            borderBottomWidth: 0,
-            borderBottomLeftRadius: 18,
-            borderBottomRightRadius: 18,
             paddingTop: topInset + rScale(10, screenWidth),
             paddingBottom: rScale(14, screenWidth),
             paddingHorizontal: hPad,
@@ -1176,22 +1087,25 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
             style={[
               styles.backButton,
               {
-                backgroundColor: 'rgba(255,255,255,0.18)',
-                width: rScale(36, screenWidth),
-                height: rScale(36, screenWidth),
-                borderRadius: rScale(18, screenWidth),
+                width: rScale(38, screenWidth),
+                height: rScale(38, screenWidth),
+                borderRadius: rScale(19, screenWidth),
               },
             ]}
           >
-            <ArrowLeft size={19} color="#FFFFFF" strokeWidth={2.2} />
+            <Text
+              style={[
+                styles.backButtonText,
+                { fontSize: rFont(18, screenWidth) },
+              ]}
+            >
+              ←
+            </Text>
           </TouchableOpacity>
 
           <View style={styles.headerTextWrap}>
             <Text
-              style={[
-                styles.headerTitle,
-                { fontSize: rFont(17.5, screenWidth), color: '#FFFFFF' },
-              ]}
+              style={[styles.headerTitle, { fontSize: rFont(18, screenWidth) }]}
               numberOfLines={1}
             >
               Device Alerts
@@ -1199,14 +1113,11 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
             <Text
               style={[
                 styles.headerSubtitle,
-                {
-                  fontSize: rFont(12, screenWidth),
-                  color: 'rgba(255,255,255,0.85)',
-                },
+                { fontSize: rFont(12, screenWidth) },
               ]}
               numberOfLines={1}
             >
-              {counts.all} pending • {resolvedDeviceName}
+              {counts.all} unread • {resolvedDeviceName}
             </Text>
           </View>
 
@@ -1217,7 +1128,6 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
             style={[
               styles.readAllButton,
               {
-                backgroundColor: 'rgba(255,255,255,0.2)',
                 paddingHorizontal: rScale(12, screenWidth),
                 paddingVertical: rScale(7, screenWidth),
               },
@@ -1225,10 +1135,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
             ]}
           >
             <Text
-              style={[
-                styles.readAllText,
-                { fontSize: rFont(12, screenWidth), color: '#FFFFFF' },
-              ]}
+              style={[styles.readAllText, { fontSize: rFont(12, screenWidth) }]}
             >
               Read all
             </Text>
@@ -1237,31 +1144,22 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
       </View>
 
       {/* ============================================
-          CATEGORY FILTER TABS
+          FILTER TABS
       ============================================ */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={{ flexGrow: 0 }}
-        contentContainerStyle={[
+      <View
+        style={[
           styles.tabsContainer,
           {
             paddingHorizontal: hPad,
             paddingTop: rScale(14, screenWidth),
             paddingBottom: rScale(6, screenWidth),
+            maxWidth: contentMaxWidth,
+            alignSelf: 'center',
           },
         ]}
       >
         {tabs.map(tab => {
           const isSelected = activeTab === tab.key;
-          const iconColor = isSelected ? '#FFFFFF' : theme.textSecondary;
-          const renderTabIcon = () => {
-            if (tab.key === 'app_access') return <Shield size={13} color={iconColor} />;
-            if (tab.key === 'website') return <Globe size={13} color={iconColor} />;
-            if (tab.key === 'install_uninstall') return <Download size={13} color={iconColor} />;
-            if (tab.key === 'device') return <Smartphone size={13} color={iconColor} />;
-            return <Bell size={13} color={iconColor} />;
-          };
 
           return (
             <TouchableOpacity
@@ -1271,24 +1169,22 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
               style={[
                 styles.tab,
                 {
-                  backgroundColor: isSelected ? theme.primary : theme.cardBg,
-                  borderColor: isSelected ? theme.primary : theme.border,
                   paddingHorizontal: rScale(
                     isSmallScreen ? 10 : 13,
                     screenWidth,
                   ),
                   paddingVertical: rScale(8, screenWidth),
                 },
+                isSelected && styles.tabSelected,
               ]}
             >
-              {renderTabIcon()}
               <Text
                 style={[
                   styles.tabText,
                   {
                     fontSize: rFont(isSmallScreen ? 12 : 13, screenWidth),
-                    color: isSelected ? '#FFFFFF' : theme.textPrimary,
                   },
+                  isSelected && styles.tabTextSelected,
                 ]}
                 numberOfLines={1}
               >
@@ -1299,22 +1195,14 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
                 <View
                   style={[
                     styles.countBadge,
-                    {
-                      backgroundColor: isSelected
-                        ? 'rgba(255,255,255,0.24)'
-                        : themeMode === 'dark'
-                          ? theme.surfaceElevated
-                          : '#EFF6FF',
-                    },
+                    isSelected && styles.countBadgeSelected,
                   ]}
                 >
                   <Text
                     style={[
                       styles.countBadgeText,
-                      {
-                        fontSize: rFont(11, screenWidth),
-                        color: isSelected ? '#FFFFFF' : theme.primary,
-                      },
+                      { fontSize: rFont(11, screenWidth) },
+                      isSelected && styles.countBadgeTextSelected,
                     ]}
                   >
                     {tab.count}
@@ -1324,7 +1212,7 @@ const DeviceAlertsScreen: React.FC<Props> = ({ navigation, route }) => {
             </TouchableOpacity>
           );
         })}
-      </ScrollView>
+      </View>
 
       {/* ============================================
           SUB HEADER

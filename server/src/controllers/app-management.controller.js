@@ -146,7 +146,7 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
         orderBy: { appName: "asc" },
       }),
       prisma.appLimitRule.findMany({
-        where: { childDeviceId: device.id },
+        where: { childDeviceId: device.id, isActive: true },
         orderBy: { createdAt: "desc" },
       }),
       prisma.permissionRequest.findMany({
@@ -159,10 +159,7 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
         select: {
           type: true,
           packageName: true,
-          appName: true,
           status: true,
-          expiresAt: true,
-          parentNote: true,
           respondedAt: true,
           createdAt: true,
         },
@@ -171,23 +168,10 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
 
     const latestStatusByPkg = new Map();
     const uninstallRequestStatusByPkg = {};
-    const installUnlocks = {};
     let installRequestStatus = null;
-    const nowMs = Date.now();
     for (const r of recentReqs) {
       if (r.type === "APP_INSTALL") {
         if (!installRequestStatus) installRequestStatus = r.status;
-        if (r.status === "APPROVED" && r.expiresAt) {
-          const expMs = new Date(r.expiresAt).getTime();
-          if (Number.isFinite(expMs) && expMs > nowMs) {
-            if (r.packageName && r.packageName !== "com.android.vending") {
-              installUnlocks[r.packageName] = expMs;
-            }
-            if (r.appName) {
-              installUnlocks[String(r.appName).trim().toLowerCase()] = expMs;
-            }
-          }
-        }
         continue;
       }
       if (!r.packageName) continue;
@@ -235,21 +219,13 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
     const isInstallUnlockedNow = installUnlockUntilMs > Date.now();
 
     const normInstallMode =
-      device.installMode === "ALLOW_ALL" ||
-      device.installMode === "APPROVAL_REQUIRED" ||
-      device.installMode === "BLOCK_ALL"
-        ? device.installMode
-        : device.allowAppInstall
-          ? "ALLOW_ALL"
-          : "BLOCK_ALL";
+      device.installMode === "ALLOW_ALL" || (!device.installMode && device.allowAppInstall)
+        ? "ALLOW_ALL"
+        : "BLOCK_ALL";
     const normUninstallMode =
-      device.uninstallMode === "ALLOW_ALL" ||
-      device.uninstallMode === "APPROVAL_REQUIRED" ||
-      device.uninstallMode === "BLOCK_ALL"
-        ? device.uninstallMode
-        : device.allowUninstall
-          ? "ALLOW_ALL"
-          : "BLOCK_ALL";
+      device.uninstallMode === "ALLOW_ALL" || (!device.uninstallMode && device.allowUninstall)
+        ? "ALLOW_ALL"
+        : "BLOCK_ALL";
 
     const policyPayload = {
       deviceId: device.id,
@@ -263,9 +239,8 @@ export const getChildPolicyByHardwareId = async (req, res, next) => {
       allowUninstall: normUninstallMode === "ALLOW_ALL",
       installMode: normInstallMode,
       uninstallMode: normUninstallMode,
-      installUnlockUntilMs: isInstallUnlockedNow ? installUnlockUntilMs : 0,
-      installRequestStatus,
-      installUnlocks,
+      installUnlockUntilMs: 0,
+      installRequestStatus: null,
       isDeviceOwner: Boolean(device.isDeviceOwner),
       apps: enrichedApps,
       systemProtectedPackages,
@@ -321,13 +296,22 @@ export const getDeviceAppManagement = async (req, res, next) => {
 
     await expireTemporaryAppUnlocks();
 
+    const cached = await getCachedPolicyByDeviceId(device.id);
+    if (cached && Array.isArray(cached.apps)) {
+      return res.status(200).json({
+        success: true,
+        cached: true,
+        data: cached,
+      });
+    }
+
     const [apps, appLimitRules] = await Promise.all([
       prisma.childApp.findMany({
         where: { childDeviceId: device.id, isInstalled: true },
         orderBy: { appName: "asc" },
       }),
       prisma.appLimitRule.findMany({
-        where: { childDeviceId: device.id },
+        where: { childDeviceId: device.id, isActive: true },
         orderBy: { createdAt: "desc" },
       }),
     ]);
@@ -346,21 +330,13 @@ export const getDeviceAppManagement = async (req, res, next) => {
     } = computeEffectiveAppLists(apps, appLimitRules);
 
     const normInstallMode =
-      device.installMode === "ALLOW_ALL" ||
-      device.installMode === "APPROVAL_REQUIRED" ||
-      device.installMode === "BLOCK_ALL"
-        ? device.installMode
-        : device.allowAppInstall
-          ? "ALLOW_ALL"
-          : "BLOCK_ALL";
+      device.installMode === "ALLOW_ALL" || (!device.installMode && device.allowAppInstall)
+        ? "ALLOW_ALL"
+        : "BLOCK_ALL";
     const normUninstallMode =
-      device.uninstallMode === "ALLOW_ALL" ||
-      device.uninstallMode === "APPROVAL_REQUIRED" ||
-      device.uninstallMode === "BLOCK_ALL"
-        ? device.uninstallMode
-        : device.allowUninstall
-          ? "ALLOW_ALL"
-          : "BLOCK_ALL";
+      device.uninstallMode === "ALLOW_ALL" || (!device.uninstallMode && device.allowUninstall)
+        ? "ALLOW_ALL"
+        : "BLOCK_ALL";
 
     const payload = {
       deviceId: device.id,
@@ -853,9 +829,6 @@ export const updateBlockedApps = async (req, res, next) => {
 
     const targetBlockedPackages = blockedPackages.filter(
       (pkg) => validNonExemptPackages.has(pkg) && !alwaysAllowedSet.has(pkg),
-    );
-    const conflictingAlwaysAllowed = blockedPackages.filter((pkg) =>
-      alwaysAllowedSet.has(pkg),
     );
 
     if (
@@ -1689,9 +1662,11 @@ export const updateProtectionModes = async (req, res, next) => {
     const { deviceId } = req.params;
     const { installMode, uninstallMode } = req.body;
 
-    const validModes = ["ALLOW_ALL", "APPROVAL_REQUIRED", "BLOCK_ALL"];
-    const normalizedInstall = installMode;
-    const normalizedUninstall = uninstallMode;
+    const validModes = ["ALLOW_ALL", "BLOCK_ALL"];
+    const normalizedInstall =
+      installMode === "APPROVAL_REQUIRED" ? "BLOCK_ALL" : installMode;
+    const normalizedUninstall =
+      uninstallMode === "APPROVAL_REQUIRED" ? "BLOCK_ALL" : uninstallMode;
 
     if (normalizedInstall && !validModes.includes(normalizedInstall)) {
       return res.status(400).json({
@@ -1715,18 +1690,10 @@ export const updateProtectionModes = async (req, res, next) => {
 
     const nextInstallMode =
       normalizedInstall ||
-      (device.installMode && validModes.includes(device.installMode)
-        ? device.installMode
-        : device.allowAppInstall
-          ? "ALLOW_ALL"
-          : "BLOCK_ALL");
+      (device.installMode === "ALLOW_ALL" ? "ALLOW_ALL" : "BLOCK_ALL");
     const nextUninstallMode =
       normalizedUninstall ||
-      (device.uninstallMode && validModes.includes(device.uninstallMode)
-        ? device.uninstallMode
-        : device.allowUninstall
-          ? "ALLOW_ALL"
-          : "BLOCK_ALL");
+      (device.uninstallMode === "ALLOW_ALL" ? "ALLOW_ALL" : "BLOCK_ALL");
 
     await prisma.$transaction(async (tx) => {
       await tx.childDevice.update({
@@ -1736,22 +1703,11 @@ export const updateProtectionModes = async (req, res, next) => {
           uninstallMode: nextUninstallMode,
           allowAppInstall: nextInstallMode === "ALLOW_ALL",
           allowUninstall: nextUninstallMode === "ALLOW_ALL",
-          ...(nextInstallMode !== "APPROVAL_REQUIRED"
-            ? { installUnlockUntil: null }
-            : {}),
+          ...(nextInstallMode !== "ALLOW_ALL" ? { installUnlockUntil: null } : {}),
         },
       });
 
-      if (nextInstallMode === "BLOCK_ALL") {
-        await tx.permissionRequest.updateMany({
-          where: {
-            childDeviceId: device.id,
-            type: "APP_INSTALL",
-            status: { in: ["PENDING", "APPROVED"] },
-          },
-          data: { status: "EXPIRED" },
-        });
-      } else if (nextInstallMode !== "APPROVAL_REQUIRED") {
+      if (nextInstallMode !== "ALLOW_ALL") {
         await tx.permissionRequest.updateMany({
           where: {
             childDeviceId: device.id,
@@ -1762,20 +1718,7 @@ export const updateProtectionModes = async (req, res, next) => {
         });
       }
 
-      if (nextUninstallMode === "BLOCK_ALL") {
-        await tx.childApp.updateMany({
-          where: { childDeviceId: device.id },
-          data: { uninstallUnlockUntil: null },
-        });
-        await tx.permissionRequest.updateMany({
-          where: {
-            childDeviceId: device.id,
-            type: "APP_UNINSTALL",
-            status: { in: ["PENDING", "APPROVED"] },
-          },
-          data: { status: "EXPIRED" },
-        });
-      } else if (nextUninstallMode !== "APPROVAL_REQUIRED") {
+      if (nextUninstallMode !== "ALLOW_ALL") {
         // When Parent switches to BLOCK_ALL or APPROVAL_REQUIRED, reset any old temporary uninstall unlocks
         await tx.childApp.updateMany({
           where: { childDeviceId: device.id },
@@ -1795,18 +1738,6 @@ export const updateProtectionModes = async (req, res, next) => {
     let policyResult = null;
     try {
       const io = getIO();
-      // Zero-downtime lightweight push (same pattern as child:remote_control) before heavy DB policy broadcast
-      const fastModePayload = {
-        deviceId: device.id,
-        hardwareId: device.hardwareId,
-        installMode: nextInstallMode,
-        uninstallMode: nextUninstallMode,
-        allowAppInstall: nextInstallMode === "ALLOW_ALL",
-        allowUninstall: nextUninstallMode === "ALLOW_ALL",
-      };
-      io.to(`device:${device.id}`).emit("child:protection_modes", fastModePayload);
-      io.to(`child_${device.hardwareId}`).emit("child:protection_modes", fastModePayload);
-
       policyResult = await broadcastUpdatedDevicePolicies(
         io,
         device.id,

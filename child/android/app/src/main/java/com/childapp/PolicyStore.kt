@@ -80,7 +80,6 @@ object PolicyStore {
      */
     @Volatile
     var uninstallUnlocks: Map<String, Long> = emptyMap()
-    var installUnlocks: Map<String, Long> = emptyMap()
         private set
 
     /**
@@ -230,7 +229,6 @@ object PolicyStore {
 
         temporaryUnlocks = readLongMapFromPrefs(prefs, "temporaryUnlocksJson")
         uninstallUnlocks = readLongMapFromPrefs(prefs, "uninstallUnlocksJson")
-        installUnlocks = readLongMapFromPrefs(prefs, "installUnlocksJson")
         uninstallRequestStatusByPkg = readStringMapFromPrefs(prefs, "uninstallRequestStatusJson")
         pendingRequestPackages = readSetFromPrefs(prefs, "pendingRequestsJson", "pendingRequestPackages")
         rejectedRequestPackages = readSetFromPrefs(prefs, "rejectedRequestsJson", "rejectedRequestPackages")
@@ -418,24 +416,22 @@ object PolicyStore {
             }
 
             // Apply OS user restrictions for App Installation based on installMode (Independent State 1)
-            // When APPROVAL_REQUIRED has any active approved app in installUnlocks, clear OS restriction
-            // so Play Store can install that specific app while AccessibilityService guards others.
             try {
-                if (installMode == "ALLOW_ALL" || (installMode == "APPROVAL_REQUIRED" && hasAnyActiveInstallUnlock())) {
-                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_APPS)
-                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
-                } else {
+                if (!isInstallAllowedNow()) {
                     dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_APPS)
                     dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+                } else {
+                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_APPS)
+                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
                 }
 
                 // Apply OS user restrictions for App Uninstallation based on uninstallMode (Independent State 2)
-                if (uninstallMode == "ALLOW_ALL" || (uninstallMode == "APPROVAL_REQUIRED" && hasAnyActiveUninstallUnlock())) {
-                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_UNINSTALL_APPS)
-                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_APPS_CONTROL)
-                } else {
+                if (uninstallMode != "ALLOW_ALL") {
                     dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_UNINSTALL_APPS)
                     dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_APPS_CONTROL)
+                } else {
+                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_UNINSTALL_APPS)
+                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_APPS_CONTROL)
                 }
 
                 // Block configuring 3rd-party VPNs (e.g. WARP, Psiphon) when VPN/Proxy guard is active
@@ -578,7 +574,6 @@ object PolicyStore {
         allowedPackages = emptySet()
         temporaryUnlocks = emptyMap()
         uninstallUnlocks = emptyMap()
-        installUnlocks = emptyMap()
         uninstallRequestStatusByPkg = emptyMap()
         pendingRequestPackages = emptySet()
         rejectedRequestPackages = emptySet()
@@ -638,23 +633,6 @@ object PolicyStore {
             if (packageName == appCtx.packageName) return
             if (CrashSafeAppFilter.isCrashSafeApp(appCtx, packageName)) return
             if (isInstallAllowedNow()) return
-            val appLabel = try {
-                val info = appCtx.packageManager.getApplicationInfo(packageName, 0)
-                appCtx.packageManager.getApplicationLabel(info).toString()
-            } catch (_: Exception) {
-                null
-            }
-            if (isInstallAllowedForApp(packageName, appLabel)) {
-                if (!allowedPackages.contains(packageName)) {
-                    val updatedAllowed = allowedPackages.toMutableSet().apply { add(packageName) }
-                    allowedPackages = updatedAllowed
-                    appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit()
-                        .putString("allowedJson", setToJson(updatedAllowed))
-                        .apply()
-                }
-                return
-            }
             if (alwaysAllowedPackages.contains(packageName) || allowedPackages.contains(packageName)) return
 
             if (!blockedPackages.contains(packageName)) {
@@ -752,11 +730,7 @@ object PolicyStore {
         if ((pkg == "com.childapp" || pkg == "com.safebrowser") && hasServerPolicy && childDeviceId.isNotBlank()) {
             return false
         }
-        if (uninstallMode == "ALLOW_ALL") return true
-        if (uninstallMode == "APPROVAL_REQUIRED") {
-            return isTimestampActive(uninstallUnlocks[pkg])
-        }
-        return false
+        return uninstallMode == "ALLOW_ALL"
     }
 
     @Synchronized
@@ -801,7 +775,6 @@ object PolicyStore {
         rulesJson: String,
         tempUnlocksJson: String = "{}",
         uninstUnlocksJson: String = "{}",
-        instUnlocksJson: String = "{}",
         uninstStatusesJson: String = "{}",
         pendingReqs: Set<String>? = null,
         rejectedReqs: Set<String>? = null
@@ -810,20 +783,6 @@ object PolicyStore {
         val parsedTempUnlocks = parseLongMapJson(tempUnlocksJson)
             .filterKeys { !cleanAlways.contains(it) }
         val parsedUninstallUnlocks = parseLongMapJson(uninstUnlocksJson)
-        val parsedInstallUnlocks = parseLongMapJson(instUnlocksJson)
-        val nowMs = System.currentTimeMillis()
-        val mergedInstallUnlocks = parsedInstallUnlocks.toMutableMap()
-        for ((k, untilMs) in installUnlocks) {
-            if (untilMs > nowMs) {
-                mergedInstallUnlocks[k] = maxOf(mergedInstallUnlocks[k] ?: 0L, untilMs)
-            }
-        }
-        val mergedUninstallUnlocks = parsedUninstallUnlocks.toMutableMap()
-        for ((k, untilMs) in uninstallUnlocks) {
-            if (untilMs > nowMs) {
-                mergedUninstallUnlocks[k] = maxOf(mergedUninstallUnlocks[k] ?: 0L, untilMs)
-            }
-        }
         val parsedUninstallStatuses = parseStringMapJson(uninstStatusesJson)
 
         val cleanBlocked = (blocked + parsedTempUnlocks.keys)
@@ -859,27 +818,20 @@ object PolicyStore {
             }.toSet()
         }
 
-        val normInst = when (instMode) {
-            "ALLOW_ALL", "APPROVAL_REQUIRED", "BLOCK_ALL" -> instMode
-            else -> if (allowInstall) "ALLOW_ALL" else "BLOCK_ALL"
-        }
-        val normUninst = when (uninstMode) {
-            "ALLOW_ALL", "APPROVAL_REQUIRED", "BLOCK_ALL" -> uninstMode
-            else -> if (allowUninst) "ALLOW_ALL" else "BLOCK_ALL"
-        }
+        val normInst = if (instMode == "ALLOW_ALL") "ALLOW_ALL" else "BLOCK_ALL"
+        val normUninst = if (uninstMode == "ALLOW_ALL") "ALLOW_ALL" else "BLOCK_ALL"
         hasServerPolicy = true
         isDeviceLocked = isLocked
         allowAppInstall = normInst == "ALLOW_ALL"
         allowUninstall = normUninst == "ALLOW_ALL"
         installMode = normInst
-        installUnlockUntilMs = if (normInst == "APPROVAL_REQUIRED") instUnlockUntilMs else 0L
+        installUnlockUntilMs = 0L
         uninstallMode = normUninst
         alwaysAllowedPackages = cleanAlways
         blockedPackages = cleanBlocked
         allowedPackages = cleanAllowed
         temporaryUnlocks = parsedTempUnlocks
-        uninstallUnlocks = mergedUninstallUnlocks
-        installUnlocks = mergedInstallUnlocks
+        uninstallUnlocks = parsedUninstallUnlocks
         if (parsedUninstallStatuses.isNotEmpty()) {
             uninstallRequestStatusByPkg = parsedUninstallStatuses
         }
@@ -901,8 +853,7 @@ object PolicyStore {
             .putString("blockedJson", setToJson(cleanBlocked))
             .putString("allowedJson", setToJson(cleanAllowed))
             .putString("temporaryUnlocksJson", longMapToJson(parsedTempUnlocks))
-            .putString("uninstallUnlocksJson", longMapToJson(mergedUninstallUnlocks))
-            .putString("installUnlocksJson", longMapToJson(mergedInstallUnlocks))
+            .putString("uninstallUnlocksJson", longMapToJson(parsedUninstallUnlocks))
             .putString("uninstallRequestStatusJson", stringMapToJson(uninstallRequestStatusByPkg))
             .putString("pendingRequestsJson", setToJson(nextPending))
             .putString("rejectedRequestsJson", setToJson(nextRejected))
@@ -1043,7 +994,6 @@ object PolicyStore {
         }
         val tempUnlocksStr = data.optJSONObject("temporaryUnlocks")?.toString() ?: "{}"
         val uninstUnlocksStr = data.optJSONObject("uninstallUnlocks")?.toString() ?: "{}"
-        val instUnlocksStr = data.optJSONObject("installUnlocks")?.toString() ?: "{}"
         val uninstStatusesStr = data.optJSONObject("uninstallRequestStatusByPkg")?.toString() ?: "{}"
         val rulesStr = data.optJSONArray("appLimitRules")?.toString() ?: appLimitRulesJson
 
@@ -1112,7 +1062,6 @@ object PolicyStore {
             rulesJson = rulesStr,
             tempUnlocksJson = tempUnlocksStr,
             uninstUnlocksJson = uninstUnlocksStr,
-            instUnlocksJson = instUnlocksStr,
             uninstStatusesJson = uninstStatusesStr,
             pendingReqs = pendingSet,
             rejectedReqs = rejectedSet
@@ -1129,63 +1078,8 @@ object PolicyStore {
         return set
     }
 
-    fun hasAnyActiveInstallUnlock(): Boolean {
-        if (isTimestampActive(installUnlockUntilMs)) return true
-        return installUnlocks.values.any { isTimestampActive(it) }
-    }
-
-    fun hasAnyActiveUninstallUnlock(): Boolean {
-        return uninstallUnlocks.values.any { isTimestampActive(it) }
-    }
-
     fun isInstallAllowedNow(): Boolean {
-        if (installMode == "ALLOW_ALL") return true
-        return installMode == "APPROVAL_REQUIRED" && isTimestampActive(installUnlockUntilMs)
-    }
-
-    fun isInstallAllowedForApp(
-        pkg: String? = null,
-        appName: String? = null,
-        screenText: String? = null
-    ): Boolean {
-        if (installMode == "ALLOW_ALL") return true
-        if (installMode != "APPROVAL_REQUIRED") return false
-        if (isTimestampActive(installUnlockUntilMs)) return true
-        // Package name is the unique identity; fall back to exact appName only if this package
-        // was approved by label (e.g. before a PackageInstaller session existed).
-        if (!pkg.isNullOrBlank() && pkg != "com.android.vending") {
-            if (isTimestampActive(installUnlocks[pkg])) return true
-            if (installUnlocks.containsKey(pkg)) return false
-        }
-        val cleanName = appName?.trim()?.lowercase(java.util.Locale.US)
-        if (!cleanName.isNullOrBlank() && isTimestampActive(installUnlocks[cleanName])) {
-            return true
-        }
-        if (!pkg.isNullOrBlank() && pkg != "com.android.vending") {
-            return false
-        }
-        val screenLower = screenText?.lowercase(java.util.Locale.US) ?: ""
-        for ((key, untilMs) in installUnlocks) {
-            if (key.length >= 3 && isTimestampActive(untilMs)) {
-                // Strict per-app: exact name only (no "Facebook" -> "Facebook Lite" leakage).
-                if (!cleanName.isNullOrBlank() && cleanName == key) {
-                    return true
-                }
-                // Screen-text fallback only when the app label could not be resolved.
-                if (cleanName.isNullOrBlank() && screenLower.isNotBlank() && screenLower.contains(key)) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    fun isUninstallAllowedNow(pkg: String? = null): Boolean {
-        if (uninstallMode == "ALLOW_ALL") return true
-        if (uninstallMode == "APPROVAL_REQUIRED" && !pkg.isNullOrBlank()) {
-            return isUninstallUnlockedNow(pkg)
-        }
-        return false
+        return installMode == "ALLOW_ALL"
     }
 
     fun isTemporarilyUnlockedNow(pkg: String): Boolean {
@@ -1195,123 +1089,6 @@ object PolicyStore {
 
     private fun isTimestampActive(untilMs: Long?): Boolean {
         return untilMs != null && untilMs > System.currentTimeMillis()
-    }
-
-    /**
-     * Zero-downtime mode update triggered directly by child:protection_modes socket push
-     * (same pattern as applyRemoteDeviceControls for Instant Lock).
-     */
-    @Synchronized
-    fun applyProtectionModesImmediate(
-        context: Context,
-        instMode: String,
-        uninstMode: String
-    ) {
-        ensureInitialized(context)
-        val normInst = when (instMode) {
-            "ALLOW_ALL", "APPROVAL_REQUIRED", "BLOCK_ALL" -> instMode
-            else -> "BLOCK_ALL"
-        }
-        val normUninst = when (uninstMode) {
-            "ALLOW_ALL", "APPROVAL_REQUIRED", "BLOCK_ALL" -> uninstMode
-            else -> "BLOCK_ALL"
-        }
-        val prevInst = installMode
-        val prevUninst = uninstallMode
-
-        hasServerPolicy = true
-        installMode = normInst
-        uninstallMode = normUninst
-        allowAppInstall = normInst == "ALLOW_ALL"
-        allowUninstall = normUninst == "ALLOW_ALL"
-
-        if (normInst != "APPROVAL_REQUIRED") {
-            installUnlockUntilMs = 0L
-        }
-
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean("hasServerPolicy", true)
-            .putString("installMode", installMode)
-            .putString("uninstallMode", uninstallMode)
-            .putBoolean("allowAppInstall", allowAppInstall)
-            .putBoolean("allowUninstall", allowUninstall)
-            .putLong("installUnlockUntilMs", installUnlockUntilMs)
-            .apply()
-
-        if (prevInst != normInst || prevUninst != normUninst) {
-            AppBlockerAccessibilityService.instance?.showPolicyModeChangeToast(normInst, normUninst)
-        }
-        enforceUninstallProtection(context)
-    }
-
-    /**
-     * Zero-downtime per-app install/uninstall approval update triggered directly by child:install_approval socket push.
-     */
-    @Synchronized
-    fun applyInstallApprovalImmediate(
-        context: Context,
-        type: String,
-        packageName: String?,
-        appName: String?,
-        expiresAtMs: Long,
-        status: String
-    ) {
-        ensureInitialized(context)
-        val cleanPkg = packageName?.trim()?.takeIf { it.isNotBlank() && it != "com.android.vending" }
-        val cleanName = appName?.trim()?.lowercase(java.util.Locale.US)?.takeIf { it.isNotBlank() }
-        val keys = listOfNotNull(cleanPkg, cleanName)
-        if (keys.isEmpty()) return
-
-        val isInstall = type == "APP_INSTALL"
-        if (status == "APPROVED" && expiresAtMs > System.currentTimeMillis()) {
-            if (isInstall) {
-                val nextInst = installUnlocks.toMutableMap()
-                for (k in keys) {
-                    nextInst[k] = expiresAtMs
-                }
-                installUnlocks = nextInst
-                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("installUnlocksJson", longMapToJson(installUnlocks))
-                    .apply()
-                if (!cleanPkg.isNullOrBlank()) {
-                    AppBlockerAccessibilityService.instance?.armAutoInstallForApprovedPackage(cleanPkg)
-                }
-            } else {
-                val nextUninst = uninstallUnlocks.toMutableMap()
-                for (k in keys) {
-                    nextUninst[k] = expiresAtMs
-                }
-                uninstallUnlocks = nextUninst
-                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("uninstallUnlocksJson", longMapToJson(uninstallUnlocks))
-                    .apply()
-                if (!cleanPkg.isNullOrBlank()) {
-                    enforceUninstallProtectionForSinglePackage(context.applicationContext, cleanPkg)
-                    AppBlockerAccessibilityService.instance?.launchApprovedUninstallDialog(cleanPkg)
-                }
-            }
-        } else if (status == "REJECTED" || status == "EXPIRED") {
-            val nextUnlocks = (if (isInstall) installUnlocks else uninstallUnlocks).toMutableMap()
-            for (k in keys) {
-                nextUnlocks.remove(k)
-            }
-            if (isInstall) {
-                installUnlocks = nextUnlocks
-                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("installUnlocksJson", longMapToJson(installUnlocks))
-                    .apply()
-            } else {
-                uninstallUnlocks = nextUnlocks
-                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("uninstallUnlocksJson", longMapToJson(uninstallUnlocks))
-                    .apply()
-            }
-        }
     }
 
     fun hasPendingRequest(pkg: String): Boolean {
@@ -1547,59 +1324,16 @@ object PolicyStore {
             .commit()
     }
 
-    private var usageTickPersistCounter: Int = 0
-
-    @Synchronized
-    fun incrementUsageSecond(context: Context, pkg: String) {
-        if (pkg.isBlank()) return
-        ensureTodayUsageFresh(context)
-        try {
-            val secMap = JSONObject(todayUsageSecondsByPackageJson)
-            val minMap = JSONObject(todayUsageByPackageJson)
-            val nextSecs = secMap.optInt(pkg, minMap.optInt(pkg, 0) * 60) + 1
-            secMap.put(pkg, nextSecs)
-            minMap.put(pkg, nextSecs / 60)
-            todayUsageSecondsByPackageJson = secMap.toString()
-            todayUsageByPackageJson = minMap.toString()
-
-            usageTickPersistCounter++
-            if (usageTickPersistCounter >= 5) {
-                usageTickPersistCounter = 0
-                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                prefs.edit()
-                    .putString("todayUsageDate", todayUsageDate)
-                    .putString("todayUsageByPackageJson", todayUsageByPackageJson)
-                    .putString("todayUsageSecondsByPackageJson", todayUsageSecondsByPackageJson)
-                    .apply()
-            }
-        } catch (_: Exception) {
-        }
-    }
-
     @Synchronized
     fun updateTodayUsageSecondsJson(context: Context, usageSecondsJson: String) {
-        ensureTodayUsageFresh(context)
+        ensureInitialized(context)
         val currentDhaka = getCurrentDhakaDateKey()
-        val mergedSecs = try {
-            val existing = JSONObject(todayUsageSecondsByPackageJson)
-            val incoming = JSONObject(usageSecondsJson)
-            val keys = incoming.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val incVal = incoming.optInt(k, 0)
-                val curVal = existing.optInt(k, 0)
-                existing.put(k, maxOf(curVal, incVal))
-            }
-            existing.toString()
-        } catch (_: Exception) {
-            usageSecondsJson
-        }
         todayUsageDate = currentDhaka
-        todayUsageSecondsByPackageJson = mergedSecs
+        todayUsageSecondsByPackageJson = usageSecondsJson
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putString("todayUsageDate", currentDhaka)
-            .putString("todayUsageSecondsByPackageJson", mergedSecs)
+            .putString("todayUsageSecondsByPackageJson", usageSecondsJson)
             .commit()
     }
 

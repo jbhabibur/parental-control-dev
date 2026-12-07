@@ -372,26 +372,6 @@ export default function PermissionScreen({
           const errMsg =
             err?.response?.data?.message || t('bindingErrorFallbackMsg');
           if (errStatus === 400 && /expired|invalid/i.test(String(errMsg))) {
-            // If this device was already bound on the server (e.g. code used on a prior attempt),
-            // go straight to ChildHome instead of bouncing back to JoinFamily.
-            try {
-              const verifyRes = await apiClient.post('/device/verify-child', {
-                hardwareId: (await getDevicePayload()).hardwareId,
-              });
-              if (verifyRes.data?.isPaired && verifyRes.data?.child) {
-                const validToken =
-                  verifyRes.data.sessionToken || verifyRes.data.child.sessionToken || '';
-                if (validToken) {
-                  await saveChildSession(validToken, verifyRes.data.child);
-                }
-                await clearPendingBinding();
-                navigation.reset({
-                  index: 0,
-                  routes: [{ name: 'ChildHome', params: { child: verifyRes.data.child } }],
-                });
-                return;
-              }
-            } catch {}
             await clearPendingBinding();
             Alert.alert(t('bindingErrorTitle'), errMsg, [
               {
@@ -417,22 +397,6 @@ export default function PermissionScreen({
         if (!resolvedChild) {
           const localSession = await getChildSession();
           resolvedChild = localSession?.child;
-        }
-        if (!resolvedChild) {
-          try {
-            const devInfo = await getDevicePayload();
-            const verifyRes = await apiClient.post('/device/verify-child', {
-              hardwareId: devInfo.hardwareId,
-            });
-            if (verifyRes.data?.isPaired && verifyRes.data?.child) {
-              const validToken =
-                verifyRes.data.sessionToken || verifyRes.data.child.sessionToken || '';
-              if (validToken) {
-                await saveChildSession(validToken, verifyRes.data.child);
-              }
-              resolvedChild = verifyRes.data.child;
-            }
-          } catch {}
         }
         if (resolvedChild) {
           navigation.reset({

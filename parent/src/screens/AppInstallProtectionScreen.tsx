@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
@@ -6,34 +6,24 @@ import {
   ScrollView,
   RefreshControl,
   ActivityIndicator,
-  Switch,
-  StatusBar,
+  Alert,
   StyleSheet,
   useWindowDimensions,
   PixelRatio,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useFocusEffect } from '@react-navigation/native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import * as Keychain from 'react-native-keychain';
-import {
-  ArrowLeft,
-  CheckCircle2,
-  Download,
-  ShieldAlert,
-  ShieldCheck,
-  Trash2,
-} from 'lucide-react-native';
 import apiClient from '../api/client';
 import { socket } from '../services/socketService';
 import { RootStackParamList } from '../navigation/AppNavigator';
-import { useTheme } from '../theme/theme';
 import { ChildDevice, AppManagementMode } from './HomeScreen';
 
-type StrictProtectionMode = 'BLOCK_ALL' | 'APPROVAL_REQUIRED' | 'ALLOW_ALL';
+type StrictProtectionMode = 'BLOCK_ALL' | 'ALLOW_ALL';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AppInstallProtection'>;
 
+// Responsive helpers matching SignUpScreen
 const BASE_WIDTH = 375;
 
 const rScale = (size: number, screenWidth: number, factor = 0.5): number => {
@@ -41,27 +31,54 @@ const rScale = (size: number, screenWidth: number, factor = 0.5): number => {
   return size + (scaled - size) * factor;
 };
 
-const rFont = (size: number, screenWidth: number): number =>
-  Math.round(PixelRatio.roundToNearestPixel(rScale(size, screenWidth, 0.45)));
+const rFont = (size: number, screenWidth: number): number => {
+  return Math.round(
+    PixelRatio.roundToNearestPixel(rScale(size, screenWidth, 0.45)),
+  );
+};
 
 const normalizeStrictMode = (
   mode?: AppManagementMode | null,
 ): StrictProtectionMode => {
-  if (mode === 'ALLOW_ALL') return 'ALLOW_ALL';
-  if (mode === 'APPROVAL_REQUIRED') return 'APPROVAL_REQUIRED';
-  return 'BLOCK_ALL';
+  return mode === 'ALLOW_ALL' ? 'ALLOW_ALL' : 'BLOCK_ALL';
 };
+
+interface ModeCardConfig {
+  key: StrictProtectionMode;
+  label: string;
+  tag: string;
+  installDescription: string;
+  uninstallDescription: string;
+}
+
+const PROTECTION_MODES: ModeCardConfig[] = [
+  {
+    key: 'BLOCK_ALL',
+    label: 'Block All',
+    tag: 'PROTECTED',
+    installDescription:
+      'Blocks new app installs & updates across all sources: Google Play Store, Xiaomi GetApps, Samsung Galaxy Store, Itel/Transsion Palm Store, Oppo/Vivo/Huawei stores, browsers, file managers, and APK installers.',
+    uninstallDescription:
+      'Blocks app removal across all sources: Home Launchers, Google Play Store, Xiaomi/Samsung/Itel/Oppo/Vivo OEM stores, Android Settings, and Package Uninstaller.',
+  },
+  {
+    key: 'ALLOW_ALL',
+    label: 'Allow All',
+    tag: 'UNRESTRICTED',
+    installDescription:
+      'Allows your child to freely install new applications from Play Store, OEM app stores, or APK packages without restriction.',
+    uninstallDescription:
+      'Allows your child to uninstall normal user applications (Child App itself remains permanently protected until Unbind).',
+  },
+];
 
 const AppInstallProtectionScreen: React.FC<Props> = ({ route, navigation }) => {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
-  const { theme } = useTheme();
 
-  const isSmallScreen =
-    screenWidth < 360 || (Number.isFinite(screenHeight) ? screenHeight : 800) < 680;
+  const isSmallScreen = screenWidth < 360 || screenHeight < 680;
   const isTablet = screenWidth >= 768;
-  const contentMaxWidth = isTablet ? 540 : undefined;
-  const hPad = rScale(isSmallScreen ? 16 : 20, screenWidth);
+  const contentMaxWidth = isTablet ? 520 : undefined;
+  const hPad = rScale(isSmallScreen ? 18 : 24, screenWidth);
 
   const initialDevice = route.params.device as ChildDevice;
   const [device, setDevice] = useState<ChildDevice>(initialDevice);
@@ -72,535 +89,842 @@ const AppInstallProtectionScreen: React.FC<Props> = ({ route, navigation }) => {
   const [uninstallMode, setUninstallMode] = useState<StrictProtectionMode>(() =>
     normalizeStrictMode(initialDevice?.uninstallMode),
   );
-
-  const [initialLoading, setInitialLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [feedbackBanner, setFeedbackBanner] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
 
-  const savingRef = useRef<boolean>(false);
-  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncPolicyToServer = useCallback(
+    async (
+      nextInstall: StrictProtectionMode,
+      nextUninstall: StrictProtectionMode,
+      showAlertOnError = true,
+    ) => {
+      if (!device?.id) return;
+      const prevInst = installMode;
+      const prevUninst = uninstallMode;
 
-  const showFeedback = useCallback((type: 'success' | 'error', text: string) => {
-    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-    setFeedbackBanner({ type, text });
-    feedbackTimerRef.current = setTimeout(() => {
-      setFeedbackBanner(null);
-    }, 3000);
-  }, []);
+      setInstallMode(nextInstall);
+      setUninstallMode(nextUninstall);
+      setSaving(true);
 
-  useEffect(() => {
-    return () => {
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-    };
-  }, []);
+      try {
+        if (socket.connected) {
+          socket.emit('parent:update_protection_modes', {
+            deviceId: device.id,
+            installMode: nextInstall,
+            uninstallMode: nextUninstall,
+          });
+        }
+        await apiClient.patch(`/app-management/${device.id}/protection-modes`, {
+          installMode: nextInstall,
+          uninstallMode: nextUninstall,
+        });
+        setDevice(prev => ({
+          ...prev,
+          installMode: nextInstall,
+          uninstallMode: nextUninstall,
+          allowAppInstall: nextInstall === 'ALLOW_ALL',
+          allowUninstall: nextUninstall === 'ALLOW_ALL',
+        }));
+      } catch (err: any) {
+        setInstallMode(prevInst);
+        setUninstallMode(prevUninst);
+        if (showAlertOnError) {
+          Alert.alert(
+            'Update Failed',
+            err?.response?.data?.message ||
+              'Could not update app protection settings. Please try again.',
+          );
+        }
+      } finally {
+        setSaving(false);
+      }
+    },
+    [device?.id, installMode, uninstallMode],
+  );
 
   const fetchProtectionStatus = useCallback(
     async (isPull = false) => {
-      if (!device?.id) {
-        setInitialLoading(false);
-        return;
-      }
-      if (isPull) setRefreshing(true);
-
+      if (!device?.id) return;
       try {
+        if (isPull) setRefreshing(true);
         const credentials = await Keychain.getGenericPassword();
         const token = credentials ? credentials.password : '';
-        const res = await apiClient.get(
-          `/app-management/${device.id}`,
-          token ? { headers: { Authorization: `Bearer ${token}` } } : undefined,
-        );
-        const updated = res?.data?.data;
-        if (updated && !savingRef.current) {
+        const headers = token
+          ? { Authorization: `Bearer ${token}` }
+          : undefined;
+
+        const dashRes = await apiClient.get('/parent/dashboard', { headers });
+        const allDevices: ChildDevice[] = dashRes?.data?.data?.devices || [];
+        const updated = allDevices.find(d => d.id === device.id);
+
+        if (updated) {
+          setDevice(updated);
           const normInst = normalizeStrictMode(updated.installMode);
           const normUninst = normalizeStrictMode(updated.uninstallMode);
           setInstallMode(normInst);
           setUninstallMode(normUninst);
-          setDevice(prev => ({
-            ...prev,
-            installMode: normInst,
-            uninstallMode: normUninst,
-            isDeviceOwner:
-              typeof updated.isDeviceOwner === 'boolean'
-                ? updated.isDeviceOwner
-                : prev.isDeviceOwner,
-          }));
+
+          // Automatically migrate any legacy APPROVAL_REQUIRED state to BLOCK_ALL
+          if (
+            updated.installMode === 'APPROVAL_REQUIRED' ||
+            updated.uninstallMode === 'APPROVAL_REQUIRED'
+          ) {
+            await apiClient
+              .patch(`/app-management/${device.id}/protection-modes`, {
+                installMode: normInst,
+                uninstallMode: normUninst,
+              })
+              .catch(() => null);
+          }
         }
-      } catch (err: any) {
-        if (isPull) {
-          showFeedback(
-            'error',
-            err?.response?.data?.message || 'Unable to refresh protection status.',
-          );
-        }
+      } catch (err) {
+        console.log('Failed to refresh protection status:', err);
       } finally {
-        setInitialLoading(false);
         setRefreshing(false);
       }
     },
-    [device?.id, showFeedback],
-  );
-
-  useFocusEffect(
-    useCallback(() => {
-      fetchProtectionStatus(false);
-    }, [fetchProtectionStatus]),
+    [device?.id],
   );
 
   useEffect(() => {
+    fetchProtectionStatus(false);
+  }, [fetchProtectionStatus]);
+
+  useEffect(() => {
+    if (!device?.id) return;
+
     const handlePolicyUpdated = (payload: any) => {
-      if (!payload || (payload.deviceId && payload.deviceId !== device?.id)) return;
-      if (savingRef.current) return;
-      const normInst = normalizeStrictMode(payload.installMode);
-      const normUninst = normalizeStrictMode(payload.uninstallMode);
-      setInstallMode(normInst);
-      setUninstallMode(normUninst);
+      if (payload?.deviceId && payload.deviceId !== device.id) return;
+      const nextInst = payload?.installMode
+        ? normalizeStrictMode(payload.installMode)
+        : undefined;
+      const nextUninst = payload?.uninstallMode
+        ? normalizeStrictMode(payload.uninstallMode)
+        : undefined;
+
       setDevice(prev => ({
         ...prev,
-        installMode: normInst,
-        uninstallMode: normUninst,
+        installMode: nextInst ?? prev.installMode,
+        uninstallMode: nextUninst ?? prev.uninstallMode,
+        isDeviceOwner: payload?.isDeviceOwner ?? prev.isDeviceOwner,
       }));
-    };
-
-    const handleDeviceStatus = (payload: any) => {
-      if (payload?.deviceId !== device?.id) return;
-      if (typeof payload.isActive === 'boolean') {
-        setDevice(prev => ({ ...prev, isActive: payload.isActive }));
-      }
+      if (nextInst) setInstallMode(nextInst);
+      if (nextUninst) setUninstallMode(nextUninst);
     };
 
     socket.on('parent:apps_updated', handlePolicyUpdated);
     socket.on('APP_MANAGEMENT_POLICY_UPDATED', handlePolicyUpdated);
-    socket.on('device:status', handleDeviceStatus);
+
     return () => {
       socket.off('parent:apps_updated', handlePolicyUpdated);
       socket.off('APP_MANAGEMENT_POLICY_UPDATED', handlePolicyUpdated);
-      socket.off('device:status', handleDeviceStatus);
     };
   }, [device?.id]);
 
-  const applyModes = useCallback(
-    async (
-      nextInstall: StrictProtectionMode,
-      nextUninstall: StrictProtectionMode,
-      successLabel: string,
-    ) => {
-      if (!device?.id || savingRef.current) return;
-      const prevInst = installMode;
-      const prevUninst = uninstallMode;
-
-      savingRef.current = true;
-      setSaving(true);
-      setInstallMode(nextInstall);
-      setUninstallMode(nextUninstall);
-
-      try {
-        const credentials = await Keychain.getGenericPassword();
-        const token = credentials ? credentials.password : '';
-        const res = await apiClient.patch(
-          `/app-management/${device.id}/protection-modes`,
-          { installMode: nextInstall, uninstallMode: nextUninstall },
-          token ? { headers: { Authorization: `Bearer ${token}` } } : undefined,
-        );
-        const saved = res?.data?.data;
-        const finalInst = normalizeStrictMode(saved?.installMode ?? nextInstall);
-        const finalUninst = normalizeStrictMode(saved?.uninstallMode ?? nextUninstall);
-        setInstallMode(finalInst);
-        setUninstallMode(finalUninst);
-        setDevice(prev => ({
-          ...prev,
-          installMode: finalInst,
-          uninstallMode: finalUninst,
-        }));
-        showFeedback('success', successLabel);
-      } catch (err: any) {
-        setInstallMode(prevInst);
-        setUninstallMode(prevUninst);
-        showFeedback(
-          'error',
-          err?.response?.data?.message ||
-            'Could not save protection policy. Please check connection.',
-        );
-      } finally {
-        savingRef.current = false;
-        setSaving(false);
-      }
-    },
-    [device?.id, installMode, uninstallMode, showFeedback],
-  );
-
-  const isStrictLockActive =
+  const isFullyLocked =
     installMode === 'BLOCK_ALL' && uninstallMode === 'BLOCK_ALL';
-  const isInstallAllowed = installMode === 'ALLOW_ALL';
-  const isUninstallAllowed = uninstallMode === 'ALLOW_ALL';
-  const isApprovalModeActive =
-    installMode === 'APPROVAL_REQUIRED' && uninstallMode === 'APPROVAL_REQUIRED';
+
+  const handleQuickFullLockdown = () => {
+    if (saving) return;
+    if (isFullyLocked) {
+      syncPolicyToServer('ALLOW_ALL', 'ALLOW_ALL');
+    } else {
+      syncPolicyToServer('BLOCK_ALL', 'BLOCK_ALL');
+    }
+  };
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.screenBg }]}>
-      <StatusBar barStyle="light-content" />
-
-      <View
-        style={[
-          styles.header,
+    <SafeAreaView style={styles.container}>
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
           {
-            backgroundColor: theme.primary,
-            paddingTop: Math.max(insets.top, StatusBar.currentHeight || 0) + 10,
-            paddingBottom: rScale(14, screenWidth),
             paddingHorizontal: hPad,
+            paddingTop: rScale(12, screenWidth),
+            paddingBottom: rScale(isSmallScreen ? 24 : 32, screenWidth),
+            maxWidth: contentMaxWidth,
+            width: '100%',
+            alignSelf: 'center',
           },
         ]}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => fetchProtectionStatus(true)}
+            colors={['#3B66F5']}
+            tintColor="#3B66F5"
+          />
+        }
       >
+        {/* Top Header Bar matching SignUpScreen */}
         <View
           style={[
-            styles.headerInner,
-            contentMaxWidth
-              ? { maxWidth: contentMaxWidth, alignSelf: 'center', width: '100%' }
-              : null,
+            styles.topBar,
+            { marginBottom: rScale(isSmallScreen ? 16 : 22, screenWidth) },
           ]}
         >
           <TouchableOpacity
             onPress={() => navigation.goBack()}
-            activeOpacity={0.7}
-            style={styles.backBtn}
+            style={styles.iconButton}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
-            <ArrowLeft size={20} color="#FFFFFF" />
-          </TouchableOpacity>
-          <View style={styles.headerTextWrap}>
-            <Text style={[styles.headerTitle, { fontSize: rFont(17, screenWidth) }]}>
-              Install & Uninstall Protection
-            </Text>
             <Text
-              style={[styles.headerSubtitle, { fontSize: rFont(12, screenWidth) }]}
-              numberOfLines={1}
+              style={[styles.backIcon, { fontSize: rFont(24, screenWidth) }]}
             >
-              {device?.deviceName || 'Child Device'}
+              ←
             </Text>
-          </View>
-          {saving ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
-        </View>
-      </View>
+          </TouchableOpacity>
 
-      {feedbackBanner ? (
+          <View style={styles.topRightRow}>
+            {saving && (
+              <ActivityIndicator
+                size="small"
+                color="#3B66F5"
+                style={{ marginRight: 8 }}
+              />
+            )}
+            <View
+              style={[
+                styles.statusPill,
+                device.isActive
+                  ? styles.statusPillOnline
+                  : styles.statusPillOffline,
+              ]}
+            >
+              <View
+                style={[
+                  styles.statusDot,
+                  {
+                    backgroundColor: device.isActive ? '#10B981' : '#9CA3AF',
+                  },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.statusPillText,
+                  {
+                    fontSize: rFont(12, screenWidth),
+                    color: device.isActive ? '#059669' : '#6B7280',
+                  },
+                ]}
+              >
+                {device.isActive ? 'Online' : 'Offline'}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* Title & Subtitle matching SignUpScreen typography */}
+        <Text
+          style={[
+            styles.title,
+            { fontSize: rFont(isSmallScreen ? 25 : 28, screenWidth) },
+          ]}
+        >
+          Install & Uninstall Guard
+        </Text>
         <View
           style={[
-            styles.feedbackBar,
+            styles.subtitleRow,
+            { marginBottom: rScale(isSmallScreen ? 18 : 24, screenWidth) },
+          ]}
+        >
+          <Text
+            style={[
+              styles.subtitleText,
+              {
+                fontSize: rFont(14.5, screenWidth),
+                lineHeight: rFont(21, screenWidth),
+              },
+            ]}
+          >
+            Enforce real-time installation and uninstallation policies on{' '}
+            <Text style={styles.deviceNameHighlight}>
+              {device.deviceName || 'Child Device'}
+            </Text>
+            .
+          </Text>
+        </View>
+
+        {/* Device Summary Strip */}
+        <View
+          style={[
+            styles.summaryBox,
             {
-              backgroundColor:
-                feedbackBanner.type === 'success' ? '#ECFDF5' : '#FEF2F2',
-              borderBottomColor:
-                feedbackBanner.type === 'success' ? '#A7F3D0' : '#FECACA',
+              paddingHorizontal: rScale(16, screenWidth),
+              paddingVertical: rScale(14, screenWidth),
+              marginBottom: rScale(22, screenWidth),
             },
           ]}
         >
-          {feedbackBanner.type === 'success' ? (
-            <CheckCircle2 size={16} color="#059669" />
+          <View style={styles.summaryRow}>
+            <View style={styles.summaryCol}>
+              <Text
+                style={[
+                  styles.summaryMetaLabel,
+                  { fontSize: rFont(12, screenWidth) },
+                ]}
+              >
+                Install Policy
+              </Text>
+              <Text
+                style={[
+                  styles.summaryMetaValue,
+                  {
+                    fontSize: rFont(14.5, screenWidth),
+                    color:
+                      installMode === 'BLOCK_ALL' ? '#1F2937' : '#059669',
+                  },
+                ]}
+              >
+                {installMode === 'BLOCK_ALL' ? 'Blocked' : 'Allowed'}
+              </Text>
+            </View>
+
+            <View style={styles.summaryDivider} />
+
+            <View style={styles.summaryCol}>
+              <Text
+                style={[
+                  styles.summaryMetaLabel,
+                  { fontSize: rFont(12, screenWidth) },
+                ]}
+              >
+                Uninstall Policy
+              </Text>
+              <Text
+                style={[
+                  styles.summaryMetaValue,
+                  {
+                    fontSize: rFont(14.5, screenWidth),
+                    color:
+                      uninstallMode === 'BLOCK_ALL' ? '#1F2937' : '#059669',
+                  },
+                ]}
+              >
+                {uninstallMode === 'BLOCK_ALL' ? 'Blocked' : 'Allowed'}
+              </Text>
+            </View>
+
+            <View style={styles.summaryDivider} />
+
+            <View style={styles.summaryCol}>
+              <Text
+                style={[
+                  styles.summaryMetaLabel,
+                  { fontSize: rFont(12, screenWidth) },
+                ]}
+              >
+                Enforcement
+              </Text>
+              <Text
+                style={[
+                  styles.summaryMetaValue,
+                  {
+                    fontSize: rFont(14.5, screenWidth),
+                    color: '#3B66F5',
+                  },
+                ]}
+              >
+                {device.isDeviceOwner ? 'Device Owner' : 'Device Admin'}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* SECTION 1: App Installation Policy */}
+        <Text style={[styles.label, { fontSize: rFont(15, screenWidth) }]}>
+          App Installation Policy
+        </Text>
+        <Text
+          style={[
+            styles.helperText,
+            {
+              fontSize: rFont(13, screenWidth),
+              lineHeight: rFont(18, screenWidth),
+              marginBottom: rScale(12, screenWidth),
+            },
+          ]}
+        >
+          Controls whether new apps can be installed from Play Store or APK
+          files
+        </Text>
+
+        <View style={{ marginBottom: rScale(22, screenWidth), gap: 10 }}>
+          {PROTECTION_MODES.map(option => {
+            const isSelected = installMode === option.key;
+            return (
+              <TouchableOpacity
+                key={`install-${option.key}`}
+                activeOpacity={0.8}
+                disabled={saving}
+                onPress={() => {
+                  if (installMode !== option.key) {
+                    syncPolicyToServer(option.key, uninstallMode);
+                  }
+                }}
+                style={[
+                  styles.optionBox,
+                  {
+                    paddingHorizontal: rScale(16, screenWidth),
+                    paddingVertical: rScale(14, screenWidth),
+                  },
+                  isSelected && styles.optionBoxSelected,
+                ]}
+              >
+                <View style={styles.optionHeaderRow}>
+                  <View style={styles.radioLabelRow}>
+                    <View
+                      style={[
+                        styles.radioOuter,
+                        isSelected && styles.radioOuterSelected,
+                      ]}
+                    >
+                      {isSelected && <View style={styles.radioInner} />}
+                    </View>
+                    <Text
+                      style={[
+                        styles.optionTitle,
+                        { fontSize: rFont(15, screenWidth) },
+                        isSelected && styles.optionTitleSelected,
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.tagBadge,
+                      isSelected ? styles.tagBadgeSelected : styles.tagBadgeIdle,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.tagBadgeText,
+                        { fontSize: rFont(10.5, screenWidth) },
+                        isSelected
+                          ? styles.tagBadgeTextSelected
+                          : styles.tagBadgeTextIdle,
+                      ]}
+                    >
+                      {option.tag}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text
+                  style={[
+                    styles.optionDescription,
+                    {
+                      fontSize: rFont(13, screenWidth),
+                      lineHeight: rFont(18.5, screenWidth),
+                    },
+                  ]}
+                >
+                  {option.installDescription}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {/* SECTION 2: App Uninstallation Policy */}
+        <Text style={[styles.label, { fontSize: rFont(15, screenWidth) }]}>
+          App Uninstallation Policy
+        </Text>
+        <Text
+          style={[
+            styles.helperText,
+            {
+              fontSize: rFont(13, screenWidth),
+              lineHeight: rFont(18, screenWidth),
+              marginBottom: rScale(12, screenWidth),
+            },
+          ]}
+        >
+          Controls whether installed apps can be removed from the child device
+        </Text>
+
+        <View style={{ marginBottom: rScale(26, screenWidth), gap: 10 }}>
+          {PROTECTION_MODES.map(option => {
+            const isSelected = uninstallMode === option.key;
+            return (
+              <TouchableOpacity
+                key={`uninstall-${option.key}`}
+                activeOpacity={0.8}
+                disabled={saving}
+                onPress={() => {
+                  if (uninstallMode !== option.key) {
+                    syncPolicyToServer(installMode, option.key);
+                  }
+                }}
+                style={[
+                  styles.optionBox,
+                  {
+                    paddingHorizontal: rScale(16, screenWidth),
+                    paddingVertical: rScale(14, screenWidth),
+                  },
+                  isSelected && styles.optionBoxSelected,
+                ]}
+              >
+                <View style={styles.optionHeaderRow}>
+                  <View style={styles.radioLabelRow}>
+                    <View
+                      style={[
+                        styles.radioOuter,
+                        isSelected && styles.radioOuterSelected,
+                      ]}
+                    >
+                      {isSelected && <View style={styles.radioInner} />}
+                    </View>
+                    <Text
+                      style={[
+                        styles.optionTitle,
+                        { fontSize: rFont(15, screenWidth) },
+                        isSelected && styles.optionTitleSelected,
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.tagBadge,
+                      isSelected ? styles.tagBadgeSelected : styles.tagBadgeIdle,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.tagBadgeText,
+                        { fontSize: rFont(10.5, screenWidth) },
+                        isSelected
+                          ? styles.tagBadgeTextSelected
+                          : styles.tagBadgeTextIdle,
+                      ]}
+                    >
+                      {option.tag}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text
+                  style={[
+                    styles.optionDescription,
+                    {
+                      fontSize: rFont(13, screenWidth),
+                      lineHeight: rFont(18.5, screenWidth),
+                    },
+                  ]}
+                >
+                  {option.uninstallDescription}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {/* Active 4-State Summary & Core Child App Self-Guard Banner */}
+        <View
+          style={{
+            backgroundColor: '#EFF6FF',
+            borderColor: '#BFDBFE',
+            borderWidth: 1,
+            borderRadius: 12,
+            paddingHorizontal: rScale(15, screenWidth),
+            paddingVertical: rScale(12, screenWidth),
+            marginBottom: rScale(20, screenWidth),
+          }}
+        >
+          <Text
+            style={{
+              fontSize: rFont(12.5, screenWidth),
+              fontWeight: '700',
+              color: '#1E3A8A',
+              marginBottom: 4,
+            }}
+          >
+            🛡️ Child App Core Self-Guard (Always Active)
+          </Text>
+          <Text
+            style={{
+              fontSize: rFont(12, screenWidth),
+              lineHeight: rFont(17.5, screenWidth),
+              color: '#1E40AF',
+            }}
+          >
+            Regardless of which of the 4 Install/Uninstall states you select,
+            the Child App itself can never be uninstalled, force-stopped, or
+            have its Storage & Cache cleared unless you Unbind the device.
+          </Text>
+        </View>
+
+        {/* Primary Action Button styled like SignUpScreen */}
+        <TouchableOpacity
+          style={[
+            isFullyLocked ? styles.secondaryOutlineButton : styles.primaryButton,
+            { paddingVertical: rScale(15, screenWidth) },
+            saving && styles.disabledButton,
+          ]}
+          activeOpacity={0.85}
+          disabled={saving}
+          onPress={handleQuickFullLockdown}
+        >
+          {saving ? (
+            <ActivityIndicator
+              color={isFullyLocked ? '#374151' : '#FFFFFF'}
+            />
           ) : (
-            <ShieldAlert size={16} color="#DC2626" />
+            <Text
+              style={[
+                isFullyLocked
+                  ? styles.secondaryOutlineButtonText
+                  : styles.primaryButtonText,
+                { fontSize: rFont(16, screenWidth) },
+              ]}
+            >
+              {isFullyLocked
+                ? 'Allow Both Install & Uninstall'
+                : 'Enable Full Protection (Block Both)'}
+            </Text>
           )}
-          <Text
-            style={[
-              styles.feedbackText,
-              {
-                color: feedbackBanner.type === 'success' ? '#065F46' : '#991B1B',
-                fontSize: rFont(12.5, screenWidth),
-              },
-            ]}
-          >
-            {feedbackBanner.text}
-          </Text>
-        </View>
-      ) : null}
+        </TouchableOpacity>
 
-      {initialLoading ? (
-        <View style={styles.centerLoader}>
-          <ActivityIndicator size="large" color={theme.primary} />
-          <Text
-            style={[
-              styles.loadingText,
-              { color: theme.textSecondary, fontSize: rFont(13, screenWidth) },
-            ]}
-          >
-            Loading protection modes...
-          </Text>
-        </View>
-      ) : (
-        <ScrollView
-          style={styles.scrollView}
-          contentContainerStyle={[
-            styles.scrollContent,
-            {
-              paddingHorizontal: hPad,
-              paddingTop: rScale(18, screenWidth),
-              paddingBottom: rScale(28, screenWidth) + insets.bottom,
-            },
-            contentMaxWidth
-              ? { maxWidth: contentMaxWidth, alignSelf: 'center', width: '100%' }
-              : null,
+        {/* Bottom Footnote matching SignUpScreen termsText */}
+        <View
+          style={[
+            styles.bottomSection,
+            { paddingTop: rScale(isSmallScreen ? 18 : 24, screenWidth) },
           ]}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => fetchProtectionStatus(true)}
-              colors={[theme.primary]}
-              tintColor={theme.primary}
-            />
-          }
         >
-          <View
+          <Text
             style={[
-              styles.toggleCard,
+              styles.termsText,
               {
-                backgroundColor: theme.cardBg,
-                borderColor: isStrictLockActive ? '#DC2626' : theme.border,
+                fontSize: rFont(13, screenWidth),
+                lineHeight: rFont(19, screenWidth),
               },
             ]}
           >
-            <View style={[styles.iconBadge, { backgroundColor: '#FEF2F2' }]}>
-              <ShieldCheck size={20} color="#DC2626" />
-            </View>
-            <View style={styles.cardBody}>
-              <Text
-                style={[
-                  styles.cardTitle,
-                  { color: theme.textPrimary, fontSize: rFont(14.5, screenWidth) },
-                ]}
-              >
-                1. Strict Lock (Install & Uninstall Block)
-              </Text>
-              <Text
-                style={[
-                  styles.cardDesc,
-                  { color: theme.textSecondary, fontSize: rFont(12.2, screenWidth) },
-                ]}
-              >
-                Default protection. Strictly blocks all app installs and uninstalls across Play Store, Xiaomi, Samsung, Oppo, APK & Launcher.
-              </Text>
-            </View>
-            <Switch
-              value={isStrictLockActive}
-              disabled={saving}
-              trackColor={{ false: '#CBD5E1', true: '#FCA5A5' }}
-              thumbColor={isStrictLockActive ? '#DC2626' : '#F8FAFC'}
-              onValueChange={val =>
-                applyModes(
-                  val ? 'BLOCK_ALL' : 'ALLOW_ALL',
-                  val ? 'BLOCK_ALL' : 'ALLOW_ALL',
-                  val
-                    ? 'Strict Lock enabled: All installs & uninstalls blocked'
-                    : 'Strict Lock disabled',
-                )
-              }
-            />
-          </View>
-
-          <View
-            style={[
-              styles.toggleCard,
-              {
-                backgroundColor: theme.cardBg,
-                borderColor: isInstallAllowed ? '#059669' : theme.border,
-              },
-            ]}
-          >
-            <View style={[styles.iconBadge, { backgroundColor: '#ECFDF5' }]}>
-              <Download size={20} color="#059669" />
-            </View>
-            <View style={styles.cardBody}>
-              <Text
-                style={[
-                  styles.cardTitle,
-                  { color: theme.textPrimary, fontSize: rFont(14.5, screenWidth) },
-                ]}
-              >
-                2. Install All Allow
-              </Text>
-              <Text
-                style={[
-                  styles.cardDesc,
-                  { color: theme.textSecondary, fontSize: rFont(12.2, screenWidth) },
-                ]}
-              >
-                ON: Child can install apps from Play Store, OEM stores & APKs. OFF: All installs blocked.
-              </Text>
-            </View>
-            <Switch
-              value={isInstallAllowed}
-              disabled={saving}
-              trackColor={{ false: '#CBD5E1', true: '#6EE7B7' }}
-              thumbColor={isInstallAllowed ? '#059669' : '#F8FAFC'}
-              onValueChange={val =>
-                applyModes(
-                  val ? 'ALLOW_ALL' : 'BLOCK_ALL',
-                  uninstallMode === 'APPROVAL_REQUIRED' ? 'BLOCK_ALL' : uninstallMode,
-                  val ? 'Install Allow All enabled' : 'Install Block All enabled',
-                )
-              }
-            />
-          </View>
-
-          <View
-            style={[
-              styles.toggleCard,
-              {
-                backgroundColor: theme.cardBg,
-                borderColor: isUninstallAllowed ? '#059669' : theme.border,
-              },
-            ]}
-          >
-            <View style={[styles.iconBadge, { backgroundColor: '#ECFDF5' }]}>
-              <Trash2 size={20} color="#059669" />
-            </View>
-            <View style={styles.cardBody}>
-              <Text
-                style={[
-                  styles.cardTitle,
-                  { color: theme.textPrimary, fontSize: rFont(14.5, screenWidth) },
-                ]}
-              >
-                3. Uninstall All Allow
-              </Text>
-              <Text
-                style={[
-                  styles.cardDesc,
-                  { color: theme.textSecondary, fontSize: rFont(12.2, screenWidth) },
-                ]}
-              >
-                ON: Allows your child to uninstall user apps (Child App stays protected). OFF: Strictly blocks all uninstalls.
-              </Text>
-            </View>
-            <Switch
-              value={isUninstallAllowed}
-              disabled={saving}
-              trackColor={{ false: '#CBD5E1', true: '#6EE7B7' }}
-              thumbColor={isUninstallAllowed ? '#059669' : '#F8FAFC'}
-              onValueChange={val =>
-                applyModes(
-                  installMode === 'APPROVAL_REQUIRED' ? 'BLOCK_ALL' : installMode,
-                  val ? 'ALLOW_ALL' : 'BLOCK_ALL',
-                  val ? 'Uninstall Allow All enabled' : 'Uninstall Block All enabled',
-                )
-              }
-            />
-          </View>
-
-          <View
-            style={[
-              styles.toggleCard,
-              {
-                backgroundColor: theme.cardBg,
-                borderColor: isApprovalModeActive ? '#D97706' : theme.border,
-              },
-            ]}
-          >
-            <View style={[styles.iconBadge, { backgroundColor: '#FFFBEB' }]}>
-              <ShieldAlert size={20} color="#D97706" />
-            </View>
-            <View style={styles.cardBody}>
-              <Text
-                style={[
-                  styles.cardTitle,
-                  { color: theme.textPrimary, fontSize: rFont(14.5, screenWidth) },
-                ]}
-              >
-                4. Ask Parent Approval Mode (15m)
-              </Text>
-              <Text
-                style={[
-                  styles.cardDesc,
-                  { color: theme.textSecondary, fontSize: rFont(12.2, screenWidth) },
-                ]}
-              >
-                Child must request Parent approval to install or uninstall any app. Once approved in Device Alerts, only that app opens & installs for 15 minutes.
-              </Text>
-            </View>
-            <Switch
-              value={isApprovalModeActive}
-              disabled={saving}
-              trackColor={{ false: '#CBD5E1', true: '#FCD34D' }}
-              thumbColor={isApprovalModeActive ? '#D97706' : '#F8FAFC'}
-              onValueChange={val =>
-                applyModes(
-                  val ? 'APPROVAL_REQUIRED' : 'BLOCK_ALL',
-                  val ? 'APPROVAL_REQUIRED' : 'BLOCK_ALL',
-                  val
-                    ? 'Ask Parent Approval Mode enabled (15m per app)'
-                    : 'Ask Parent Approval Mode turned off (Strict Lock restored)',
-                )
-              }
-            />
-          </View>
-        </ScrollView>
-      )}
-    </View>
+            Changes sync immediately to{' '}
+            <Text style={styles.termsLink}>
+              {device.deviceName || 'Child Device'}
+            </Text>{' '}
+            and are enforced automatically in the background.
+          </Text>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  header: {
-    elevation: 4,
-    shadowColor: '#000',
-    shadowOpacity: 0.14,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 3 },
+  container: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
   },
-  headerInner: {
+  scrollContent: {
+    flexGrow: 1,
+  },
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  iconButton: {
+    padding: 4,
+  },
+  backIcon: {
+    color: '#1F2937',
+  },
+  topRightRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
   },
-  backBtn: {
-    width: 38,
-    height: 38,
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+    gap: 6,
+  },
+  statusPillOnline: {
+    backgroundColor: '#ECFDF5',
+  },
+  statusPillOffline: {
+    backgroundColor: '#F3F4F6',
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  statusPillText: {
+    fontWeight: '600',
+  },
+  title: {
+    fontWeight: '700',
+    color: '#1F2937',
+    marginBottom: 8,
+  },
+  subtitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+  },
+  subtitleText: {
+    color: '#6B7280',
+  },
+  deviceNameHighlight: {
+    color: '#3B66F5',
+    fontWeight: '600',
+  },
+  summaryBox: {
+    backgroundColor: '#F3F4F6',
     borderRadius: 12,
-    backgroundColor: 'rgba(255,255,255,0.16)',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
-  headerTextWrap: { flex: 1 },
-  headerTitle: { color: '#FFFFFF', fontWeight: '700' },
-  headerSubtitle: { color: 'rgba(255,255,255,0.82)', marginTop: 2 },
-  feedbackBar: {
+  summaryRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
+    justifyContent: 'space-between',
   },
-  feedbackText: { flex: 1, fontWeight: '600' },
-  centerLoader: {
+  summaryCol: {
     flex: 1,
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
   },
-  loadingText: { fontWeight: '500' },
-  scrollView: { flex: 1 },
-  scrollContent: { gap: 14 },
-  toggleCard: {
+  summaryDivider: {
+    width: 1,
+    height: 28,
+    backgroundColor: '#E5E7EB',
+  },
+  summaryMetaLabel: {
+    color: '#6B7280',
+    marginBottom: 3,
+  },
+  summaryMetaValue: {
+    fontWeight: '700',
+  },
+  label: {
+    fontWeight: '600',
+    color: '#374151',
+    marginBottom: 4,
+  },
+  helperText: {
+    color: '#6B7280',
+  },
+  optionBox: {
+    backgroundColor: '#F3F4F6',
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: 'transparent',
+  },
+  optionBoxSelected: {
+    backgroundColor: '#EFF6FF',
+    borderColor: '#3B66F5',
+  },
+  optionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 15,
-    borderRadius: 16,
-    borderWidth: 1.4,
-    gap: 12,
+    justifyContent: 'space-between',
+    marginBottom: 6,
   },
-  iconBadge: {
-    width: 42,
-    height: 42,
+  radioLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  radioOuter: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1.8,
+    borderColor: '#9CA3AF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+  },
+  radioOuterSelected: {
+    borderColor: '#3B66F5',
+  },
+  radioInner: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#3B66F5',
+  },
+  optionTitle: {
+    fontWeight: '600',
+    color: '#111827',
+  },
+  optionTitleSelected: {
+    color: '#3B66F5',
+    fontWeight: '700',
+  },
+  tagBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
     borderRadius: 12,
+  },
+  tagBadgeSelected: {
+    backgroundColor: '#3B66F5',
+  },
+  tagBadgeIdle: {
+    backgroundColor: '#E5E7EB',
+  },
+  tagBadgeText: {
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  tagBadgeTextSelected: {
+    color: '#FFFFFF',
+  },
+  tagBadgeTextIdle: {
+    color: '#4B5563',
+  },
+  optionDescription: {
+    color: '#6B7280',
+    paddingLeft: 30,
+  },
+  primaryButton: {
+    backgroundColor: '#3B66F5',
+    borderRadius: 28,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cardBody: { flex: 1 },
-  cardTitle: { fontWeight: '700' },
-  cardDesc: { marginTop: 4, lineHeight: 17.5 },
+  primaryButtonText: {
+    color: '#FFFFFF',
+    fontWeight: '600',
+  },
+  secondaryOutlineButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 28,
+    backgroundColor: '#FFFFFF',
+  },
+  secondaryOutlineButtonText: {
+    fontWeight: '600',
+    color: '#374151',
+  },
+  disabledButton: {
+    opacity: 0.7,
+  },
+  bottomSection: {
+    marginTop: 'auto',
+  },
+  termsText: {
+    color: '#6B7280',
+    textAlign: 'center',
+  },
+  termsLink: {
+    color: '#3B66F5',
+    fontWeight: '500',
+  },
 });
 
 export default AppInstallProtectionScreen;
