@@ -29,5 +29,5 @@ server/.data/
 uploads/
 
 # Secrets & service account keys
-secrets/
+server/secrets/
 secrets/*.json
