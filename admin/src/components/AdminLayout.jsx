@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/auth';
 import { getInitials } from '../lib/format';
 import ThemeToggle from './ThemeToggle';
@@ -12,121 +12,70 @@ import {
   GlobeIcon,
   LogOutIcon,
   MenuIcon,
+  SearchIcon,
   SettingsIcon,
   ShieldIcon,
   SmartphoneIcon,
   UsersIcon,
 } from './Icons';
 
-const NAV_GROUPS = [
-  {
-    label: 'Core',
-    items: [
-      { to: '/dashboard', label: 'Overview', icon: DashboardIcon, end: true },
-      { to: '/dashboard/parents', label: 'Parents', icon: UsersIcon },
-      { to: '/dashboard/devices', label: 'Child Devices', icon: SmartphoneIcon },
-    ],
-  },
-  {
-    label: 'Safety & Moderation',
-    items: [
-      { to: '/dashboard/requests', label: 'Requests', icon: BellIcon },
-      { to: '/dashboard/browsing', label: 'Browsing Logs', icon: GlobeIcon },
-      { to: '/dashboard/audit-logs', label: 'Audit Logs', icon: ClipboardListIcon },
-    ],
-  },
-  {
-    label: 'System',
-    items: [
-      { to: '/dashboard/health', label: 'API Health', icon: ActivityIcon },
-      { to: '/dashboard/settings', label: 'Settings & Team', icon: SettingsIcon },
-    ],
-  },
+const PRIMARY_NAV = [
+  { to: '/dashboard', label: 'Dashboard', icon: DashboardIcon, end: true },
+  { to: '/dashboard/parents', label: 'Parents', icon: UsersIcon },
+  { to: '/dashboard/devices', label: 'Child Devices', icon: SmartphoneIcon },
+  { to: '/dashboard/browsing', label: 'Safe Browsing', icon: GlobeIcon },
 ];
 
-const ROUTE_TITLES = [
-  { prefix: '/dashboard/parents', title: 'Parent Accounts' },
-  { prefix: '/dashboard/devices/', title: 'Device Inspector' },
-  { prefix: '/dashboard/devices', title: 'Child Devices' },
-  { prefix: '/dashboard/requests', title: 'Permission Requests' },
-  { prefix: '/dashboard/browsing', title: 'Safe Browsing Logs' },
-  { prefix: '/dashboard/audit-logs', title: 'Admin Audit Trail' },
-  { prefix: '/dashboard/health', title: 'API & Server Health' },
-  { prefix: '/dashboard/settings', title: 'Settings & Team' },
-  { prefix: '/dashboard', title: 'System Overview' },
+const SECONDARY_NAV = [
+  { to: '/dashboard/requests', label: 'Requests', icon: BellIcon },
+  { to: '/dashboard/audit-logs', label: 'Audit Logs', icon: ClipboardListIcon },
+  { to: '/dashboard/health', label: 'API Health', icon: ActivityIcon },
+  { to: '/dashboard/settings', label: 'Settings', icon: SettingsIcon },
 ];
 
 export default function AdminLayout() {
   const { admin, logout } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-
-  const currentTitle =
-    ROUTE_TITLES.find((item) => location.pathname.startsWith(item.prefix))?.title ||
-    'Admin Console';
+  const [globalSearch, setGlobalSearch] = useState('');
 
   const handleLogout = () => {
     logout();
     navigate('/login', { replace: true });
   };
 
-  const renderNavLinks = (onNavigate) => (
-    <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
-      {NAV_GROUPS.map((group) => (
-        <div key={group.label}>
-          <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-            {group.label}
-          </p>
-          <div className="space-y-1">
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  onClick={onNavigate}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
-                      isActive
-                        ? 'bg-indigo-600 text-white shadow-xs dark:bg-indigo-500'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-white'
-                    }`
-                  }
-                >
-                  <Icon className="h-[18px] w-[18px] shrink-0" />
-                  <span>{item.label}</span>
-                </NavLink>
-              );
-            })}
-          </div>
-        </div>
-      ))}
-    </nav>
-  );
+  const handleGlobalSearch = (e) => {
+    e.preventDefault();
+    const q = globalSearch.trim();
+    if (!q) return;
+    if (q.includes('@') || q.toLowerCase().includes('parent')) {
+      navigate(`/dashboard/parents?search=${encodeURIComponent(q)}`);
+    } else {
+      navigate(`/dashboard/devices?search=${encodeURIComponent(q)}`);
+    }
+  };
 
   const renderBrand = (showClose = false) => (
-    <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
-      <div className="flex items-center gap-3">
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs dark:bg-indigo-500">
+    <div className="flex items-center justify-between px-5 pt-6 pb-5">
+      <Link to="/dashboard" className="flex items-center gap-3">
+        <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#F37021] text-white shadow-[0_6px_16px_rgba(243,112,33,0.28)]">
           <ShieldIcon className="h-5 w-5" />
         </div>
         <div className="leading-tight">
-          <p className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
-            ShieldOps
+          <p className="text-[17px] font-bold tracking-tight text-slate-900 dark:text-white">
+            Safeguard
           </p>
           <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            Parental Control
+            Powered by AGC-TECH
           </p>
         </div>
-      </div>
+      </Link>
       {showClose && (
         <button
           type="button"
           onClick={() => setSidebarOpen(false)}
           aria-label="Close navigation menu"
-          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
+          className="rounded-full p-1.5 text-slate-500 hover:bg-white/60 dark:text-slate-400 dark:hover:bg-white/10 cursor-pointer"
         >
           <CloseIcon className="h-5 w-5" />
         </button>
@@ -134,10 +83,52 @@ export default function AdminLayout() {
     </div>
   );
 
+  const renderNavItem = (item, onNavigate) => {
+    const Icon = item.icon;
+    return (
+      <NavLink
+        key={item.to}
+        to={item.to}
+        end={item.end}
+        onClick={onNavigate}
+        className={({ isActive }) =>
+          `group flex items-center gap-3 rounded-2xl px-3.5 py-2.5 text-[13.5px] font-medium transition ${isActive
+            ? 'bg-white text-slate-900 shadow-[0_2px_10px_rgba(15,23,42,0.06)] dark:bg-white/10 dark:text-white dark:shadow-none'
+            : 'text-slate-600 hover:bg-white/55 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-white'
+          }`
+        }
+      >
+        {({ isActive }) => (
+          <>
+            <Icon
+              className={`h-[18px] w-[18px] shrink-0 transition ${isActive
+                ? 'text-[#F37021] dark:text-[#FF8C42]'
+                : 'text-slate-500 group-hover:text-slate-800 dark:text-slate-400 dark:group-hover:text-slate-200'
+                }`}
+            />
+            <span className="flex-1 truncate">{item.label}</span>
+          </>
+        )}
+      </NavLink>
+    );
+  };
+
+  const renderNavLinks = (onNavigate) => (
+    <div className="flex flex-1 flex-col justify-between overflow-y-auto px-3.5 py-2">
+      <nav className="space-y-1.5">
+        {PRIMARY_NAV.map((item) => renderNavItem(item, onNavigate))}
+      </nav>
+
+      <div className="mt-6 space-y-1.5 pt-4 border-t border-black/5 dark:border-white/5">
+        {SECONDARY_NAV.map((item) => renderNavItem(item, onNavigate))}
+      </div>
+    </div>
+  );
+
   const renderSidebarFooter = () => (
-    <div className="border-t border-slate-200 p-4 dark:border-slate-800">
-      <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-2.5 dark:bg-slate-800/60">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-xs font-bold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+    <div className="p-3.5">
+      <div className="flex items-center gap-3 rounded-2xl bg-white/80 p-2.5 shadow-[0_2px_8px_rgba(15,23,42,0.04)] backdrop-blur-xs dark:bg-white/5">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#F37021] to-[#F59E0B] text-xs font-bold text-white">
           {getInitials(admin?.name, admin?.email)}
         </div>
         <div className="min-w-0 flex-1">
@@ -153,7 +144,7 @@ export default function AdminLayout() {
           onClick={handleLogout}
           title="Sign out"
           aria-label="Sign out"
-          className="rounded-lg p-1.5 text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 cursor-pointer"
+          className="rounded-full p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 cursor-pointer"
         >
           <LogOutIcon className="h-4 w-4" />
         </button>
@@ -162,71 +153,87 @@ export default function AdminLayout() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Mobile Sidebar Drawer */}
-      {sidebarOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div
-            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
-            onClick={() => setSidebarOpen(false)}
-          />
-          <aside className="relative z-10 flex w-72 max-w-[85vw] flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-            {renderBrand(true)}
-            {renderNavLinks(() => setSidebarOpen(false))}
-            {renderSidebarFooter()}
-          </aside>
-        </div>
-      )}
+    <div className="min-h-screen bg-[#ECE9E3] text-slate-900 dark:bg-[#0F1115] dark:text-slate-100 lg:p-3">
+      <div className="mx-auto flex min-h-[calc(100vh-1.5rem)] max-w-[1600px] overflow-hidden bg-[#FAFAFC] shadow-[0_20px_60px_rgba(15,23,42,0.08)] dark:bg-[#171920] lg:rounded-[28px] lg:border lg:border-white/80 dark:lg:border-white/10">
+        {/* Mobile Sidebar Drawer */}
+        {sidebarOpen && (
+          <div className="fixed inset-0 z-50 flex lg:hidden">
+            <div
+              className="fixed inset-0 bg-slate-950/45 backdrop-blur-xs"
+              onClick={() => setSidebarOpen(false)}
+            />
+            <aside className="wb-sidebar-surface relative z-10 flex w-72 max-w-[85vw] flex-col">
+              {renderBrand(true)}
+              {renderNavLinks(() => setSidebarOpen(false))}
+              {renderSidebarFooter()}
+            </aside>
+          </div>
+        )}
 
-      {/* Desktop Fixed Sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:flex">
-        {renderBrand(false)}
-        {renderNavLinks()}
-        {renderSidebarFooter()}
-      </aside>
+        {/* Desktop Sidebar */}
+        <aside className="wb-sidebar-surface hidden w-64 shrink-0 flex-col lg:flex">
+          {renderBrand(false)}
+          {renderNavLinks()}
+          {renderSidebarFooter()}
+        </aside>
 
-      {/* Main Column */}
-      <div className="flex min-h-screen flex-col lg:pl-64">
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-200/90 bg-white/85 px-4 backdrop-blur-md dark:border-slate-800/90 dark:bg-slate-900/85 sm:px-6">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(true)}
-              aria-label="Open navigation menu"
-              className="rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 lg:hidden cursor-pointer"
-            >
-              <MenuIcon className="h-5 w-5" />
-            </button>
-            <div>
-              <p className="text-xs font-medium text-slate-400 dark:text-slate-500">
-                Admin Console
-              </p>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white sm:text-base">
-                {currentTitle}
-              </h2>
+        {/* Main Panel */}
+        <div className="flex min-w-0 flex-1 flex-col bg-[#FAFAFC] dark:bg-[#171920]">
+          <header className="sticky top-0 z-20 flex h-[72px] items-center justify-between gap-4 border-b border-slate-200/70 bg-[#FAFAFC]/90 px-4 backdrop-blur-md dark:border-white/5 dark:bg-[#171920]/90 sm:px-7">
+            <div className="flex flex-1 items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Open navigation menu"
+                className="rounded-full border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 dark:border-white/10 dark:bg-[#1F222A] dark:text-slate-300 lg:hidden cursor-pointer"
+              >
+                <MenuIcon className="h-5 w-5" />
+              </button>
+
+              <form onSubmit={handleGlobalSearch} className="relative w-full max-w-md">
+                <SearchIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={globalSearch}
+                  onChange={(e) => setGlobalSearch(e.target.value)}
+                  placeholder="Search parents, child devices, logs..."
+                  className="w-full rounded-full border border-transparent bg-[#EFEFF3] py-2 pl-10 pr-4 text-[13px] text-slate-800 placeholder:text-slate-400 transition focus:border-[#F37021]/40 focus:bg-white focus:outline-none dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-[#1F222A]"
+                />
+              </form>
             </div>
-          </div>
 
-          <div className="flex items-center gap-2.5">
-            <span className="hidden items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/25 sm:inline-flex">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              Live
-            </span>
-            <ThemeToggle />
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 dark:border-slate-700 dark:bg-slate-800 dark:text-rose-400 dark:hover:bg-rose-500/15 sm:inline-flex cursor-pointer"
-            >
-              <LogOutIcon className="h-3.5 w-3.5" />
-              Logout
-            </button>
-          </div>
-        </header>
+            <div className="flex items-center gap-2.5">
+              <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/80 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300 md:inline-flex">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                Live
+              </span>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">
-          <Outlet />
-        </main>
+              <Link
+                to="/dashboard/requests"
+                title="Permission Requests"
+                aria-label="Permission Requests"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-[#E5E7EB] bg-white text-slate-600 shadow-xs transition hover:bg-slate-50 dark:border-white/10 dark:bg-[#1F222A] dark:text-slate-300 dark:hover:bg-white/10"
+              >
+                <BellIcon className="h-4 w-4" />
+              </Link>
+
+              <ThemeToggle compact />
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="hidden items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-3.5 py-2 text-xs font-semibold text-rose-600 shadow-xs transition hover:bg-rose-50 dark:border-white/10 dark:bg-[#1F222A] dark:text-rose-400 dark:hover:bg-rose-500/15 sm:inline-flex cursor-pointer"
+              >
+                <LogOutIcon className="h-3.5 w-3.5" />
+                Logout
+              </button>
+            </div>
+          </header>
+
+          <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-7">
+            <Outlet />
+          </main>
+        </div>
       </div>
     </div>
   );

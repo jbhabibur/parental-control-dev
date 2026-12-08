@@ -4,7 +4,7 @@ import { useTheme } from '../context/theme';
 import { apiRequest } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import { MoonIcon, SunIcon } from '../components/Icons';
-import { Badge, Card, LoadingState, PageHeader } from '../components/UiPrimitives';
+import { Badge, Card, LoadingState, PageHeader, PasswordInput } from '../components/UiPrimitives';
 
 export default function Settings() {
   const { admin, setAdmin } = useAuth();
@@ -142,8 +142,7 @@ export default function Settings() {
                 <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Current Password
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
                   placeholder="Optional"
@@ -154,8 +153,7 @@ export default function Settings() {
                 <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   New Password
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   minLength={8}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
@@ -168,7 +166,7 @@ export default function Settings() {
             <button
               type="submit"
               disabled={saving}
-              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60 dark:bg-indigo-500 dark:hover:bg-indigo-600 cursor-pointer"
+              className="rounded-full bg-[#111315] px-5 py-2 text-xs font-semibold text-white hover:bg-black disabled:opacity-60 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200 cursor-pointer"
             >
               {saving ? 'Saving...' : 'Save Changes'}
             </button>
@@ -190,7 +188,7 @@ export default function Settings() {
               onClick={() => setTheme('light')}
               className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition cursor-pointer ${
                 theme === 'light'
-                  ? 'border-indigo-600 bg-indigo-50/70 ring-2 ring-indigo-500/20 dark:border-indigo-400'
+                  ? 'border-[#F37021] bg-[#FFF5EE] ring-2 ring-[#F37021]/20 dark:border-[#FF8C42]'
                   : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/40'
               }`}
             >
@@ -208,11 +206,11 @@ export default function Settings() {
               onClick={() => setTheme('dark')}
               className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition cursor-pointer ${
                 theme === 'dark'
-                  ? 'border-indigo-500 bg-indigo-500/10 ring-2 ring-indigo-500/25'
+                  ? 'border-[#F37021] bg-[#F37021]/10 ring-2 ring-[#F37021]/25'
                   : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/40'
               }`}
             >
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-800 text-indigo-300">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-800 text-[#FF8C42]">
                 <MoonIcon className="h-5 w-5" />
               </div>
               <div>

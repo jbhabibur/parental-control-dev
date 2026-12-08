@@ -238,7 +238,7 @@ export default function DeviceDetail() {
                       `${item.label} ${!active ? 'enabled' : 'disabled'}.`,
                     )
                   }
-                  className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-left transition hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-800/40 dark:hover:border-indigo-500/50 cursor-pointer"
+                  className="flex items-center justify-between rounded-2xl border border-slate-200 bg-[#FAFAFC] p-3.5 text-left transition hover:border-[#F37021]/50 dark:border-white/10 dark:bg-white/5 dark:hover:border-[#FF8C42]/50 cursor-pointer"
                 >
                   <div>
                     <p className="text-xs font-semibold text-slate-900 dark:text-white">
@@ -248,7 +248,7 @@ export default function DeviceDetail() {
                   </div>
                   <span
                     className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition ${
-                      active ? 'bg-indigo-600 dark:bg-indigo-500' : 'bg-slate-300 dark:bg-slate-700'
+                      active ? 'bg-[#F37021] dark:bg-[#FF8C42]' : 'bg-slate-300 dark:bg-slate-700'
                     }`}
                   >
                     <span

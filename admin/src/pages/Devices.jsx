@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
 import {
@@ -16,6 +16,7 @@ import {
 import {
   Badge,
   Card,
+  ConfirmModal,
   EmptyState,
   LoadingState,
   PageHeader,
@@ -31,16 +32,29 @@ const STATUS_FILTERS = [
 ];
 
 export default function Devices() {
+  const [searchParams] = useSearchParams();
+  const urlSearch = searchParams.get('search') || '';
+  const [prevUrlSearch, setPrevUrlSearch] = useState(urlSearch);
   const [devices, setDevices] = useState([]);
   const [pagination, setPagination] = useState(null);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(urlSearch);
   const [status, setStatus] = useState('ALL');
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [mutatingId, setMutatingId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [confirmDevice, setConfirmDevice] = useState(null);
   const [registryLocks, setRegistryLocks] = useState([]);
   const [clearingRegistryId, setClearingRegistryId] = useState(null);
+  const [confirmLock, setConfirmLock] = useState(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  if (urlSearch !== prevUrlSearch) {
+    setPrevUrlSearch(urlSearch);
+    setSearch(urlSearch);
+    setPage(1);
+  }
 
   const loadRegistry = useCallback(async () => {
     try {
@@ -75,18 +89,31 @@ export default function Devices() {
     return () => clearTimeout(timer);
   }, [loadDevices, loadRegistry]);
 
-  const handleReleaseLock = async (lock) => {
-    if (
-      !window.confirm(
-        `Release ${lock.role} hardware lock for "${lock.hardwareId}"? This allows the device to bind as either Parent or Child again.`,
-      )
-    ) {
-      return;
-    }
+  const handleConfirmDeleteDevice = async () => {
+    if (!confirmDevice) return;
     try {
-      setClearingRegistryId(lock.id);
-      await apiRequest(`/admin/device-registry/${lock.id}`, { method: 'DELETE' });
-      setRegistryLocks((prev) => prev.filter((item) => item.id !== lock.id));
+      setError('');
+      setNotice('');
+      setDeletingId(confirmDevice.id);
+      const res = await apiRequest(`/admin/devices/${confirmDevice.id}`, { method: 'DELETE' });
+      setNotice(res?.message || `Deleted child device "${confirmDevice.deviceName}".`);
+      setConfirmDevice(null);
+      await Promise.all([loadDevices(), loadRegistry()]);
+    } catch (err) {
+      setError(err.message || 'Failed to delete child device.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleConfirmReleaseLock = async () => {
+    if (!confirmLock) return;
+    try {
+      setClearingRegistryId(confirmLock.id);
+      await apiRequest(`/admin/device-registry/${confirmLock.id}`, { method: 'DELETE' });
+      setRegistryLocks((prev) => prev.filter((item) => item.id !== confirmLock.id));
+      setNotice(`Released ${confirmLock.role} hardware lock for ${confirmLock.hardwareId}.`);
+      setConfirmLock(null);
     } catch (err) {
       setError(err.message || 'Failed to release hardware lock.');
     } finally {
@@ -116,12 +143,15 @@ export default function Devices() {
     <div className="space-y-6">
       <PageHeader
         title="Child Devices"
-        description="Monitor live device telemetry, lock status, network access, and inspect policies."
+        description="Monitor live device telemetry, toggle restrictions, inspect policies, or delete child devices."
         actions={
           <button
             type="button"
-            onClick={loadDevices}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+            onClick={() => {
+              loadDevices();
+              loadRegistry();
+            }}
+            className="inline-flex items-center gap-2 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 dark:border-white/10 dark:bg-[#1F222A] dark:text-slate-200 dark:hover:bg-white/10 cursor-pointer"
           >
             <RefreshIcon className="h-3.5 w-3.5" />
             Refresh
@@ -135,10 +165,16 @@ export default function Devices() {
         </div>
       )}
 
+      {notice && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+          {notice}
+        </div>
+      )}
+
       <Card>
-        <div className="flex flex-col gap-3 border-b border-slate-200 p-4 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-3 border-b border-slate-100 p-4 dark:border-white/10 lg:flex-row lg:items-center lg:justify-between">
           <div className="relative flex-1 lg:max-w-sm">
-            <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <SearchIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={search}
@@ -147,7 +183,7 @@ export default function Devices() {
                 setSearch(e.target.value);
               }}
               placeholder="Search device name, model, hardware ID, parent..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900"
+              className="w-full rounded-full border border-transparent bg-[#EFEFF3] py-2 pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#F37021]/40 focus:bg-white focus:outline-none dark:bg-white/5 dark:text-slate-100 dark:focus:bg-[#14161B]"
             />
           </div>
 
@@ -160,10 +196,10 @@ export default function Devices() {
                   setPage(1);
                   setStatus(item.key);
                 }}
-                className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
                   status === item.key
-                    ? 'bg-indigo-600 text-white dark:bg-indigo-500'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    ? 'bg-[#111315] text-white dark:bg-white dark:text-slate-900'
+                    : 'bg-[#F4F5F7] text-slate-600 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10'
                 }`}
               >
                 {item.label}
@@ -185,20 +221,20 @@ export default function Devices() {
             {/* Desktop Table */}
             <div className="hidden overflow-x-auto lg:block">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-400">
+                <thead className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:border-white/10 dark:text-slate-500">
                   <tr>
-                    <th className="px-5 py-3.5">Device</th>
+                    <th className="px-6 py-3.5">Device</th>
                     <th className="px-5 py-3.5">Parent</th>
                     <th className="px-5 py-3.5">Status</th>
                     <th className="px-5 py-3.5">Telemetry</th>
                     <th className="px-5 py-3.5">Quick Controls</th>
-                    <th className="px-5 py-3.5 text-right">Details</th>
+                    <th className="px-6 py-3.5 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
                   {devices.map((device) => (
-                    <tr key={device.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                      <td className="px-5 py-4">
+                    <tr key={device.id} className="transition hover:bg-slate-50/70 dark:hover:bg-white/5">
+                      <td className="px-6 py-4">
                         <p className="font-semibold text-slate-900 dark:text-white">
                           {device.deviceName}
                         </p>
@@ -221,7 +257,7 @@ export default function Devices() {
                           </Badge>
                           {device.isDeviceOwner && <Badge variant="info">Owner</Badge>}
                           {device.isLocked && <Badge variant="danger">Locked</Badge>}
-                          {device.isInternetBlocked && <Badge variant="warning">Net Off</Badge>}
+                          {device.isInternetBlocked && <Badge variant="warning">No Net</Badge>}
                         </div>
                       </td>
                       <td className="px-5 py-4 text-xs text-slate-500 dark:text-slate-400">
@@ -244,10 +280,10 @@ export default function Devices() {
                             type="button"
                             disabled={mutatingId === `${device.id}-isLocked`}
                             onClick={() => toggleControl(device, 'isLocked')}
-                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                            className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
                               device.isLocked
                                 ? 'bg-rose-100 text-rose-700 hover:bg-rose-200 dark:bg-rose-500/20 dark:text-rose-300'
-                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                                : 'bg-[#F4F5F7] text-slate-700 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-300'
                             }`}
                           >
                             {device.isLocked ? (
@@ -267,10 +303,10 @@ export default function Devices() {
                             type="button"
                             disabled={mutatingId === `${device.id}-isInternetBlocked`}
                             onClick={() => toggleControl(device, 'isInternetBlocked')}
-                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                            className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
                               device.isInternetBlocked
-                                ? 'bg-amber-100 text-amber-800 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-300'
-                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                                ? 'bg-orange-100 text-orange-800 hover:bg-orange-200 dark:bg-orange-500/20 dark:text-orange-300'
+                                : 'bg-[#F4F5F7] text-slate-700 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-300'
                             }`}
                           >
                             {device.isInternetBlocked ? (
@@ -287,13 +323,24 @@ export default function Devices() {
                           </button>
                         </div>
                       </td>
-                      <td className="px-5 py-4 text-right">
-                        <Link
-                          to={`/dashboard/devices/${device.id}`}
-                          className="inline-flex items-center rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:bg-indigo-500/25"
-                        >
-                          Inspect
-                        </Link>
+                      <td className="px-6 py-4 text-right">
+                        <div className="inline-flex items-center gap-2">
+                          <Link
+                            to={`/dashboard/devices/${device.id}`}
+                            className="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-[#F37021] hover:text-[#F37021] dark:border-white/10 dark:bg-white/5 dark:text-slate-200"
+                          >
+                            Inspect
+                          </Link>
+                          <button
+                            type="button"
+                            disabled={deletingId === device.id}
+                            onClick={() => setConfirmDevice(device)}
+                            className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20 cursor-pointer"
+                          >
+                            <TrashIcon className="h-3.5 w-3.5" />
+                            Delete
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -302,7 +349,7 @@ export default function Devices() {
             </div>
 
             {/* Mobile & Tablet Cards */}
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 lg:hidden">
+            <div className="divide-y divide-slate-100 dark:divide-white/5 lg:hidden">
               {devices.map((device) => (
                 <div key={device.id} className="space-y-3 p-4">
                   <div className="flex items-start justify-between gap-2">
@@ -329,23 +376,31 @@ export default function Devices() {
                     <button
                       type="button"
                       onClick={() => toggleControl(device, 'isLocked')}
-                      className="rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      className="rounded-full bg-[#F4F5F7] px-3 py-1.5 text-xs font-semibold text-slate-700 dark:bg-white/5 dark:text-slate-200"
                     >
                       {device.isLocked ? 'Unlock' : 'Lock'}
                     </button>
                     <button
                       type="button"
                       onClick={() => toggleControl(device, 'isInternetBlocked')}
-                      className="rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      className="rounded-full bg-[#F4F5F7] px-3 py-1.5 text-xs font-semibold text-slate-700 dark:bg-white/5 dark:text-slate-200"
                     >
                       {device.isInternetBlocked ? 'Allow Net' : 'Block Net'}
                     </button>
                     <Link
                       to={`/dashboard/devices/${device.id}`}
-                      className="ml-auto rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white dark:bg-indigo-500"
+                      className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-white/5 dark:text-slate-200"
                     >
                       Inspect
                     </Link>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDevice(device)}
+                      className="ml-auto inline-flex items-center gap-1 rounded-full bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+                    >
+                      <TrashIcon className="h-3.5 w-3.5" />
+                      Delete
+                    </button>
                   </div>
                 </div>
               ))}
@@ -356,64 +411,95 @@ export default function Devices() {
         )}
       </Card>
 
-      {/* Hardware Role Locks (DeviceRegistry) */}
+      {/* Hardware Role Registry Locks */}
       <Card>
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+        <div className="flex flex-col gap-2 border-b border-slate-100 p-5 dark:border-white/10 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
               Hardware Role Locks ({registryLocks.length})
-            </h3>
+            </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              1-Device-1-Role registry. Release a lock here if a physical device needs to switch between Parent and Child roles.
+              Hardware IDs permanently locked to Parent or Child role. Release a lock to let a device re-register under a different role.
             </p>
           </div>
           <button
             type="button"
             onClick={loadRegistry}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+            className="inline-flex items-center gap-1.5 self-start rounded-full border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-white/5 dark:text-slate-200 cursor-pointer"
           >
             <RefreshIcon className="h-3.5 w-3.5" />
-            Sync
+            Refresh Locks
           </button>
         </div>
+
         {registryLocks.length === 0 ? (
-          <div className="px-5 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-            No hardware role locks recorded.
+          <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+            No active hardware role locks found.
           </div>
         ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+          <div className="divide-y divide-slate-100 dark:divide-white/5">
             {registryLocks.map((lock) => (
               <div
                 key={lock.id}
-                className="flex flex-col justify-between gap-3 px-5 py-3.5 sm:flex-row sm:items-center"
+                className="flex flex-col justify-between gap-2 px-5 py-3.5 sm:flex-row sm:items-center"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="truncate font-mono text-xs font-semibold text-slate-900 dark:text-white">
-                      {lock.hardwareId}
-                    </span>
-                    <Badge variant={lock.role === 'PARENT' ? 'info' : 'success'}>
+                    <Badge variant={lock.role === 'PARENT' ? 'info' : 'warning'}>
                       {lock.role}
                     </Badge>
+                    <p className="truncate font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      {lock.hardwareId}
+                    </p>
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    {lock.deviceModel || 'Unknown model'} · Locked {formatRelativeTime(lock.updatedAt)}
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    Locked {formatRelativeTime(lock.lockedAt)}
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={clearingRegistryId === lock.id}
-                  onClick={() => handleReleaseLock(lock)}
-                  className="inline-flex w-fit items-center gap-1.5 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 dark:bg-rose-500/15 dark:text-rose-300 cursor-pointer"
+                  onClick={() => setConfirmLock(lock)}
+                  className="inline-flex items-center gap-1.5 self-start rounded-full border border-rose-200 bg-rose-50 px-3.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 sm:self-auto cursor-pointer"
                 >
                   <TrashIcon className="h-3.5 w-3.5" />
-                  Release Lock
+                  {clearingRegistryId === lock.id ? 'Releasing...' : 'Release Lock'}
                 </button>
               </div>
             ))}
           </div>
         )}
       </Card>
+
+      <ConfirmModal
+        open={Boolean(confirmDevice)}
+        title="Delete Child Device?"
+        description={
+          confirmDevice
+            ? `Permanently delete "${confirmDevice.deviceName}" (${confirmDevice.deviceModel || 'Android'})?`
+            : ''
+        }
+        warning="This will remove the child device record, revoke active Child & SafeBrowser sessions, and clear its hardware lock."
+        confirmLabel="Delete Child Device"
+        busy={Boolean(deletingId)}
+        onConfirm={handleConfirmDeleteDevice}
+        onCancel={() => setConfirmDevice(null)}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmLock)}
+        title="Release Hardware Lock?"
+        description={
+          confirmLock
+            ? `Release ${confirmLock.role} hardware lock for "${confirmLock.hardwareId}"?`
+            : ''
+        }
+        warning="The device will be allowed to register again as either a Parent or Child device."
+        confirmLabel="Release Lock"
+        busy={Boolean(clearingRegistryId)}
+        onConfirm={handleConfirmReleaseLock}
+        onCancel={() => setConfirmLock(null)}
+      />
     </div>
   );
 }

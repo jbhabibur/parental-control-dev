@@ -110,10 +110,10 @@ export default function Requests() {
                 setPage(1);
                 setStatus(item);
               }}
-              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
                 status === item
-                  ? 'bg-indigo-600 text-white dark:bg-indigo-500'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                  ? 'bg-[#111315] text-white dark:bg-white dark:text-slate-900'
+                  : 'bg-[#F4F5F7] text-slate-600 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10'
               }`}
             >
               {item}

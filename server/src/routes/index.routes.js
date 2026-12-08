@@ -515,7 +515,7 @@ router.get("/admin/overview", requireAdminAuth, async (req, res) => {
       prisma.remoteMediaSession.count({ where: { status: { in: ["REQUESTED", "ACTIVE"] } } }),
       prisma.admin.count(),
       prisma.parent.findMany({
-        take: 5,
+        take: 10,
         orderBy: { createdAt: "desc" },
         select: {
           id: true,
@@ -524,6 +524,24 @@ router.get("/admin/overview", requireAdminAuth, async (req, res) => {
           authProvider: true,
           lastLoginAt: true,
           createdAt: true,
+          devices: {
+            orderBy: { updatedAt: "desc" },
+            select: {
+              id: true,
+              deviceName: true,
+              deviceModel: true,
+              osVersion: true,
+              isActive: true,
+              isBound: true,
+              isLocked: true,
+              isInternetBlocked: true,
+              isDeviceOwner: true,
+              batteryLevel: true,
+              isCharging: true,
+              networkType: true,
+              lastSyncedAt: true,
+            },
+          },
           _count: { select: { devices: true } },
         },
       }),
@@ -1719,6 +1737,273 @@ router.delete("/admin/browsing-logs", requireAdminAuth, async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to clear browsing logs.",
+      error: error.message,
+    });
+  }
+});
+
+// Helper: emit policy_updated to Child & Parent rooms when admin modifies Safe Browsing rules
+const emitAdminSafeBrowsingPolicyUpdated = (req, childDeviceId, parentId, reason) => {
+  try {
+    const io = req.app.get("io") || getIO();
+    if (!io || !childDeviceId) return;
+    const payload = {
+      childDeviceId,
+      childId: childDeviceId,
+      reason,
+      updatedAt: new Date().toISOString(),
+    };
+    io.to(`child:${childDeviceId}`).emit("safe_browsing:policy_updated", payload);
+    io.to(`child:${childDeviceId}`).emit("policy_updated", payload);
+    if (parentId) {
+      io.to(`parent:${parentId}`).emit("safe_browsing:policy_updated", payload);
+      io.to(`parent_${parentId}`).emit("safe_browsing:policy_updated", payload);
+    }
+  } catch (err) {
+    console.warn("Socket emit on admin safe-browsing policy update failed:", err.message);
+  }
+};
+
+// GET /api/admin/safe-browsing/rules
+router.get("/admin/safe-browsing/rules", requireAdminAuth, async (req, res) => {
+  try {
+    const childDeviceId =
+      typeof req.query.childDeviceId === "string" ? req.query.childDeviceId.trim() : "";
+    const ruleType = typeof req.query.ruleType === "string" ? req.query.ruleType.trim() : "ALL";
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+
+    const where = {};
+    if (childDeviceId) where.childDeviceId = childDeviceId;
+    if (ruleType && ruleType !== "ALL") where.ruleType = ruleType;
+    if (search) {
+      where.OR = [
+        { domain: { contains: search, mode: "insensitive" } },
+        { category: { contains: search, mode: "insensitive" } },
+      ];
+    }
+
+    const [rules, devices] = await Promise.all([
+      prisma.websiteRule.findMany({
+        where,
+        orderBy: { updatedAt: "desc" },
+        take: 150,
+        select: {
+          id: true,
+          childDeviceId: true,
+          domain: true,
+          ruleType: true,
+          category: true,
+          isActive: true,
+          createdAt: true,
+          updatedAt: true,
+          childDevice: {
+            select: {
+              id: true,
+              deviceName: true,
+              isLocked: true,
+              parent: { select: { id: true, name: true, email: true } },
+            },
+          },
+        },
+      }),
+      prisma.childDevice.findMany({
+        orderBy: { deviceName: "asc" },
+        select: {
+          id: true,
+          deviceName: true,
+          isBound: true,
+          isLocked: true,
+          parent: { select: { email: true } },
+        },
+      }),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      data: { rules, devices },
+    });
+  } catch (error) {
+    console.error("Admin safe browsing rules error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load Safe Browsing rules.",
+      error: error.message,
+    });
+  }
+});
+
+// POST /api/admin/safe-browsing/rules
+router.post("/admin/safe-browsing/rules", requireAdminAuth, async (req, res) => {
+  try {
+    const { childDeviceId, domain, ruleType = "BLOCK", category = "CUSTOM", isActive = true } =
+      req.body || {};
+
+    if (!childDeviceId || !domain || !String(domain).trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "Child device and domain/keyword are required.",
+      });
+    }
+
+    const device = await prisma.childDevice.findUnique({
+      where: { id: childDeviceId },
+      select: { id: true, parentId: true, deviceName: true },
+    });
+    if (!device) {
+      return res.status(404).json({
+        success: false,
+        message: "Child device not found.",
+      });
+    }
+
+    const normalizedDomain = String(domain)
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, "")
+      .replace(/\/.*$/, "");
+
+    const rule = await prisma.websiteRule.upsert({
+      where: {
+        childDeviceId_domain: {
+          childDeviceId,
+          domain: normalizedDomain,
+        },
+      },
+      update: {
+        ruleType: ruleType === "ALLOW" ? "ALLOW" : "BLOCK",
+        category: String(category || "CUSTOM").trim().toUpperCase(),
+        isActive: Boolean(isActive),
+      },
+      create: {
+        childDeviceId,
+        domain: normalizedDomain,
+        ruleType: ruleType === "ALLOW" ? "ALLOW" : "BLOCK",
+        category: String(category || "CUSTOM").trim().toUpperCase(),
+        isActive: Boolean(isActive),
+      },
+      include: {
+        childDevice: {
+          select: {
+            id: true,
+            deviceName: true,
+            isLocked: true,
+            parent: { select: { id: true, name: true, email: true } },
+          },
+        },
+      },
+    });
+
+    await invalidateDevicePolicyCache(childDeviceId);
+    emitAdminSafeBrowsingPolicyUpdated(req, childDeviceId, device.parentId, "ADMIN_RULE_UPSERTED");
+
+    await logAdminAction(
+      req.admin.id,
+      "SAFE_BROWSING_RULE_SAVED",
+      "WEBSITE_RULE",
+      rule.id,
+      { childDeviceId, domain: normalizedDomain, ruleType: rule.ruleType, category: rule.category },
+      req,
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: `Rule "${normalizedDomain}" synced to ${device.deviceName}.`,
+      data: rule,
+    });
+  } catch (error) {
+    console.error("Admin save safe browsing rule error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to save Safe Browsing rule.",
+      error: error.message,
+    });
+  }
+});
+
+// PATCH /api/admin/safe-browsing/rules/:ruleId
+router.patch("/admin/safe-browsing/rules/:ruleId", requireAdminAuth, async (req, res) => {
+  try {
+    const { ruleId } = req.params;
+    const existing = await prisma.websiteRule.findUnique({
+      where: { id: ruleId },
+      include: { childDevice: { select: { id: true, parentId: true } } },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ success: false, message: "Rule not found." });
+    }
+
+    const updated = await prisma.websiteRule.update({
+      where: { id: ruleId },
+      data: {
+        ...(typeof req.body?.isActive === "boolean" ? { isActive: req.body.isActive } : {}),
+        ...(req.body?.ruleType ? { ruleType: req.body.ruleType === "ALLOW" ? "ALLOW" : "BLOCK" } : {}),
+      },
+    });
+
+    await invalidateDevicePolicyCache(existing.childDeviceId);
+    emitAdminSafeBrowsingPolicyUpdated(
+      req,
+      existing.childDeviceId,
+      existing.childDevice?.parentId,
+      "ADMIN_RULE_UPDATED",
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Safe Browsing rule updated and synced.",
+      data: updated,
+    });
+  } catch (error) {
+    console.error("Admin update safe browsing rule error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to update Safe Browsing rule.",
+      error: error.message,
+    });
+  }
+});
+
+// DELETE /api/admin/safe-browsing/rules/:ruleId
+router.delete("/admin/safe-browsing/rules/:ruleId", requireAdminAuth, async (req, res) => {
+  try {
+    const { ruleId } = req.params;
+    const existing = await prisma.websiteRule.findUnique({
+      where: { id: ruleId },
+      include: { childDevice: { select: { id: true, parentId: true } } },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ success: false, message: "Rule not found." });
+    }
+
+    await prisma.websiteRule.delete({ where: { id: ruleId } });
+    await invalidateDevicePolicyCache(existing.childDeviceId);
+    emitAdminSafeBrowsingPolicyUpdated(
+      req,
+      existing.childDeviceId,
+      existing.childDevice?.parentId,
+      "ADMIN_RULE_DELETED",
+    );
+
+    await logAdminAction(
+      req.admin.id,
+      "SAFE_BROWSING_RULE_DELETED",
+      "WEBSITE_RULE",
+      ruleId,
+      { domain: existing.domain, childDeviceId: existing.childDeviceId },
+      req,
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: `Deleted rule "${existing.domain}" and synced policy.`,
+    });
+  } catch (error) {
+    console.error("Admin delete safe browsing rule error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to delete Safe Browsing rule.",
       error: error.message,
     });
   }
