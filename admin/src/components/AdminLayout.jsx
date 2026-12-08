@@ -6,6 +6,8 @@ import ThemeToggle from './ThemeToggle';
 import {
   ActivityIcon,
   BellIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ClipboardListIcon,
   CloseIcon,
   DashboardIcon,
@@ -33,11 +35,32 @@ const SECONDARY_NAV = [
   { to: '/dashboard/settings', label: 'Settings', icon: SettingsIcon },
 ];
 
+const SIDEBAR_STORAGE_KEY = 'pc_admin_sidebar_collapsed';
+
 export default function AdminLayout() {
   const { admin, logout } = useAuth();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [globalSearch, setGlobalSearch] = useState('');
+
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const handleLogout = () => {
     logout();
@@ -55,20 +78,30 @@ export default function AdminLayout() {
     }
   };
 
-  const renderBrand = (showClose = false) => (
-    <div className="flex items-center justify-between px-5 pt-6 pb-5">
-      <Link to="/dashboard" className="flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#F37021] text-white shadow-[0_6px_16px_rgba(243,112,33,0.28)]">
+  const renderBrand = (showClose = false, collapsed = false) => (
+    <div
+      className={`flex items-center ${
+        collapsed ? 'justify-center px-2' : 'justify-between px-5'
+      } pt-5 pb-4 shrink-0`}
+    >
+      <Link
+        to="/dashboard"
+        title="SafeGuard"
+        className="flex items-center gap-3 min-w-0"
+      >
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#F37021] text-white shadow-[0_6px_16px_rgba(243,112,33,0.28)]">
           <ShieldIcon className="h-5 w-5" />
         </div>
-        <div className="leading-tight">
-          <p className="text-[17px] font-bold tracking-tight text-slate-900 dark:text-white">
-            Safeguard
-          </p>
-          <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            Powered by AGC-TECH
-          </p>
-        </div>
+        {!collapsed && (
+          <div className="leading-tight min-w-0">
+            <p className="truncate text-[17px] font-bold tracking-tight text-slate-900 dark:text-white">
+              SafeGuard
+            </p>
+            <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Powered by AGC-TECH
+            </p>
+          </div>
+        )}
       </Link>
       {showClose && (
         <button
@@ -83,7 +116,7 @@ export default function AdminLayout() {
     </div>
   );
 
-  const renderNavItem = (item, onNavigate) => {
+  const renderNavItem = (item, onNavigate, collapsed = false) => {
     const Icon = item.icon;
     return (
       <NavLink
@@ -91,70 +124,53 @@ export default function AdminLayout() {
         to={item.to}
         end={item.end}
         onClick={onNavigate}
+        title={collapsed ? item.label : undefined}
+        aria-label={item.label}
         className={({ isActive }) =>
-          `group flex items-center gap-3 rounded-2xl px-3.5 py-2.5 text-[13.5px] font-medium transition ${isActive
-            ? 'bg-white text-slate-900 shadow-[0_2px_10px_rgba(15,23,42,0.06)] dark:bg-white/10 dark:text-white dark:shadow-none'
-            : 'text-slate-600 hover:bg-white/55 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-white'
+          `group flex items-center ${
+            collapsed ? 'justify-center px-2 py-2.5' : 'gap-3 px-3.5 py-2'
+          } rounded-2xl text-[13.5px] font-medium transition ${
+            isActive
+              ? 'bg-white text-slate-900 shadow-[0_2px_10px_rgba(15,23,42,0.06)] dark:bg-white/10 dark:text-white dark:shadow-none'
+              : 'text-slate-600 hover:bg-white/55 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-white'
           }`
         }
       >
         {({ isActive }) => (
           <>
             <Icon
-              className={`h-[18px] w-[18px] shrink-0 transition ${isActive
-                ? 'text-[#F37021] dark:text-[#FF8C42]'
-                : 'text-slate-500 group-hover:text-slate-800 dark:text-slate-400 dark:group-hover:text-slate-200'
-                }`}
+              className={`h-[18px] w-[18px] shrink-0 transition ${
+                isActive
+                  ? 'text-[#F37021] dark:text-[#FF8C42]'
+                  : 'text-slate-500 group-hover:text-slate-800 dark:text-slate-400 dark:group-hover:text-slate-200'
+              }`}
             />
-            <span className="flex-1 truncate">{item.label}</span>
+            {!collapsed && <span className="flex-1 truncate">{item.label}</span>}
           </>
         )}
       </NavLink>
     );
   };
 
-  const renderNavLinks = (onNavigate) => (
-    <div className="flex flex-1 flex-col justify-between overflow-y-auto px-3.5 py-2">
-      <nav className="space-y-1.5">
-        {PRIMARY_NAV.map((item) => renderNavItem(item, onNavigate))}
+  const renderNavLinks = (onNavigate, collapsed = false) => (
+    <div
+      className={`flex flex-1 flex-col justify-between overflow-hidden ${
+        collapsed ? 'px-2.5' : 'px-3.5'
+      } pb-4 pt-1`}
+    >
+      <nav className="space-y-1">
+        {PRIMARY_NAV.map((item) => renderNavItem(item, onNavigate, collapsed))}
       </nav>
 
-      <div className="mt-6 space-y-1.5 pt-4 border-t border-black/5 dark:border-white/5">
-        {SECONDARY_NAV.map((item) => renderNavItem(item, onNavigate))}
-      </div>
-    </div>
-  );
-
-  const renderSidebarFooter = () => (
-    <div className="p-3.5">
-      <div className="flex items-center gap-3 rounded-2xl bg-white/80 p-2.5 shadow-[0_2px_8px_rgba(15,23,42,0.04)] backdrop-blur-xs dark:bg-white/5">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#F37021] to-[#F59E0B] text-xs font-bold text-white">
-          {getInitials(admin?.name, admin?.email)}
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
-            {admin?.name || 'Admin'}
-          </p>
-          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-            {admin?.role?.replace('_', ' ') || 'ADMIN'}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={handleLogout}
-          title="Sign out"
-          aria-label="Sign out"
-          className="rounded-full p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 cursor-pointer"
-        >
-          <LogOutIcon className="h-4 w-4" />
-        </button>
+      <div className="space-y-1 border-t border-black/5 pt-3 dark:border-white/5">
+        {SECONDARY_NAV.map((item) => renderNavItem(item, onNavigate, collapsed))}
       </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen bg-[#ECE9E3] text-slate-900 dark:bg-[#0F1115] dark:text-slate-100 lg:p-3">
-      <div className="mx-auto flex min-h-[calc(100vh-1.5rem)] max-w-[1600px] overflow-hidden bg-[#FAFAFC] shadow-[0_20px_60px_rgba(15,23,42,0.08)] dark:bg-[#171920] lg:rounded-[28px] lg:border lg:border-white/80 dark:lg:border-white/10">
+    <div className="min-h-screen bg-[#ECE9E3] text-slate-900 dark:bg-[#0F1115] dark:text-slate-100 lg:h-screen lg:overflow-hidden lg:p-3">
+      <div className="mx-auto flex min-h-screen max-w-[1600px] overflow-hidden bg-[#FAFAFC] shadow-[0_20px_60px_rgba(15,23,42,0.08)] dark:bg-[#171920] lg:h-full lg:min-h-0 lg:rounded-[28px] lg:border lg:border-white/80 dark:lg:border-white/10">
         {/* Mobile Sidebar Drawer */}
         {sidebarOpen && (
           <div className="fixed inset-0 z-50 flex lg:hidden">
@@ -162,25 +178,28 @@ export default function AdminLayout() {
               className="fixed inset-0 bg-slate-950/45 backdrop-blur-xs"
               onClick={() => setSidebarOpen(false)}
             />
-            <aside className="wb-sidebar-surface relative z-10 flex w-72 max-w-[85vw] flex-col">
-              {renderBrand(true)}
-              {renderNavLinks(() => setSidebarOpen(false))}
-              {renderSidebarFooter()}
+            <aside className="wb-sidebar-surface relative z-10 flex w-72 max-w-[85vw] flex-col overflow-hidden">
+              {renderBrand(true, false)}
+              {renderNavLinks(() => setSidebarOpen(false), false)}
             </aside>
           </div>
         )}
 
-        {/* Desktop Sidebar */}
-        <aside className="wb-sidebar-surface hidden w-64 shrink-0 flex-col lg:flex">
-          {renderBrand(false)}
-          {renderNavLinks()}
-          {renderSidebarFooter()}
+        {/* Fixed Full-Height Desktop Sidebar (No Vertical Scroll) */}
+        <aside
+          className={`wb-sidebar-surface hidden shrink-0 flex-col overflow-hidden transition-all duration-200 lg:flex ${
+            sidebarCollapsed ? 'w-[78px]' : 'w-64'
+          }`}
+        >
+          {renderBrand(false, sidebarCollapsed)}
+          {renderNavLinks(undefined, sidebarCollapsed)}
         </aside>
 
-        {/* Main Panel */}
-        <div className="flex min-w-0 flex-1 flex-col bg-[#FAFAFC] dark:bg-[#171920]">
-          <header className="sticky top-0 z-20 flex h-[72px] items-center justify-between gap-4 border-b border-slate-200/70 bg-[#FAFAFC]/90 px-4 backdrop-blur-md dark:border-white/5 dark:bg-[#171920]/90 sm:px-7">
-            <div className="flex flex-1 items-center gap-3">
+        {/* Main Scrollable Panel */}
+        <div className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-[#FAFAFC] dark:bg-[#171920]">
+          <header className="sticky top-0 z-20 flex h-[72px] shrink-0 items-center justify-between gap-3 border-b border-slate-200/70 bg-[#FAFAFC]/90 px-4 backdrop-blur-md dark:border-white/5 dark:bg-[#171920]/90 sm:px-7">
+            <div className="flex flex-1 items-center gap-2.5">
+              {/* Mobile Menu Trigger */}
               <button
                 type="button"
                 onClick={() => setSidebarOpen(true)}
@@ -188,6 +207,21 @@ export default function AdminLayout() {
                 className="rounded-full border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 dark:border-white/10 dark:bg-[#1F222A] dark:text-slate-300 lg:hidden cursor-pointer"
               >
                 <MenuIcon className="h-5 w-5" />
+              </button>
+
+              {/* Desktop Sidebar Expand / Shrink Toggle */}
+              <button
+                type="button"
+                onClick={toggleSidebarCollapsed}
+                title={sidebarCollapsed ? 'Expand sidebar' : 'Shrink sidebar'}
+                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Shrink sidebar'}
+                className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E5E7EB] bg-white text-slate-600 shadow-xs transition hover:border-[#F37021]/50 hover:text-[#F37021] dark:border-white/10 dark:bg-[#1F222A] dark:text-slate-300 dark:hover:text-[#FF8C42] lg:inline-flex cursor-pointer"
+              >
+                {sidebarCollapsed ? (
+                  <ChevronRightIcon className="h-4 w-4" />
+                ) : (
+                  <ChevronLeftIcon className="h-4 w-4" />
+                )}
               </button>
 
               <form onSubmit={handleGlobalSearch} className="relative w-full max-w-md">
@@ -202,8 +236,8 @@ export default function AdminLayout() {
               </form>
             </div>
 
-            <div className="flex items-center gap-2.5">
-              <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/80 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300 md:inline-flex">
+            <div className="flex items-center gap-2">
+              <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/80 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300 xl:inline-flex">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 Live
               </span>
@@ -219,14 +253,31 @@ export default function AdminLayout() {
 
               <ThemeToggle compact />
 
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="hidden items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-3.5 py-2 text-xs font-semibold text-rose-600 shadow-xs transition hover:bg-rose-50 dark:border-white/10 dark:bg-[#1F222A] dark:text-rose-400 dark:hover:bg-rose-500/15 sm:inline-flex cursor-pointer"
-              >
-                <LogOutIcon className="h-3.5 w-3.5" />
-                Logout
-              </button>
+              {/* Combined Top-Bar User Info & Logout */}
+              <div className="flex items-center gap-2 rounded-full border border-[#E5E7EB] bg-white p-1 pl-1.5 pr-2 shadow-xs dark:border-white/10 dark:bg-[#1F222A]">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#F37021] to-[#F59E0B] text-[11px] font-bold text-white">
+                  {getInitials(admin?.name, admin?.email)}
+                </div>
+                <div className="hidden leading-tight md:block pr-1">
+                  <p className="max-w-[110px] truncate text-xs font-semibold text-slate-900 dark:text-white">
+                    {admin?.name || 'Admin'}
+                  </p>
+                  <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                    {admin?.role?.replace('_', ' ') || 'ADMIN'}
+                  </p>
+                </div>
+                <span className="hidden h-4 w-px bg-slate-200 dark:bg-white/10 md:block" />
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  title="Sign out"
+                  aria-label="Sign out"
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/15 cursor-pointer"
+                >
+                  <LogOutIcon className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Logout</span>
+                </button>
+              </div>
             </div>
           </header>
 
