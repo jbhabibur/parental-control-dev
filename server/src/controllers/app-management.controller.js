@@ -13,7 +13,10 @@ import {
   getCachedPolicyByHardwareId,
   setRedisOrMemory,
 } from "../config/redis.js";
-import { getDhakaIsoDate } from "../utils/dhaka-time.helper.js";
+import {
+  getDhakaIsoDate,
+  aggregateTodayUsageFromSessions,
+} from "../utils/dhaka-time.helper.js";
 import { expireTemporaryAppUnlocks } from "./permission-request.controller.js";
 
 /**
@@ -679,22 +682,8 @@ export const upsertAppUsageSessionsAndBuildMaps = async (
     },
   });
 
-  const todayUsageSecondsByPackage = {};
-  for (const s of todaySessions) {
-    const diff =
-      new Date(s.endTime).getTime() - new Date(s.startTime).getTime();
-    const secs =
-      diff >= 1000
-        ? Math.round(diff / 1000)
-        : Math.max(0, (s.durationMinutes || 0) * 60);
-    todayUsageSecondsByPackage[s.packageName] =
-      (todayUsageSecondsByPackage[s.packageName] || 0) + secs;
-  }
-
-  const todayUsageByPackage = {};
-  for (const [pkg, secs] of Object.entries(todayUsageSecondsByPackage)) {
-    todayUsageByPackage[pkg] = Math.floor(secs / 60);
-  }
+  const { todayUsageSecondsByPackage, todayUsageByPackage } =
+    aggregateTodayUsageFromSessions(todaySessions);
 
   return {
     syncedCount: formattedData.length,
@@ -1551,24 +1540,8 @@ export const getAppLimitRules = async (req, res, next) => {
       }),
     ]);
 
-    const todayUsageSecondsByPackage = {};
-    for (const s of todaySessions) {
-      const diff =
-        s.startTime && s.endTime
-          ? new Date(s.endTime).getTime() - new Date(s.startTime).getTime()
-          : 0;
-      const secs =
-        diff >= 1000
-          ? Math.round(diff / 1000)
-          : Math.max(0, (s.durationMinutes || 0) * 60);
-      todayUsageSecondsByPackage[s.packageName] =
-        (todayUsageSecondsByPackage[s.packageName] || 0) + secs;
-    }
-
-    const todayUsageByPackage = {};
-    for (const [pkg, secs] of Object.entries(todayUsageSecondsByPackage)) {
-      todayUsageByPackage[pkg] = Math.floor(secs / 60);
-    }
+    const { todayUsageSecondsByPackage, todayUsageByPackage } =
+      aggregateTodayUsageFromSessions(todaySessions);
 
     const {
       systemProtectedPackages,

@@ -7,6 +7,7 @@ import {
   getDevicePermissionStatus,
 } from "../utils/live-store.util.js";
 import { expireTemporaryAppUnlocks } from "./permission-request.controller.js";
+import { aggregateTodayUsageFromSessions } from "../utils/dhaka-time.helper.js";
 
 const getTodayIsoDate = () => {
   return new Intl.DateTimeFormat("en-CA", {
@@ -174,27 +175,8 @@ export const getParentDashboard = async (req, res) => {
           device.appLimitRules || [],
         ) || {};
 
-        const todayUsageSecondsByPackage = {};
-        if (Array.isArray(device.usageSessions)) {
-          for (const session of device.usageSessions) {
-            const diff =
-              session.startTime && session.endTime
-                ? new Date(session.endTime).getTime() -
-                new Date(session.startTime).getTime()
-                : 0;
-            const secs =
-              diff >= 1000
-                ? Math.round(diff / 1000)
-                : Math.max(0, (session.durationMinutes || 0) * 60);
-            todayUsageSecondsByPackage[session.packageName] =
-              (todayUsageSecondsByPackage[session.packageName] || 0) + secs;
-          }
-        }
-
-        const todayUsageByPackage = {};
-        for (const [pkg, secs] of Object.entries(todayUsageSecondsByPackage)) {
-          todayUsageByPackage[pkg] = Math.floor(secs / 60);
-        }
+        const { todayUsageSecondsByPackage, todayUsageByPackage } =
+          aggregateTodayUsageFromSessions(device.usageSessions || []);
 
         const allRequests = Array.isArray(device.permissionRequests)
           ? device.permissionRequests

@@ -215,6 +215,9 @@ export interface ChildDevice {
   permissionRequests?: PermissionRequestItem[];
   appLimitRules?: any[];
   todayUsageByPackage?: Record<string, number>;
+  todayUsageSecondsByPackage?: Record<string, number>;
+  lastLatitude?: number | null;
+  lastLongitude?: number | null;
   safeBrowsingSummary?: SafeBrowsingSummary;
   alertSummary?: DeviceAlertSummary;
   permissionStatus?: {
@@ -1614,17 +1617,61 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
     (selectedChild.alertSummary?.pendingRequestsCount ?? 0)
     : 0;
 
-  const getDeviceQuickStats = useCallback((device: ChildDevice) => {
-    const usageMap = device?.todayUsageByPackage || {};
-    const entries = Object.entries(usageMap)
-      .map(([pkg, mins]) => ({ pkg, mins: Number(mins) || 0 }))
-      .filter(e => e.mins > 0)
-      .sort((a, b) => b.mins - a.mins);
+  const [liveClockNowMs, setLiveClockNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setLiveClockNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
-    const totalMinutes = entries.reduce((sum, e) => sum + e.mins, 0);
-    const h = Math.floor(totalMinutes / 60);
-    const m = totalMinutes % 60;
-    const formattedTotal = h > 0 ? `${h}h ${m}m` : `${m}m`;
+  const getDhakaElapsedSecondsToday = (nowMs: number): number => {
+    const dhakaMs = nowMs + 6 * 3600 * 1000;
+    const secsSinceMidnight = Math.floor((dhakaMs % 86400000) / 1000);
+    return Math.min(86400, Math.max(0, secsSinceMidnight));
+  };
+
+  const formatExactSecondsDuration = (totalSecs: number, lang: string): string => {
+    const safe = Math.max(0, Math.floor(totalSecs || 0));
+    const h = Math.floor(safe / 3600);
+    const m = Math.floor((safe % 3600) / 60);
+    const s = safe % 60;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    if (lang === 'bn') {
+      if (h > 0) return `${h}ঘ ${pad(m)}মি ${pad(s)}সে`;
+      if (m > 0) return `${m}মি ${pad(s)}সে`;
+      return `${s}সে`;
+    }
+    if (h > 0) return `${h}h ${pad(m)}m ${pad(s)}s`;
+    if (m > 0) return `${m}m ${pad(s)}s`;
+    return `${s}s`;
+  };
+
+  const getDeviceQuickStats = useCallback((device: ChildDevice) => {
+    const secsMap = device?.todayUsageSecondsByPackage || null;
+    const minsMap = device?.todayUsageByPackage || {};
+    const entries = secsMap && Object.keys(secsMap).length > 0
+      ? Object.entries(secsMap)
+        .filter(([pkg]) => pkg !== 'com.android.systemui' && pkg !== 'android')
+        .map(([pkg, secs]) => ({ pkg, secs: Math.max(0, Math.floor(Number(secs) || 0)) }))
+        .filter(e => e.secs > 0)
+        .sort((a, b) => b.secs - a.secs)
+      : Object.entries(minsMap)
+        .filter(([pkg]) => pkg !== 'com.android.systemui' && pkg !== 'android')
+        .map(([pkg, mins]) => ({ pkg, secs: Math.max(0, Math.floor((Number(mins) || 0) * 60)) }))
+        .filter(e => e.secs > 0)
+        .sort((a, b) => b.secs - a.secs);
+
+    const baseSeconds = entries.reduce((sum, e) => sum + e.secs, 0);
+    const lastSyncMs = device?.lastSyncedAt ? new Date(device.lastSyncedAt).getTime() : 0;
+    const liveDeltaSecs =
+      device.isActive && !device.isLocked && lastSyncMs > 0
+        ? Math.min(180, Math.max(0, Math.floor((liveClockNowMs - lastSyncMs) / 1000)))
+        : 0;
+    const maxDaySecs = getDhakaElapsedSecondsToday(liveClockNowMs);
+    const totalSeconds = Math.min(maxDaySecs, baseSeconds + liveDeltaSecs);
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    const formattedTotal = formatExactSecondsDuration(totalSeconds, language);
 
     const rawCurrentPkg = device.currentAppPackage || null;
     const rawCurrentName = device.currentAppName || null;
@@ -1645,6 +1692,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
 
     return {
       totalMinutes,
+      totalSeconds,
       formattedTotal,
       activeAppsCount: entries.length,
       currentAppLabel,
@@ -1652,7 +1700,7 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
       pendingCount,
       missingCount,
     };
-  }, []);
+  }, [liveClockNowMs, language]);
 
   useEffect(() => {
     if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
@@ -2785,7 +2833,15 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                       <TouchableOpacity
                         key={child.id}
                         activeOpacity={0.9}
-                        onPress={() => handleSelectChildCard(child.id)}
+                        onPress={() => {
+                          if (isSelected || devices.length === 1) {
+                            navigation.navigate('TodaysEventReport', {
+                              device: child,
+                            });
+                          } else {
+                            handleSelectChildCard(child.id);
+                          }
+                        }}
                         style={{
                           width: rScale(214, screenWidth),
                           padding: rScale(12, screenWidth),
@@ -2990,6 +3046,47 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                             </Text>
                           </View>
 
+                          {child.isLocked && (
+                            <View
+                              style={{
+                                backgroundColor: '#FEE2E2',
+                                paddingHorizontal: 6,
+                                paddingVertical: 3,
+                                borderRadius: 7,
+                              }}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: rFont(9.5, screenWidth),
+                                  fontWeight: '800',
+                                  color: '#DC2626',
+                                }}
+                              >
+                                {language === 'bn' ? 'লকড' : 'Locked'}
+                              </Text>
+                            </View>
+                          )}
+                          {child.isInternetBlocked && !child.isLocked && (
+                            <View
+                              style={{
+                                backgroundColor: '#FEF3C7',
+                                paddingHorizontal: 6,
+                                paddingVertical: 3,
+                                borderRadius: 7,
+                              }}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: rFont(9.5, screenWidth),
+                                  fontWeight: '800',
+                                  color: '#B45309',
+                                }}
+                              >
+                                {language === 'bn' ? 'নেট বন্ধ' : 'Net Off'}
+                              </Text>
+                            </View>
+                          )}
+
                           {hasAlert && (
                             <View
                               style={{
@@ -3092,11 +3189,49 @@ const HomeScreen: React.FC<Props> = ({ route, navigation }) => {
                                 ? language === 'bn'
                                   ? 'হোম / আইডল'
                                   : 'Home / Idle'
-                                : language === 'bn'
-                                  ? 'অফলাইন'
-                                  : 'Offline'}
+                                : child.lastSyncedAt
+                                  ? `${language === 'bn' ? 'শেষ দেখা' : 'Seen'} ${new Date(
+                                    child.lastSyncedAt,
+                                  ).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}`
+                                  : language === 'bn'
+                                    ? 'অফলাইন'
+                                    : 'Offline'}
                           </Text>
                         </View>
+
+                        <TouchableOpacity
+                          activeOpacity={0.75}
+                          onPress={() =>
+                            navigation.navigate('TodaysEventReport', {
+                              device: child,
+                            })
+                          }
+                          style={{
+                            marginTop: 6,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            paddingTop: 5,
+                            borderTopWidth: 1,
+                            borderTopColor: theme.border,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: rFont(10.5, screenWidth),
+                              fontWeight: '700',
+                              color: theme.primary,
+                            }}
+                          >
+                            {language === 'bn'
+                              ? 'আজকের রিপোর্ট ও ডিটেইলস'
+                              : "Today's Report & Details"}
+                          </Text>
+                          <ChevronRight size={13} color={theme.primary} strokeWidth={2.4} />
+                        </TouchableOpacity>
                       </TouchableOpacity>
                     );
                   })}

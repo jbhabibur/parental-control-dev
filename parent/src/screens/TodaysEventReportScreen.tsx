@@ -127,22 +127,30 @@ const toLocaleNum = (val: number, lang: string): string => {
   return String(safe);
 };
 
-const formatDurationDynamic = (mins: number, lang: string): string => {
-  const safe = Math.max(0, Math.round(mins || 0));
-  const h = Math.floor(safe / 60);
-  const m = safe % 60;
+const formatDurationDynamic = (totalSecs: number, lang: string): string => {
+  const safe = Math.max(0, Math.floor(totalSecs || 0));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
   const hStr = toLocaleNum(h, lang);
-  const mStr = toLocaleNum(m, lang);
+  const mStr = lang === 'bn' ? toLocaleNum(m, lang) : String(m).padStart(h > 0 ? 2 : 1, '0');
+  const sStr = lang === 'bn' ? toLocaleNum(s, lang) : String(s).padStart(2, '0');
 
   if (lang === 'bn') {
-    if (h > 0 && m > 0) return `${hStr}ঘ ${mStr}মি`;
-    if (h > 0) return `${hStr}ঘ ০মি`;
-    return `${mStr}মি`;
+    if (h > 0) return `${hStr}ঘ ${mStr}মি ${sStr}সে`;
+    if (m > 0) return `${mStr}মি ${sStr}সে`;
+    return `${sStr}সে`;
   }
 
-  if (h > 0 && m > 0) return `${hStr}h ${mStr}m`;
-  if (h > 0) return `${hStr}h 0m`;
-  return `${mStr}m`;
+  if (h > 0) return `${hStr}h ${mStr}m ${sStr}s`;
+  if (m > 0) return `${mStr}m ${sStr}s`;
+  return `${sStr}s`;
+};
+
+const getDhakaElapsedSecondsToday = (nowMs: number): number => {
+  const dhakaMs = nowMs + 6 * 3600 * 1000;
+  const secsSinceMidnight = Math.floor((dhakaMs % 86400000) / 1000);
+  return Math.min(86400, Math.max(0, secsSinceMidnight));
 };
 
 export default function TodaysEventReportScreen({ route, navigation }: Props) {
@@ -174,9 +182,23 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
   const skeletonBase = theme.primarySoft || theme.border;
   const skeletonHighlight = theme.cardBg || '#FFFFFF';
 
-  const [usageMap, setUsageMap] = useState<Record<string, number>>(
-    () => (device as any)?.todayUsageByPackage || {},
+  const [usageSecondsMap, setUsageSecondsMap] = useState<Record<string, number>>(
+    () => {
+      const secsObj = (device as any)?.todayUsageSecondsByPackage;
+      if (secsObj && typeof secsObj === 'object' && Object.keys(secsObj).length > 0) {
+        return secsObj;
+      }
+      const minsObj = (device as any)?.todayUsageByPackage || {};
+      const mapped: Record<string, number> = {};
+      Object.entries(minsObj).forEach(([k, v]) => {
+        mapped[k] = Math.max(0, Math.floor((Number(v) || 0) * 60));
+      });
+      return mapped;
+    },
   );
+  const [visibleAppsCount, setVisibleAppsCount] = useState(10);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const [lastSyncMs, setLastSyncMs] = useState<number>(() => Date.now());
   const [installedApps, setInstalledApps] = useState<any[]>(
     () => (device as any)?.installedApps || [],
   );
@@ -204,10 +226,21 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
         if (mgmtRes?.data?.success && mgmtRes.data?.data) {
           const d = mgmtRes.data.data;
           if (
+            d.todayUsageSecondsByPackage &&
+            typeof d.todayUsageSecondsByPackage === 'object'
+          ) {
+            setUsageSecondsMap(d.todayUsageSecondsByPackage);
+            setLastSyncMs(Date.now());
+          } else if (
             d.todayUsageByPackage &&
             typeof d.todayUsageByPackage === 'object'
           ) {
-            setUsageMap(d.todayUsageByPackage);
+            const mapped: Record<string, number> = {};
+            Object.entries(d.todayUsageByPackage).forEach(([k, v]) => {
+              mapped[k] = Math.max(0, Math.floor((Number(v) || 0) * 60));
+            });
+            setUsageSecondsMap(mapped);
+            setLastSyncMs(Date.now());
           }
           if (Array.isArray(d.installedApps)) {
             setInstalledApps(d.installedApps);
@@ -237,9 +270,26 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
   }, [fetchReport]);
 
   useEffect(() => {
+    const timer = setInterval(() => {
+      setNowTickMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
     const onUsageSynced = (payload: any) => {
-      if (payload?.deviceId === device.id && payload?.todayUsageByPackage) {
-        setUsageMap(prev => ({ ...prev, ...payload.todayUsageByPackage }));
+      if (payload?.deviceId === device.id) {
+        if (payload?.todayUsageSecondsByPackage) {
+          setUsageSecondsMap(payload.todayUsageSecondsByPackage);
+          setLastSyncMs(Date.now());
+        } else if (payload?.todayUsageByPackage) {
+          const mapped: Record<string, number> = {};
+          Object.entries(payload.todayUsageByPackage).forEach(([k, v]) => {
+            mapped[k] = Math.max(0, Math.floor((Number(v) || 0) * 60));
+          });
+          setUsageSecondsMap(mapped);
+          setLastSyncMs(Date.now());
+        }
       }
     };
     const onScreenEvent = (payload: any) => {
@@ -261,25 +311,46 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
       if (a?.packageName) byPkg.set(a.packageName, a);
     });
 
-    return Object.entries(usageMap)
-      .map(([pkg, mins]) => {
+    const isOnline = Boolean((device as any)?.isActive) && !Boolean((device as any)?.isLocked);
+    const activePkg = (device as any)?.currentAppPackage || null;
+    const liveDeltaSecs = isOnline
+      ? Math.min(180, Math.max(0, Math.floor((nowTickMs - lastSyncMs) / 1000)))
+      : 0;
+    const maxDaySecs = getDhakaElapsedSecondsToday(nowTickMs);
+
+    const rawItems = Object.entries(usageSecondsMap)
+      .filter(([pkg]) => pkg !== 'com.android.systemui' && pkg !== 'android')
+      .map(([pkg, secs]) => {
         const appObj = byPkg.get(pkg);
+        const baseSecs = Math.max(0, Math.floor(Number(secs) || 0));
+        const liveSecs = pkg === activePkg ? baseSecs + liveDeltaSecs : baseSecs;
         return {
           packageName: pkg,
           appName: appObj?.appName || pkg,
           appIconUrl: appObj?.appIconUrl || null,
           appObj: appObj || { packageName: pkg, appName: pkg },
-          minutes: Number(mins) || 0,
+          seconds: liveSecs,
         };
       })
-      .filter(item => item.minutes > 0)
-      .sort((a, b) => b.minutes - a.minutes);
-  }, [usageMap, installedApps]);
+      .filter(item => item.seconds > 0)
+      .sort((a, b) => b.seconds - a.seconds);
 
-  const totalMinutes = useMemo(
-    () => appUsageBreakdown.reduce((sum, item) => sum + item.minutes, 0),
-    [appUsageBreakdown],
-  );
+    const rawSum = rawItems.reduce((sum, item) => sum + item.seconds, 0);
+    if (rawSum > maxDaySecs && maxDaySecs > 0) {
+      const ratio = maxDaySecs / rawSum;
+      return rawItems.map(item => ({
+        ...item,
+        seconds: Math.floor(item.seconds * ratio),
+      }));
+    }
+    return rawItems;
+  }, [usageSecondsMap, installedApps, device, nowTickMs, lastSyncMs]);
+
+  const totalSeconds = useMemo(() => {
+    const maxDaySecs = getDhakaElapsedSecondsToday(nowTickMs);
+    const sum = appUsageBreakdown.reduce((acc, item) => acc + item.seconds, 0);
+    return Math.min(maxDaySecs, sum);
+  }, [appUsageBreakdown, nowTickMs]);
 
   const todayStr = useMemo(() => new Date().toDateString(), []);
   const todaysRequests = useMemo(
@@ -604,7 +675,7 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
               {totalScreenLabelText}
             </Text>
             <Text style={[styles.heroValue, { color: theme.primary }]}>
-              {formatDurationDynamic(totalMinutes, language)}
+              {formatDurationDynamic(totalSeconds, language)}
             </Text>
             <View style={styles.heroStatsRow}>
               <View
@@ -655,87 +726,114 @@ export default function TodaysEventReportScreen({ route, navigation }: Props) {
                 {noAppUsageText}
               </Text>
             ) : (
-              appUsageBreakdown.map((item, idx) => {
-                const share =
-                  totalMinutes > 0
-                    ? Math.max(
-                      4,
-                      Math.round((item.minutes / totalMinutes) * 100),
-                    )
-                    : 0;
-                return (
-                  <TouchableOpacity
-                    key={item.packageName}
-                    activeOpacity={0.75}
-                    onPress={() =>
-                      navigation.navigate('AppDetailUsage', {
-                        device: device as any,
-                        app: item.appObj,
-                      })
-                    }
-                    style={[
-                      styles.appRow,
-                      idx > 0 && [styles.borderTop, { borderTopColor: theme.border }],
-                    ]}
-                  >
-                    <View
+              <>
+                {appUsageBreakdown.slice(0, visibleAppsCount).map((item, idx) => {
+                  const share =
+                    totalSeconds > 0
+                      ? Math.max(
+                        4,
+                        Math.round((item.seconds / totalSeconds) * 100),
+                      )
+                      : 0;
+                  return (
+                    <TouchableOpacity
+                      key={item.packageName}
+                      activeOpacity={0.75}
+                      onPress={() =>
+                        navigation.navigate('AppDetailUsage', {
+                          device: device as any,
+                          app: item.appObj,
+                        })
+                      }
                       style={[
-                        styles.appIconBox,
-                        { backgroundColor: theme.primarySoft },
+                        styles.appRow,
+                        idx > 0 && [styles.borderTop, { borderTopColor: theme.border }],
                       ]}
                     >
-                      {item.appIconUrl ? (
-                        <Image
-                          source={{
-                            uri: item.appIconUrl.startsWith('http')
-                              ? item.appIconUrl
-                              : `data:image/png;base64,${item.appIconUrl}`,
-                          }}
-                          style={styles.appIconImg}
-                        />
-                      ) : (
-                        <Text
-                          style={[
-                            styles.appIconLetter,
-                            { color: theme.primary },
-                          ]}
-                        >
-                          {item.appName.charAt(0).toUpperCase()}
-                        </Text>
-                      )}
-                    </View>
-                    <View style={{ flex: 1, marginLeft: 12 }}>
-                      <View style={styles.appTopLine}>
-                        <Text
-                          style={[styles.appName, { color: theme.textPrimary }]}
-                          numberOfLines={1}
-                        >
-                          {item.appName}
-                        </Text>
-                        <Text style={[styles.appDur, { color: theme.primary }]}>
-                          {formatDurationDynamic(item.minutes, language)}
-                        </Text>
-                      </View>
                       <View
                         style={[
-                          styles.barTrack,
-                          { backgroundColor: theme.screenBg },
+                          styles.appIconBox,
+                          { backgroundColor: theme.primarySoft },
                         ]}
                       >
+                        {item.appIconUrl ? (
+                          <Image
+                            source={{
+                              uri: item.appIconUrl.startsWith('http')
+                                ? item.appIconUrl
+                                : `data:image/png;base64,${item.appIconUrl}`,
+                            }}
+                            style={styles.appIconImg}
+                          />
+                        ) : (
+                          <Text
+                            style={[
+                              styles.appIconLetter,
+                              { color: theme.primary },
+                            ]}
+                          >
+                            {item.appName.charAt(0).toUpperCase()}
+                          </Text>
+                        )}
+                      </View>
+                      <View style={{ flex: 1, marginLeft: 12 }}>
+                        <View style={styles.appTopLine}>
+                          <Text
+                            style={[styles.appName, { color: theme.textPrimary }]}
+                            numberOfLines={1}
+                          >
+                            {item.appName}
+                          </Text>
+                          <Text style={[styles.appDur, { color: theme.primary }]}>
+                            {formatDurationDynamic(item.seconds, language)}
+                          </Text>
+                        </View>
                         <View
                           style={[
-                            styles.barFill,
-                            {
-                              width: `${share}%`,
-                              backgroundColor: theme.primary,
-                            },
+                            styles.barTrack,
+                            { backgroundColor: theme.screenBg },
                           ]}
-                        />
+                        >
+                          <View
+                            style={[
+                              styles.barFill,
+                              {
+                                width: `${share}%`,
+                                backgroundColor: theme.primary,
+                              },
+                            ]}
+                          />
+                        </View>
                       </View>
-                    </View>
+                    </TouchableOpacity>
+                  );
+                })}
+                {appUsageBreakdown.length > visibleAppsCount && (
+                  <TouchableOpacity
+                    activeOpacity={0.8}
+                    onPress={() => setVisibleAppsCount(prev => prev + 10)}
+                    style={{
+                      marginTop: 10,
+                      paddingVertical: 10,
+                      borderRadius: 10,
+                      backgroundColor: theme.primarySoft,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: theme.primary,
+                        fontWeight: '700',
+                        fontSize: 13,
+                      }}
+                    >
+                      {language === 'bn'
+                        ? `আরও দেখুন (${appUsageBreakdown.length - visibleAppsCount}টি বাকি)`
+                        : `Load More Apps (${appUsageBreakdown.length - visibleAppsCount} more)`}
+                    </Text>
                   </TouchableOpacity>
-                );
-              })
+                )}
+              </>
             )}
           </View>
 

@@ -85,15 +85,24 @@ object UsageSessionCollector {
 
             val events = usm.queryEvents(startTime, endTime)
             val event = UsageEvents.Event()
-            val activeStartMap = mutableMapOf<String, Long>()
+            var currentActivePkg: String? = null
+            var currentActiveStartMs = 0L
             val usageSecondsByPkg = mutableMapOf<String, Int>()
+            val maxElapsedSecs = ((endTime - startTime) / 1000L).toInt().coerceIn(0, 86400)
+            var totalRecordedSecs = 0
 
-            fun recordSession(pkg: String, started: Long, ended: Long) {
+            fun recordSession(pkg: String, rawStart: Long, rawEnd: Long) {
+                if (pkg == "com.android.systemui" || pkg == "android") return
+                val started = maxOf(rawStart, startTime)
+                val ended = minOf(rawEnd, endTime)
                 if (ended <= started) return
                 val durMs = ended - started
-                if (durMs >= 1_000L) {
-                    val secs = maxOf(1, Math.round(durMs / 1000f))
-                    val mins = maxOf(1, Math.round(durMs / 60_000f))
+                if (durMs >= 1_000L && totalRecordedSecs < maxElapsedSecs) {
+                    val remaining = maxElapsedSecs - totalRecordedSecs
+                    val secs = minOf(remaining, (durMs / 1000L).toInt())
+                    if (secs <= 0) return
+                    totalRecordedSecs += secs
+                    val mins = secs / 60
                     usageSecondsByPkg[pkg] = (usageSecondsByPkg[pkg] ?: 0) + secs
 
                     val obj = JSONObject().apply {
@@ -110,24 +119,31 @@ object UsageSessionCollector {
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 val pkg = event.packageName ?: continue
+                if (pkg == "com.android.systemui" || pkg == "android") continue
                 if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                    if (!activeStartMap.containsKey(pkg)) {
-                        activeStartMap[pkg] = event.timeStamp
+                    if (currentActivePkg != null && currentActivePkg != pkg) {
+                        recordSession(currentActivePkg!!, currentActiveStartMs, event.timeStamp)
+                        currentActivePkg = pkg
+                        currentActiveStartMs = event.timeStamp
+                    } else if (currentActivePkg == null) {
+                        currentActivePkg = pkg
+                        currentActiveStartMs = event.timeStamp
                     }
                 } else if (
                     event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
                     event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
                 ) {
-                    val started = activeStartMap.remove(pkg)
-                    if (started != null) {
-                        recordSession(pkg, started, event.timeStamp)
+                    if (currentActivePkg == pkg) {
+                        recordSession(pkg, currentActiveStartMs, event.timeStamp)
+                        currentActivePkg = null
+                        currentActiveStartMs = 0L
                     }
                 }
             }
 
             // Include currently active foreground app session up to right now (real-time 1s accuracy)
-            for ((pkg, started) in activeStartMap) {
-                recordSession(pkg, started, endTime)
+            if (currentActivePkg != null && currentActiveStartMs > 0L) {
+                recordSession(currentActivePkg!!, currentActiveStartMs, endTime)
             }
 
             val usageMinsJson = JSONObject()
