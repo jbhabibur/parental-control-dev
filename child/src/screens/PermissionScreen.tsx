@@ -53,6 +53,14 @@ const rFont = (size: number, screenWidth: number): number => {
   );
 };
 
+const dlog = (tag: string, data?: unknown): void => {
+  if (data !== undefined) {
+    console.log(`=== [PERM DEBUG] ${tag} ===`, data);
+  } else {
+    console.log(`=== [PERM DEBUG] ${tag} ===`);
+  }
+};
+
 export interface PermissionStatusMap {
   deviceOwner: boolean;
   usageStats: boolean;
@@ -214,6 +222,13 @@ export default function PermissionScreen({
   const parentNameParam = route.params?.parentName;
   const initialStepIndex = route.params?.initialStepIndex ?? 0;
 
+  dlog('MOUNT_PARAMS', {
+    childId: child?.id || null,
+    childParentId: child?.parentId || null,
+    bindingCode: bindingCode || null,
+    initialStepIndex,
+  });
+
   const [finalizingBinding, setFinalizingBinding] = useState(false);
   const [boundConfirmation, setBoundConfirmation] = useState<{
     child: ChildDeviceData;
@@ -256,6 +271,7 @@ export default function PermissionScreen({
   }, [bindingCode, boundConfirmation, navigation]);
 
   const goToIndex = useCallback((idx: number) => {
+    dlog('GO_TO_INDEX', { from: currentIndexRef.current, to: idx });
     if (idx >= 0 && idx < STEPS.length) {
       setCurrentIndex(idx);
       flatListRef.current?.scrollToIndex({ index: idx, animated: true });
@@ -265,7 +281,10 @@ export default function PermissionScreen({
   const checkAllPermissions =
     useCallback(async (): Promise<PermissionStatusMap | null> => {
       try {
-        if (!InstalledAppsModule?.checkPermissions) return null;
+        if (!InstalledAppsModule?.checkPermissions) {
+          dlog('CHECK_PERMS_NO_NATIVE_MODULE');
+          return null;
+        }
         const instPerms = await InstalledAppsModule.checkPermissions();
 
         const updated: PermissionStatusMap = {
@@ -282,6 +301,7 @@ export default function PermissionScreen({
           deviceAdmin: Boolean(instPerms?.isDeviceAdmin),
         };
 
+        dlog('CHECK_PERMS_RESULT', updated);
         setPerms(updated);
         if (child?.hardwareId) {
           apiClient
@@ -290,21 +310,32 @@ export default function PermissionScreen({
               childDeviceId: child.id,
               permissions: updated,
             })
-            .catch(() => null);
+            .catch(err => dlog('PERMISSION_STATUS_POST_ERR', err?.message));
         }
         return updated;
-      } catch {
+      } catch (err) {
+        dlog('CHECK_PERMS_ERR', err);
         return null;
       }
     }, [child?.hardwareId, child?.id]);
 
   const finalizeOrNavigateHome = useCallback(
     async (latestPerms: PermissionStatusMap) => {
+      dlog('FINALIZE_OR_HOME_START', {
+        hasBindingCode: Boolean(bindingCode),
+        hasBoundConfirmation: Boolean(boundConfirmation),
+        isFinalizing: isFinalizingRef.current,
+      });
+
       if (bindingCode && !boundConfirmation && !isFinalizingRef.current) {
         isFinalizingRef.current = true;
         setFinalizingBinding(true);
         try {
           const deviceInfo = await getDevicePayload();
+          dlog('BINDING_COMPLETE_REQ', {
+            code: bindingCode,
+            hardwareId: deviceInfo.hardwareId,
+          });
           const res = await apiClient.post('/binding/complete', {
             code: bindingCode,
             hardwareId: deviceInfo.hardwareId,
@@ -315,6 +346,7 @@ export default function PermissionScreen({
               latestPerms.overlay && latestPerms.accessibility,
           });
           const data = res.data;
+          dlog('BINDING_COMPLETE_RES', data);
           if (data?.success && data?.child) {
             const tokenToSave =
               data.sessionToken || data.child.sessionToken || '';
@@ -338,12 +370,12 @@ export default function PermissionScreen({
                   hardwareId: data.child.hardwareId,
                   sessionToken: tokenToSave,
                 });
-              } catch {}
+              } catch { }
             }
             if (InstalledAppsModule?.lockGrantedPermissions) {
               try {
                 await InstalledAppsModule.lockGrantedPermissions();
-              } catch {}
+              } catch { }
             }
             apiClient
               .post('/device/permission-status', {
@@ -371,13 +403,13 @@ export default function PermissionScreen({
           const errStatus = err?.response?.status;
           const errMsg =
             err?.response?.data?.message || t('bindingErrorFallbackMsg');
+          dlog('BINDING_COMPLETE_ERR', { errStatus, errMsg });
           if (errStatus === 400 && /expired|invalid/i.test(String(errMsg))) {
-            // If this device was already bound on the server (e.g. code used on a prior attempt),
-            // go straight to ChildHome instead of bouncing back to JoinFamily.
             try {
               const verifyRes = await apiClient.post('/device/verify-child', {
                 hardwareId: (await getDevicePayload()).hardwareId,
               });
+              dlog('BINDING_FALLBACK_VERIFY_RES', verifyRes.data);
               if (verifyRes.data?.isPaired && verifyRes.data?.child) {
                 const validToken =
                   verifyRes.data.sessionToken || verifyRes.data.child.sessionToken || '';
@@ -391,7 +423,7 @@ export default function PermissionScreen({
                 });
                 return;
               }
-            } catch {}
+            } catch { }
             await clearPendingBinding();
             Alert.alert(t('bindingErrorTitle'), errMsg, [
               {
@@ -417,6 +449,7 @@ export default function PermissionScreen({
         if (!resolvedChild) {
           const localSession = await getChildSession();
           resolvedChild = localSession?.child;
+          dlog('RESOLVED_CHILD_FROM_LOCAL', resolvedChild?.id || null);
         }
         if (!resolvedChild) {
           try {
@@ -424,6 +457,7 @@ export default function PermissionScreen({
             const verifyRes = await apiClient.post('/device/verify-child', {
               hardwareId: devInfo.hardwareId,
             });
+            dlog('FINISH_VERIFY_RES', verifyRes.data);
             if (verifyRes.data?.isPaired && verifyRes.data?.child) {
               const validToken =
                 verifyRes.data.sessionToken || verifyRes.data.child.sessionToken || '';
@@ -432,15 +466,21 @@ export default function PermissionScreen({
               }
               resolvedChild = verifyRes.data.child;
             }
-          } catch {}
+          } catch (e) {
+            dlog('FINISH_VERIFY_ERR', e);
+          }
         }
         if (resolvedChild) {
+          dlog('NAV_RESET_TO_CHILD_HOME', { childId: resolvedChild.id });
           navigation.reset({
             index: 0,
             routes: [{ name: 'ChildHome', params: { child: resolvedChild } }],
           });
         } else if (canReturnToPreviousRoute()) {
+          dlog('NAV_GO_BACK');
           navigation.goBack();
+        } else {
+          dlog('NO_RESOLVED_CHILD_AND_CANNOT_GO_BACK');
         }
       }
     },
@@ -461,6 +501,7 @@ export default function PermissionScreen({
     let activeRecheckTimer: ReturnType<typeof setTimeout> | null = null;
 
     const sub = AppState.addEventListener('change', state => {
+      dlog('APP_STATE', state);
       if (state === 'active') {
         checkAllPermissions();
         if (activeRecheckTimer) clearTimeout(activeRecheckTimer);
@@ -471,6 +512,7 @@ export default function PermissionScreen({
     });
 
     const backAction = () => {
+      dlog('HARDWARE_BACK', { currentIndex: currentIndexRef.current });
       if (currentIndexRef.current > 0) {
         goToIndex(currentIndexRef.current - 1);
         return true;
@@ -494,6 +536,7 @@ export default function PermissionScreen({
   }, [checkAllPermissions, goToIndex, canReturnToPreviousRoute, navigation]);
 
   const handleRequestPermission = async (step: StepItem) => {
+    dlog('REQUEST_PERM', { id: step.id, nativeType: step.nativeType });
     if (perms[step.permKey]) {
       return;
     }
@@ -526,7 +569,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch {}
+        } catch { }
       }
       InstalledAppsModule?.openNotificationSettings?.();
       return;
@@ -540,7 +583,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch {}
+        } catch { }
       }
       return;
     }
@@ -553,7 +596,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch {}
+        } catch { }
       }
       return;
     }
@@ -567,7 +610,7 @@ export default function PermissionScreen({
           ]);
           await checkAllPermissions();
           return;
-        } catch {}
+        } catch { }
       }
       return;
     }
@@ -580,7 +623,7 @@ export default function PermissionScreen({
           );
           await checkAllPermissions();
           return;
-        } catch {}
+        } catch { }
       }
       return;
     }
@@ -591,10 +634,12 @@ export default function PermissionScreen({
   };
 
   const handleNextStep = async (index: number) => {
+    dlog('NEXT_STEP_CLICK', { index, stepId: STEPS[index]?.id });
     const latest = (await checkAllPermissions()) || perms;
     const currentStep = STEPS[index];
 
     if (!latest[currentStep.permKey]) {
+      dlog('STEP_PERM_NOT_GRANTED', currentStep.permKey);
       Alert.alert(
         t('requiredPermMissingTitle'),
         `${t('requiredPermMissingPrefix')} "${t(currentStep.titleKey)}" ${t('requiredPermMissingSuffix')}`,
@@ -610,6 +655,7 @@ export default function PermissionScreen({
     const missingRequiredIdx = STEPS.findIndex(s => !latest[s.permKey]);
     if (missingRequiredIdx !== -1) {
       const missingStep = STEPS[missingRequiredIdx];
+      dlog('MISSING_REQUIRED_STEP', { missingRequiredIdx, id: missingStep.id });
       Alert.alert(
         t('requiredPermMissingTitle'),
         `${t('requiredPermMissingPrefix')} "${t(missingStep.titleKey)}" ${t('requiredPermMissingSuffix')}`,
@@ -822,7 +868,7 @@ export default function PermissionScreen({
           style={[
             styles.iconButton,
             currentIndex === 0 &&
-              !canReturnToPreviousRoute() && { opacity: 0 },
+            !canReturnToPreviousRoute() && { opacity: 0 },
           ]}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
@@ -895,7 +941,7 @@ export default function PermissionScreen({
         visible={finalizingBinding}
         transparent
         animationType="fade"
-        onRequestClose={() => {}}
+        onRequestClose={() => { }}
       >
         <View style={styles.backdrop}>
           <View

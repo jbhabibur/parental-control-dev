@@ -713,7 +713,9 @@ const emitChildUnboundEvents = (req, { childDeviceId, hardwareId, parentId }) =>
     };
 
     io.to(`device:${childDeviceId}`).emit("child:unbound", payload);
+    io.to(`device:${childDeviceId}`).emit("device:unbound", payload);
     io.to(`child_${hardwareId}`).emit("child:unbound", payload);
+    io.to(`child_${hardwareId}`).emit("device:unbound", payload);
     io.to(`device:${childDeviceId}`).emit("safebrowser:force_logout", payload);
     io.to(`child_${hardwareId}`).emit("safebrowser:force_logout", payload);
 
@@ -854,16 +856,7 @@ router.delete("/admin/parents/:parentId", requireAdminAuth, async (req, res) => 
       });
     }
 
-    try {
-      const io = req.app.get("io") || getIO();
-      if (io) {
-        const revokePayload = { parentId, reason: "ACCOUNT_DELETED_BY_ADMIN" };
-        io.to(`parent:${parentId}`).emit("parent:session_revoked", revokePayload);
-        io.to(`parent_${parentId}`).emit("parent:session_revoked", revokePayload);
-      }
-    } catch (err) {
-      console.warn("Socket emit on parent revoke failed:", err.message);
-    }
+    emitParentSessionRevoked(req, [parentId], "ACCOUNT_DELETED_BY_ADMIN");
 
     await logAdminAction(
       req.admin.id,

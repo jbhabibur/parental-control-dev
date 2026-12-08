@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Parental Control Child</string>
+    <string name="app_name">SafeGuard Child</string>
     <string name="device_admin_description">Protects this device from unauthorized app uninstallation.</string>
     <string name="accessibility_service_description">Enforces screen time limits, blocked apps, and prevents unauthorized settings changes.</string>
 </resources>

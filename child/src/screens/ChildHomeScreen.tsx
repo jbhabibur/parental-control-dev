@@ -184,6 +184,16 @@ const { InstalledAppsModule } = NativeModules as {
   InstalledAppsModule?: InstalledAppsNativeModule;
 };
 
+const isChildBound = (child?: ChildDeviceData | null): boolean => {
+  if (!child) return false;
+  const hasParent = Boolean(
+    child.parentId && String(child.parentId).trim().length > 0,
+  );
+  const boundFlagOk =
+    child.isBound === undefined ? true : Boolean(child.isBound);
+  return hasParent && boundFlagOk;
+};
+
 export default function ChildHomeScreen({
   navigation,
   route,
@@ -733,6 +743,24 @@ export default function ChildHomeScreen({
   useEffect(() => {
     let mounted = true;
 
+    const forceUnbindToJoinFamily = async () => {
+      try {
+        await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
+      } catch { }
+      try {
+        await clearChildSession();
+      } catch { }
+      try {
+        socket.disconnect();
+      } catch { }
+      if (mounted) {
+        navigation.reset({
+          index: 0,
+          routes: [{ name: 'JoinFamily' }],
+        });
+      }
+    };
+
     const bootstrap = async () => {
       await refreshPermissions();
       const scannedApps = await fetchApps();
@@ -760,7 +788,10 @@ export default function ChildHomeScreen({
       try {
         const { hardwareId } = await getDevicePayload();
         const localSession = await getChildSession();
-        const activeChild = initialChild || localSession?.child || null;
+        const activeChild =
+          (isChildBound(initialChild) ? initialChild : null) ||
+          (isChildBound(localSession?.child) ? localSession?.child : null) ||
+          null;
 
         if (activeChild && mounted) {
           setBoundChild(activeChild);
@@ -771,7 +802,12 @@ export default function ChildHomeScreen({
           sessionToken: localSession?.sessionToken || null,
         });
 
-        if (verifyRes.data?.isPaired && verifyRes.data?.child && mounted) {
+        if (
+          verifyRes.data?.isPaired &&
+          verifyRes.data?.child &&
+          isChildBound(verifyRes.data.child) &&
+          mounted
+        ) {
           const childObj: ChildDeviceData = verifyRes.data.child;
           const token =
             verifyRes.data.sessionToken || localSession?.sessionToken || '';
@@ -794,29 +830,19 @@ export default function ChildHomeScreen({
           await refreshPermissions();
         } else if (
           verifyRes.data &&
-          verifyRes.data.isPaired === false &&
+          (!verifyRes.data.isPaired || !isChildBound(verifyRes.data.child)) &&
           mounted
         ) {
-          try {
-            await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
-          } catch { }
-          try {
-            await clearChildSession();
-          } catch { }
-          try {
-            socket.disconnect();
-          } catch { }
-          navigation.reset({
-            index: 0,
-            routes: [{ name: 'JoinFamily' }],
-          });
+          await forceUnbindToJoinFamily();
         } else if (activeChild?.hardwareId === hardwareId && mounted) {
           connectChildSocket(hardwareId);
           await syncAppsToBackend(activeChild, scannedApps);
         }
       } catch {
         const localSession = await getChildSession();
-        const offlineChild = initialChild || localSession?.child;
+        const offlineChild =
+          (isChildBound(initialChild) ? initialChild : null) ||
+          (isChildBound(localSession?.child) ? localSession?.child : null);
         if (offlineChild && mounted) {
           setBoundChild(offlineChild);
           connectChildSocket(offlineChild.hardwareId);
@@ -868,17 +894,20 @@ export default function ChildHomeScreen({
               hardwareId: boundChildRef.current.hardwareId,
               sessionToken: localSession?.sessionToken || null,
             });
-            if (vRes.data && vRes.data.isPaired === false && mounted) {
-              await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
-              await clearChildSession();
-              socket.disconnect();
-              navigation.reset({
-                index: 0,
-                routes: [{ name: 'JoinFamily' }],
-              });
+            if (
+              vRes.data &&
+              (!vRes.data.isPaired || !isChildBound(vRes.data.child)) &&
+              mounted
+            ) {
+              await forceUnbindToJoinFamily();
               return;
             }
-            if (vRes.data?.isPaired && vRes.data?.child && mounted) {
+            if (
+              vRes.data?.isPaired &&
+              vRes.data?.child &&
+              isChildBound(vRes.data.child) &&
+              mounted
+            ) {
               const nextToken =
                 vRes.data.sessionToken || localSession?.sessionToken || '';
               if (nextToken) {
@@ -926,7 +955,7 @@ export default function ChildHomeScreen({
                     childDeviceId: cid,
                     hardwareId: hw,
                   })
-                  .catch(() => {});
+                  .catch(() => { });
               }
             }
           })
@@ -1102,20 +1131,20 @@ export default function ChildHomeScreen({
       try {
         const nextInst: AppManagementMode =
           payload?.installMode === 'ALLOW_ALL' ||
-          payload?.installMode === 'APPROVAL_REQUIRED' ||
-          payload?.installMode === 'BLOCK_ALL'
+            payload?.installMode === 'APPROVAL_REQUIRED' ||
+            payload?.installMode === 'BLOCK_ALL'
             ? payload.installMode
             : 'BLOCK_ALL';
         const nextUninst: AppManagementMode =
           payload?.uninstallMode === 'ALLOW_ALL' ||
-          payload?.uninstallMode === 'APPROVAL_REQUIRED' ||
-          payload?.uninstallMode === 'BLOCK_ALL'
+            payload?.uninstallMode === 'APPROVAL_REQUIRED' ||
+            payload?.uninstallMode === 'BLOCK_ALL'
             ? payload.uninstallMode
             : 'BLOCK_ALL';
         setInstallMode(nextInst);
         setUninstallMode(nextUninst);
         await InstalledAppsModule?.applyProtectionModes?.(nextInst, nextUninst);
-      } catch {}
+      } catch { }
     };
 
     const handleInstallApproval = async (payload: {
@@ -1177,7 +1206,7 @@ export default function ChildHomeScreen({
             if (!InstalledAppsModule?.applyInstallApproval) {
               InstalledAppsModule?.requestSystemUninstall?.(
                 payload.packageName,
-              )?.catch?.(() => {});
+              )?.catch?.(() => { });
             }
           }
         } else if (payload.status === 'REJECTED' && payload.packageName) {
@@ -1190,13 +1219,12 @@ export default function ChildHomeScreen({
             return next;
           });
           showParentStateToast(
-            `Parent rejected ${
-              payload.type === 'APP_UNINSTALL' ? 'uninstall' : 'install'
+            `Parent rejected ${payload.type === 'APP_UNINSTALL' ? 'uninstall' : 'install'
             } for ${payload.appName || payload.packageName}`,
             '❌',
           );
         }
-      } catch {}
+      } catch { }
     };
 
     const handleGalleryHighResRequest = async (payload: {
@@ -1345,6 +1373,7 @@ export default function ChildHomeScreen({
     socket.on('disconnect', handleDisconnect);
     socket.on('chat:new_message', handleNewChatMessage);
     socket.on('child:unbound', handleDeviceUnbound);
+    socket.on('device:unbound', handleDeviceUnbound);
     socket.on('child:remote_control', handleRemoteControl);
     socket.on('child:protection_modes', handleProtectionModes);
     socket.on('child:install_approval', handleInstallApproval);
@@ -1370,6 +1399,7 @@ export default function ChildHomeScreen({
       socket.off('disconnect', handleDisconnect);
       socket.off('chat:new_message', handleNewChatMessage);
       socket.off('child:unbound', handleDeviceUnbound);
+      socket.off('device:unbound', handleDeviceUnbound);
       socket.off('child:remote_control', handleRemoteControl);
       socket.off('child:protection_modes', handleProtectionModes);
       socket.off('child:install_approval', handleInstallApproval);
@@ -1716,10 +1746,10 @@ export default function ChildHomeScreen({
               childDeviceId: boundChild.id,
               hardwareId: boundChild.hardwareId,
             })
-            .catch(() => {});
+            .catch(() => { });
         })
-        ?.catch(() => {});
-    } catch {}
+        ?.catch(() => { });
+    } catch { }
   }, [boundChild?.id, boundChild?.hardwareId]);
 
   useEffect(() => {
@@ -1758,7 +1788,7 @@ export default function ChildHomeScreen({
                 childDeviceId: cid,
                 hardwareId: hw,
               })
-              .catch(() => {});
+              .catch(() => { });
           }
         }
       },
@@ -1835,7 +1865,7 @@ export default function ChildHomeScreen({
         if (active && res.data?.policy) {
           await applyAndCacheServerPolicy(res.data.policy);
         }
-      } catch {}
+      } catch { }
     };
     const timer = setInterval(pollPending, 3000);
     return () => {
@@ -1849,13 +1879,13 @@ export default function ChildHomeScreen({
       InstalledAppsModule.openPlayStoreDetails(pkg).catch(() => {
         Linking.openURL(
           `https://play.google.com/store/apps/details?id=${pkg}`,
-        ).catch(() => {});
+        ).catch(() => { });
       });
       return;
     }
     Linking.openURL(
       `https://play.google.com/store/apps/details?id=${pkg}`,
-    ).catch(() => {});
+    ).catch(() => { });
   };
 
   const handleSearchPlayStore = async () => {
@@ -2242,7 +2272,7 @@ export default function ChildHomeScreen({
               marginBottom: 8,
             }}
           >
-            {isBn ? 'Play Store থেকে অ্যাপ রিকোয়েস্ট করুন' : 'Request App from Play Store'}
+            {isBn ? 'Play Store থেকে অ্যাপ রিকোয়েস্ট করুন' : 'Request App from Play Store'}
           </Text>
           <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
             <TextInput
@@ -2377,7 +2407,7 @@ export default function ChildHomeScreen({
                         onPress={() => {
                           InstalledAppsModule?.requestSystemUninstall?.(
                             app.packageName,
-                          )?.catch?.(() => {});
+                          )?.catch?.(() => { });
                         }}
                         style={{
                           backgroundColor: '#059669',

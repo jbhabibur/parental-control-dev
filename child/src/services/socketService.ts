@@ -36,10 +36,21 @@ export const connectChildSocket = (hardwareId: string): void => {
     return;
   }
 
+  if (socket.connected && currentAuthHardwareId !== hardwareId) {
+    socket.disconnect();
+  }
+
   currentAuthHardwareId = hardwareId;
   socket.auth = { role: 'CHILD', hardwareId };
 
   if (!socket.connected) {
     socket.connect();
+  }
+};
+
+export const disconnectChildSocket = (): void => {
+  currentAuthHardwareId = null;
+  if (socket.connected) {
+    socket.disconnect();
   }
 };

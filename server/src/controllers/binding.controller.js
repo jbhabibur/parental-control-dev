@@ -4,6 +4,14 @@ import { getIO } from "../config/socket.js";
 
 export const SAFE_BROWSER_UNBOUND_MESSAGE = "install child and bind you parent";
 
+const dbg = (tag, data = null) => {
+  if (data !== null) {
+    console.log(`[DBG][BINDING][${tag}]`, data);
+  } else {
+    console.log(`[DBG][BINDING][${tag}]`);
+  }
+};
+
 /**
 - Ephemeral In-Memory Pairing Store (Industry Standard: no temporary pairing codes persisted in DB).
 - Key: 9-digit numeric code
@@ -40,6 +48,8 @@ export const generateBindingCode = async (req, res) => {
       ? String(req.body.parentHardwareId).trim()
       : null;
 
+    dbg("generateBindingCode:start", { parentId, parentHardwareId });
+
     if (!parentId) {
       return res.status(401).json({
         success: false,
@@ -49,7 +59,6 @@ export const generateBindingCode = async (req, res) => {
 
     purgeExpiredBindingCodes();
 
-    // Invalidate any previous unused ephemeral codes for this parent
     for (const [existingCode, entry] of ephemeralBindingStore.entries()) {
       if (entry.parentId === parentId) {
         ephemeralBindingStore.delete(existingCode);
@@ -81,9 +90,11 @@ export const generateBindingCode = async (req, res) => {
       expiresAtMs,
     });
 
-    console.log(
-      `[BINDING] Generated ephemeral code for parentId=${parent.id} parentHw=${parentHardwareId || "N/A"} (store size=${ephemeralBindingStore.size})`,
-    );
+    dbg("generateBindingCode:created", {
+      parentId: parent.id,
+      parentHw: parentHardwareId || "N/A",
+      storeSize: ephemeralBindingStore.size,
+    });
 
     return res.status(201).json({
       success: true,
@@ -107,6 +118,8 @@ export const verifyBindingCode = async (req, res) => {
     const cleanCode = String(code || "").replace(/\s+/g, "");
     const cleanChildHwId = String(hardwareId || "").trim();
 
+    dbg("verifyBindingCode:start", { code: cleanCode, hardwareId: cleanChildHwId });
+
     if (cleanCode.length !== 9 || !cleanChildHwId) {
       return res.status(400).json({
         success: false,
@@ -122,6 +135,7 @@ export const verifyBindingCode = async (req, res) => {
       bindingEntry.expiresAtMs <= Date.now() ||
       bindingEntry.status === "COMPLETED"
     ) {
+      dbg("verifyBindingCode:invalid_or_expired", { cleanCode });
       return res.status(400).json({
         success: false,
         message: "Invalid or expired binding code. Please generate a new code.",
@@ -151,7 +165,6 @@ export const verifyBindingCode = async (req, res) => {
       });
     }
 
-    // Extend TTL by 10 minutes while child grants all permissions
     bindingEntry.expiresAtMs = Math.max(
       bindingEntry.expiresAtMs,
       Date.now() + 10 * 60 * 1000,
@@ -174,6 +187,12 @@ export const verifyBindingCode = async (req, res) => {
         progressPayload,
       );
     } catch { }
+
+    dbg("verifyBindingCode:ok", {
+      code: cleanCode,
+      parentId: bindingEntry.parentId,
+      hardwareId: cleanChildHwId,
+    });
 
     return res.status(200).json({
       success: true,
@@ -209,6 +228,14 @@ export const completeBinding = async (req, res) => {
     const cleanCode = String(code || "").replace(/\s+/g, "");
     const cleanChildHwId = String(hardwareId || "").trim();
 
+    dbg("completeBinding:start", {
+      code: cleanCode,
+      hardwareId: cleanChildHwId,
+      deviceName,
+      deviceModel,
+      permissionsGranted,
+    });
+
     if (cleanCode.length !== 9 || !cleanChildHwId) {
       return res.status(400).json({
         success: false,
@@ -224,6 +251,10 @@ export const completeBinding = async (req, res) => {
       bindingEntry.expiresAtMs <= Date.now() ||
       bindingEntry.status === "COMPLETED"
     ) {
+      dbg("completeBinding:invalid_or_expired", {
+        cleanCode,
+        status: bindingEntry?.status || null,
+      });
       return res.status(400).json({
         success: false,
         message: "Invalid or expired binding code. Please generate a new code.",
@@ -320,9 +351,14 @@ export const completeBinding = async (req, res) => {
       create: { childDeviceId: child.id },
     });
 
-    console.log(
-      `[FINAL BINDING SUCCESS] parent=${bindingEntry.parentEmail} <-> childDeviceId=${child.id} (hw=${cleanChildHwId})`,
-    );
+    dbg("completeBinding:success", {
+      parentId: bindingEntry.parentId,
+      parentEmail: bindingEntry.parentEmail,
+      childId: child.id,
+      hardwareId: cleanChildHwId,
+      isBound: child.isBound,
+    });
+
     bindingEntry.boundDevice = {
       id: child.id,
       deviceName: child.deviceName,
@@ -377,6 +413,12 @@ export const getBindingStatus = async (req, res) => {
   try {
     const cleanCode = String(req.params.code || "").replace(/\s+/g, "");
     const entry = ephemeralBindingStore.get(cleanCode);
+    dbg("getBindingStatus", {
+      code: cleanCode,
+      found: Boolean(entry),
+      status: entry?.status || "PENDING",
+      boundDeviceId: entry?.boundDevice?.id || null,
+    });
     if (!entry) {
       return res.status(200).json({ success: true, status: "PENDING", device: null });
     }
@@ -397,6 +439,8 @@ export const bindChildDevice = async (req, res) => {
     const cleanCode = String(code || "").replace(/\s+/g, "");
     const cleanChildHwId = String(hardwareId || "").trim();
 
+    dbg("bindChildDevice:start", { code: cleanCode, hardwareId: cleanChildHwId });
+
     if (cleanCode.length !== 9 || !cleanChildHwId) {
       return res.status(400).json({
         success: false,
@@ -406,7 +450,6 @@ export const bindChildDevice = async (req, res) => {
 
     purgeExpiredBindingCodes();
 
-    // 1. Validate ephemeral binding code from memory
     const bindingEntry = ephemeralBindingStore.get(cleanCode);
     if (
       !bindingEntry ||
@@ -419,7 +462,6 @@ export const bindChildDevice = async (req, res) => {
       });
     }
 
-    // 2. Dual-ID Check: Parent physical device cannot bind to itself as a Child
     if (
       bindingEntry.parentHardwareId &&
       bindingEntry.parentHardwareId === cleanChildHwId
@@ -431,7 +473,6 @@ export const bindChildDevice = async (req, res) => {
       });
     }
 
-    // 3. Enforce 1-Device-1-Role via central DeviceRegistry
     const existingRegistry = await prisma.deviceRegistry.findUnique({
       where: { hardwareId: cleanChildHwId },
     });
@@ -444,7 +485,6 @@ export const bindChildDevice = async (req, res) => {
       });
     }
 
-    // 4. Consume and immediately delete the ephemeral code (single-use)
     bindingEntry.status = "COMPLETED";
     bindingEntry.expiresAtMs = Date.now() + 2 * 60 * 1000;
 
@@ -453,7 +493,6 @@ export const bindChildDevice = async (req, res) => {
       deviceName || deviceModel || "Child Android Device";
     const now = new Date();
 
-    // 5. Persist only the verified Parent <-> Child device relationship
     const [, child] = await prisma.$transaction([
       prisma.deviceRegistry.upsert({
         where: { hardwareId: cleanChildHwId },
@@ -505,9 +544,11 @@ export const bindChildDevice = async (req, res) => {
       create: { childDeviceId: child.id },
     });
 
-    console.log(
-      `[BINDING SUCCESS] parentId=${bindingEntry.parentId} <-> childDeviceId=${child.id} (hw=${cleanChildHwId})`,
-    );
+    dbg("bindChildDevice:success", {
+      parentId: bindingEntry.parentId,
+      childId: child.id,
+      hardwareId: cleanChildHwId,
+    });
 
     try {
       const io = req.app.get("io") || getIO();
@@ -554,16 +595,24 @@ export const bindChildDevice = async (req, res) => {
 export const unbindChildDevice = async (req, res) => {
   try {
     const parentId = req.parent?.id || req.user?.id;
+    const childDeviceId = String(
+      req.params.childDeviceId || req.body?.childDeviceId || "",
+    ).trim();
+
+    dbg("unbindChildDevice:hit", {
+      url: req.originalUrl,
+      parentId,
+      childDeviceId,
+      params: req.params,
+      body: req.body,
+    });
+
     if (!parentId) {
       return res.status(401).json({
         success: false,
         message: "Parent authentication required.",
       });
     }
-
-    const childDeviceId = String(
-      req.params.childDeviceId || req.body?.childDeviceId || "",
-    ).trim();
 
     if (!childDeviceId) {
       return res.status(400).json({
@@ -585,52 +634,61 @@ export const unbindChildDevice = async (req, res) => {
     });
 
     if (!childDevice) {
+      dbg("unbindChildDevice:not_found", { childDeviceId, parentId });
       return res.status(404).json({
         success: false,
         message: "Bound child device not found for this parent.",
       });
     }
 
-    // Permanently delete ChildDevice (cascades related child records while keeping DeviceRegistry CHILD role lock)
-    await prisma.childDevice.delete({
-      where: { id: childDevice.id },
+    await prisma.$transaction(async (tx) => {
+      await tx.childDevice.delete({
+        where: { id: childDevice.id },
+      });
+
+      await tx.deviceRegistry.deleteMany({
+        where: {
+          hardwareId: childDevice.hardwareId,
+          role: "CHILD",
+        },
+      });
     });
 
-    console.log(
-      `[UNBIND SUCCESS] parentId=${parentId} deleted childDeviceId=${childDevice.id} (hw=${childDevice.hardwareId})`,
-    );
+    dbg("unbindChildDevice:deleted", {
+      parentId,
+      childDeviceId: childDevice.id,
+      hardwareId: childDevice.hardwareId,
+    });
 
     try {
       const io = req.app.get("io") || getIO();
       if (io) {
         const unboundPayload = {
+          id: childDevice.id,
           childDeviceId: childDevice.id,
+          deviceId: childDevice.id,
           hardwareId: childDevice.hardwareId,
           parentId,
+          reason: "UNBOUND_BY_PARENT",
           action: "UNBOUND",
           redirectTo: "PAIRING_CODE_SCREEN",
           safeBrowserAction: "FORCE_LOGOUT",
           safeBrowserMessage: SAFE_BROWSER_UNBOUND_MESSAGE,
         };
 
-        // Notify Child app -> navigate to pairing code screen (actual rooms joined in socket.js)
-        io.to(`device:${childDevice.id}`).emit("child:unbound", unboundPayload);
-        io.to(`child_${childDevice.hardwareId}`).emit(
-          "child:unbound",
-          unboundPayload,
-        );
+        const rooms = [
+          `device:${childDevice.id}`,
+          `child_${childDevice.hardwareId}`,
+          `child:${childDevice.hardwareId}`,
+          `hardware:${childDevice.hardwareId}`,
+        ];
 
-        // Notify SafeBrowser -> force logout and show unbound message
-        io.to(`device:${childDevice.id}`).emit(
-          "safebrowser:force_logout",
-          unboundPayload,
-        );
-        io.to(`child_${childDevice.hardwareId}`).emit(
-          "safebrowser:force_logout",
-          unboundPayload,
-        );
+        for (const room of rooms) {
+          io.to(room).emit("child:unbound", unboundPayload);
+          io.to(room).emit("device:unbound", unboundPayload);
+          io.to(room).emit("safebrowser:force_logout", unboundPayload);
+        }
 
-        // Notify Parent sessions
         io.to(`parent:${parentId}`).emit(
           "parent:device_unbound",
           { deviceId: childDevice.id, hardwareId: childDevice.hardwareId },

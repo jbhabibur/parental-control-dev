@@ -46,7 +46,7 @@ const formatDevicePayload = (device) => {
       const diff =
         session.startTime && session.endTime
           ? new Date(session.endTime).getTime() -
-            new Date(session.startTime).getTime()
+          new Date(session.startTime).getTime()
           : 0;
       const secs =
         diff >= 1000
@@ -250,16 +250,16 @@ export const broadcastUpdatedDevicePolicies = async (
 
   const normInstallMode =
     deviceState?.installMode === "ALLOW_ALL" ||
-    deviceState?.installMode === "APPROVAL_REQUIRED" ||
-    deviceState?.installMode === "BLOCK_ALL"
+      deviceState?.installMode === "APPROVAL_REQUIRED" ||
+      deviceState?.installMode === "BLOCK_ALL"
       ? deviceState.installMode
       : deviceState?.allowAppInstall
         ? "ALLOW_ALL"
         : "BLOCK_ALL";
   const normUninstallMode =
     deviceState?.uninstallMode === "ALLOW_ALL" ||
-    deviceState?.uninstallMode === "APPROVAL_REQUIRED" ||
-    deviceState?.uninstallMode === "BLOCK_ALL"
+      deviceState?.uninstallMode === "APPROVAL_REQUIRED" ||
+      deviceState?.uninstallMode === "BLOCK_ALL"
       ? deviceState.uninstallMode
       : deviceState?.allowUninstall
         ? "ALLOW_ALL"
@@ -462,10 +462,11 @@ const initializeSocket = (httpServer) => {
             deviceName: true,
             deviceModel: true,
             parentId: true,
+            isBound: true,
           },
         });
 
-        if (!childDevice) {
+        if (!childDevice || !childDevice.parentId || childDevice.isBound === false) {
           return next(new Error("Child device is not bound to any parent"));
         }
 
@@ -590,7 +591,7 @@ const initializeSocket = (httpServer) => {
                 formatted.currentAppName = parsed.currentAppName || null;
                 formatted.currentAppUpdatedAt = parsed.updatedAt || null;
               }
-            } catch {}
+            } catch { }
             return formatted;
           }),
         );
@@ -1128,6 +1129,8 @@ const initializeSocket = (httpServer) => {
       roomName = `device:${device.id}`;
       socket.join(roomName);
       socket.join(`child_${device.hardwareId}`);
+      socket.join(`child:${device.hardwareId}`);
+      socket.join(`hardware:${device.hardwareId}`);
 
       console.log(
         `[SOCKET] Child connected -> ${device.deviceName} (${roomName} & child_${device.hardwareId})`,
@@ -1363,10 +1366,10 @@ const initializeSocket = (httpServer) => {
             todayUsageSecondsByPackage,
             ...(payload?.currentAppPackage !== undefined
               ? {
-                  currentAppPackage: payload.currentAppPackage || null,
-                  currentAppName: payload.currentAppName || null,
-                  currentAppUpdatedAt: new Date().toISOString(),
-                }
+                currentAppPackage: payload.currentAppPackage || null,
+                currentAppName: payload.currentAppName || null,
+                currentAppUpdatedAt: new Date().toISOString(),
+              }
               : {}),
           };
 
@@ -1419,7 +1422,6 @@ const initializeSocket = (httpServer) => {
     // ------------------------------------------
 
     socket.on("disconnect", async (reason) => {
-
       if (role === "CHILD" && device?.id) {
         try {
           const remainingSockets = await io.in(roomName).fetchSockets();

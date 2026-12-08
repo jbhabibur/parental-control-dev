@@ -15,6 +15,7 @@ if (process.env.NODE_ENV !== "production") {
 export async function connectDatabase() {
   try {
     await prisma.$connect();
+    console.log("Database connected Successfully")
   } catch (error) {
     console.error("Database connection failed:", error.message);
     process.exit(1);

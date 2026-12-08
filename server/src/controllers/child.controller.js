@@ -2,11 +2,20 @@ import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
 import { computeEffectiveAppLists } from "../utils/app-policy.helper.js";
 
+const dbg = (tag, data = null) => {
+  if (data !== null) {
+    console.log(`[DBG][CHILD_CTRL][${tag}]`, data);
+  } else {
+    console.log(`[DBG][CHILD_CTRL][${tag}]`);
+  }
+};
+
 // @desc    Check if a physical device is already locked to a role (PARENT or CHILD)
 // @route   GET /api/device/role/:hardwareId
 export const checkDeviceRole = async (req, res, next) => {
   try {
     const { hardwareId } = req.params;
+    dbg("checkDeviceRole:start", { hardwareId });
 
     if (!hardwareId) {
       return res.status(400).json({
@@ -20,6 +29,7 @@ export const checkDeviceRole = async (req, res, next) => {
     });
 
     if (!record) {
+      dbg("checkDeviceRole:unregistered", { hardwareId });
       return res.status(200).json({
         success: true,
         isRegistered: false,
@@ -32,15 +42,24 @@ export const checkDeviceRole = async (req, res, next) => {
         where: { hardwareId },
       });
 
+      const isBound = Boolean(child && child.parentId && child.isBound !== false);
+      dbg("checkDeviceRole:child", {
+        hardwareId,
+        childId: child?.id || null,
+        parentId: child?.parentId || null,
+        isBound,
+      });
+
       return res.status(200).json({
         success: true,
-        isRegistered: true,
-        role: "CHILD",
+        isRegistered: isBound,
+        role: isBound ? "CHILD" : null,
         deviceModel: record.deviceModel,
-        child,
+        child: isBound ? child : null,
       });
     }
 
+    dbg("checkDeviceRole:other", { hardwareId, role: record.role });
     return res.status(200).json({
       success: true,
       isRegistered: true,
@@ -48,6 +67,7 @@ export const checkDeviceRole = async (req, res, next) => {
       deviceModel: record.deviceModel,
     });
   } catch (error) {
+    console.error("[checkDeviceRole ERROR]:", error);
     next(error);
   }
 };
@@ -57,6 +77,7 @@ export const checkDeviceRole = async (req, res, next) => {
 export const verifyChildDevice = async (req, res, next) => {
   try {
     const { hardwareId } = req.body;
+    dbg("verifyChildDevice:start", { hardwareId });
 
     if (!hardwareId) {
       return res.status(400).json({
@@ -65,12 +86,12 @@ export const verifyChildDevice = async (req, res, next) => {
       });
     }
 
-    // 1. Check DeviceRegistry first (1-Device-1-Role enforcement)
     const registry = await prisma.deviceRegistry.findUnique({
       where: { hardwareId },
     });
 
     if (registry?.role === "PARENT") {
+      dbg("verifyChildDevice:parent_role", { hardwareId });
       return res.status(200).json({
         success: true,
         isPaired: false,
@@ -78,16 +99,23 @@ export const verifyChildDevice = async (req, res, next) => {
       });
     }
 
-    // 2. Find bound ChildDevice by hardwareId
     const child = await prisma.childDevice.findUnique({
       where: { hardwareId },
     });
 
-    if (!child) {
+    if (!child || !child.parentId || child.isBound === false) {
+      dbg("verifyChildDevice:unbound", {
+        hardwareId,
+        childId: child?.id || null,
+        parentId: child?.parentId || null,
+        isBound: child?.isBound ?? null,
+      });
       return res.status(200).json({
         success: true,
         isPaired: false,
-        role: null,
+        code: "DEVICE_UNBOUND",
+        role: "CHILD",
+        child: null,
       });
     }
 
@@ -113,6 +141,13 @@ export const verifyChildDevice = async (req, res, next) => {
     const { blockedPackages, allowedPackages, alwaysAllowedPackages } =
       computeEffectiveAppLists(installedApps);
 
+    dbg("verifyChildDevice:paired", {
+      hardwareId,
+      childId: activeChild.id,
+      parentId: activeChild.parentId,
+      isBound: activeChild.isBound,
+    });
+
     return res.status(200).json({
       success: true,
       isPaired: true,
@@ -129,6 +164,7 @@ export const verifyChildDevice = async (req, res, next) => {
       },
     });
   } catch (error) {
+    console.error("[verifyChildDevice ERROR]:", error);
     next(error);
   }
 };
@@ -139,6 +175,14 @@ export const unbindChildDevice = async (req, res, next) => {
   try {
     const { childDeviceId } = req.params;
     const parentId = req.user?.id || req.parent?.id;
+
+    dbg("unbindChildDevice:hit", {
+      url: req.originalUrl,
+      childDeviceId,
+      parentId,
+      params: req.params,
+      body: req.body,
+    });
 
     if (!childDeviceId) {
       return res.status(400).json({
@@ -152,6 +196,7 @@ export const unbindChildDevice = async (req, res, next) => {
     });
 
     if (!childDevice) {
+      dbg("unbindChildDevice:not_found", { childDeviceId });
       return res.status(404).json({
         success: false,
         message: "Child device not found.",
@@ -159,6 +204,11 @@ export const unbindChildDevice = async (req, res, next) => {
     }
 
     if (parentId && childDevice.parentId !== parentId) {
+      dbg("unbindChildDevice:forbidden", {
+        childDeviceId,
+        requestParentId: parentId,
+        actualParentId: childDevice.parentId,
+      });
       return res.status(403).json({
         success: false,
         message: "Unauthorized to unbind this child device.",
@@ -194,12 +244,38 @@ export const unbindChildDevice = async (req, res, next) => {
       });
     });
 
+    dbg("unbindChildDevice:emitted", {
+      childDeviceId: childDevice.id,
+      hardwareId: childDevice.hardwareId,
+      parentId: childDevice.parentId,
+    });
+
     try {
       const io = req.app.get("io") || getIO();
       const eventPayload = {
+        id: childDevice.id,
         deviceId: childDevice.id,
+        childDeviceId: childDevice.id,
         hardwareId: childDevice.hardwareId,
+        parentId: childDevice.parentId || null,
+        reason: "UNBOUND_BY_PARENT",
+        action: "UNBOUND",
+        redirectTo: "PAIRING_CODE_SCREEN",
+        safeBrowserAction: "FORCE_LOGOUT",
       };
+
+      const rooms = [
+        `device:${childDevice.id}`,
+        `child_${childDevice.hardwareId}`,
+        `child:${childDevice.hardwareId}`,
+        `hardware:${childDevice.hardwareId}`,
+      ];
+
+      for (const room of rooms) {
+        io.to(room).emit("child:unbound", eventPayload);
+        io.to(room).emit("device:unbound", eventPayload);
+        io.to(room).emit("safebrowser:force_logout", eventPayload);
+      }
 
       io.to(`parent_${childDevice.parentId}`).emit(
         "parent:device_unbound",
@@ -207,10 +283,6 @@ export const unbindChildDevice = async (req, res, next) => {
       );
       io.to(`parent:${childDevice.parentId}`).emit(
         "parent:device_unbound",
-        eventPayload,
-      );
-      io.to(`child_${childDevice.hardwareId}`).emit(
-        "child:unbound",
         eventPayload,
       );
     } catch (socketError) {
@@ -226,6 +298,7 @@ export const unbindChildDevice = async (req, res, next) => {
       unboundDeviceId: childDevice.id,
     });
   } catch (error) {
+    console.error("[unbindChildDevice ERROR]:", error);
     next(error);
   }
 };
@@ -235,6 +308,10 @@ export const unbindChildDevice = async (req, res, next) => {
 export const reportMissingPermissions = async (req, res, next) => {
   try {
     const { hardwareId, missingPermissions = [] } = req.body;
+    dbg("reportMissingPermissions:start", {
+      hardwareId,
+      missingCount: Array.isArray(missingPermissions) ? missingPermissions.length : 0,
+    });
 
     if (!hardwareId) {
       return res.status(400).json({
@@ -297,6 +374,7 @@ export const reportMissingPermissions = async (req, res, next) => {
       missingCount: normalizedMissing.length,
     });
   } catch (error) {
+    console.error("[reportMissingPermissions ERROR]:", error);
     next(error);
   }
 };

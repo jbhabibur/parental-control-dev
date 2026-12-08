@@ -5,18 +5,24 @@ import {
   ActivityIndicator,
   NativeModules,
   StyleSheet,
+  AppState,
 } from 'react-native';
-import { NavigationContainer } from '@react-navigation/native';
+import {
+  NavigationContainer,
+  createNavigationContainerRef,
+  CommonActions,
+} from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import DeviceInfo from 'react-native-device-info';
 import apiClient from '../api/client';
 import {
+  clearPendingBinding,
   getChildSession,
-  getPendingBinding,
   PendingBindingData,
   saveChildSession,
 } from '../utils/childSession';
 import { clearChildSession } from '../storage/sessionStorage';
+import { connectChildSocket, socket } from '../services/socketService';
 import JoinFamilyScreen from '../screens/JoinFamilyScreen';
 import PermissionScreen, {
   PermissionStatusMap,
@@ -27,7 +33,7 @@ import ChildAlertsScreen from '../screens/ChildAlertsScreen';
 const { InstalledAppsModule } = NativeModules;
 
 // ==========================================
-// 1. NAVIGATION TYPES
+// 1. NAVIGATION TYPES & REF
 // ==========================================
 export interface ChildDeviceData {
   id: string;
@@ -35,7 +41,8 @@ export interface ChildDeviceData {
   sessionToken?: string | null;
   deviceName: string;
   deviceModel: string | null;
-  parentId: string;
+  parentId: string | null;
+  isBound?: boolean;
   isActive?: boolean;
   isLocked?: boolean;
   allowAppInstall?: boolean;
@@ -58,6 +65,80 @@ export type RootStackParamList = {
   ChildAlerts: { child?: ChildDeviceData };
 };
 
+export const navigationRef = createNavigationContainerRef<RootStackParamList>();
+
+export const resetToJoinFamily = (): void => {
+  console.log('=== [TAP LOG] resetToJoinFamily ===', {
+    isReady: navigationRef.isReady(),
+    currentRoute: navigationRef.isReady()
+      ? navigationRef.getCurrentRoute()?.name
+      : null,
+  });
+
+  if (navigationRef.isReady()) {
+    navigationRef.dispatch(
+      CommonActions.reset({
+        index: 0,
+        routes: [{ name: 'JoinFamily' }],
+      }),
+    );
+  }
+};
+
+let isUnbindResetRunning = false;
+
+export const triggerChildSessionOffAndJoinFamily = async (
+  reason?: string,
+): Promise<void> => {
+  console.log('=== [TAP LOG] triggerChildSessionOffAndJoinFamily ENTER ===', {
+    reason: reason || 'NO_REASON',
+    isUnbindResetRunning,
+  });
+
+  if (isUnbindResetRunning) return;
+  isUnbindResetRunning = true;
+
+  try {
+    console.log('=== [CHILD SESSION OFF -> JOIN FAMILY] ===', reason || '');
+
+    try {
+      await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
+      console.log('=== [TAP LOG] releaseAllProtectionsOnUnbind DONE ===');
+    } catch (e) {
+      console.log('=== [TAP LOG] releaseAllProtectionsOnUnbind ERR ===', e);
+    }
+
+    try {
+      await clearPendingBinding();
+      console.log('=== [TAP LOG] clearPendingBinding DONE ===');
+    } catch (e) {
+      console.log('=== [TAP LOG] clearPendingBinding ERR ===', e);
+    }
+
+    try {
+      await clearChildSession();
+      console.log('=== [TAP LOG] clearChildSession DONE ===');
+    } catch (e) {
+      console.log('=== [TAP LOG] clearChildSession ERR ===', e);
+    }
+
+    try {
+      if (socket?.connected) {
+        socket.disconnect();
+        console.log('=== [TAP LOG] socket.disconnect DONE ===');
+      }
+    } catch (e) {
+      console.log('=== [TAP LOG] socket.disconnect ERR ===', e);
+    }
+
+    resetToJoinFamily();
+  } finally {
+    setTimeout(() => {
+      isUnbindResetRunning = false;
+    }, 1500);
+  }
+};
+
 interface VerifyChildResponse {
   success: boolean;
   isPaired: boolean;
@@ -75,6 +156,22 @@ const ORDERED_PERMISSION_KEYS: Array<keyof PermissionStatusMap> = [
   'notifications',
   'deviceAdmin',
 ];
+
+const isChildBoundToParent = (child?: ChildDeviceData | null): boolean => {
+  const bound = Boolean(
+    child &&
+    child.parentId &&
+    String(child.parentId).trim().length > 0 &&
+    (child.isBound === undefined ? true : Boolean(child.isBound)),
+  );
+  console.log('=== [TAP LOG] isChildBoundToParent ===', {
+    bound,
+    id: child?.id,
+    parentId: child?.parentId,
+    isBound: child?.isBound,
+  });
+  return bound;
+};
 
 // ==========================================
 // 2. SERVICE (Session + HardwareId & Permission Check)
@@ -98,7 +195,7 @@ const getFirstMissingPermissionIndex = async (): Promise<number> => {
       return 1;
     }
     return -1;
-  } catch {}
+  } catch { }
   return -1;
 };
 
@@ -110,13 +207,12 @@ const checkChildDeviceStatusService = async (): Promise<{
 }> => {
   const hardwareId = await DeviceInfo.getUniqueId();
   const localSession = await getChildSession();
-  const pendingBinding = await getPendingBinding();
 
   console.log('=== [DEBUG 1] START VERIFY ===', {
     hardwareId,
     hasLocalSession: Boolean(localSession),
-    hasPendingBinding: Boolean(pendingBinding?.bindingCode),
     localHardwareId: localSession?.child?.hardwareId,
+    localParentId: localSession?.child?.parentId,
     baseURL: apiClient.defaults.baseURL,
   });
 
@@ -132,6 +228,10 @@ const checkChildDeviceStatusService = async (): Promise<{
     console.log('=== [DEBUG 2] API RESPONSE ===', res.data);
 
     if (res.data?.role === 'PARENT') {
+      try {
+        await clearPendingBinding();
+        await clearChildSession();
+      } catch { }
       return {
         isParentDevice: true,
         boundChild: null,
@@ -140,69 +240,48 @@ const checkChildDeviceStatusService = async (): Promise<{
       };
     }
 
-    if (res.data?.isPaired && res.data?.role === 'CHILD' && res.data?.child) {
+    if (
+      res.data?.isPaired &&
+      res.data?.role === 'CHILD' &&
+      isChildBoundToParent(res.data?.child)
+    ) {
+      const boundChild = res.data.child!;
       const validToken =
         res.data.sessionToken || localSession?.sessionToken || '';
       if (validToken) {
-        await saveChildSession(validToken, res.data.child);
+        await saveChildSession(validToken, boundChild);
       }
+      try {
+        await clearPendingBinding();
+      } catch { }
 
       const missingIdx = await getFirstMissingPermissionIndex();
       return {
         isParentDevice: false,
-        boundChild: res.data.child,
+        boundChild,
         pendingBinding: null,
         missingPermissionIndex: missingIdx,
       };
     }
 
-    if (res.data && res.data.isPaired === false) {
-      // Check if SafeBrowser on this device already bound with a code earlier
+    // DB-তে bound না থাকলে session ও pendingBinding মুছে JoinFamily-তে পাঠান
+    if (
+      res.data &&
+      (!res.data.isPaired || !isChildBoundToParent(res.data.child))
+    ) {
+      console.log('=== [TAP LOG] UNBOUND RESPONSE -> CLEARING ===', {
+        isPaired: res.data.isPaired,
+        hasChild: Boolean(res.data.child),
+      });
       try {
-        const sbLink = await InstalledAppsModule?.getSafeBrowserLinkStatus?.();
-        if (sbLink?.isBound && sbLink?.hardwareId && sbLink.hardwareId !== hardwareId) {
-          const sbRes = await apiClient.post<VerifyChildResponse>(
-            '/device/verify-child',
-            {
-              hardwareId: sbLink.hardwareId,
-              sessionToken: localSession?.sessionToken || null,
-            },
-          );
-          if (sbRes.data?.isPaired && sbRes.data?.role === 'CHILD' && sbRes.data?.child) {
-            const validToken =
-              sbRes.data.sessionToken || localSession?.sessionToken || '';
-            if (validToken) {
-              await saveChildSession(validToken, sbRes.data.child);
-            }
-            const missingIdx = await getFirstMissingPermissionIndex();
-            return {
-              isParentDevice: false,
-              boundChild: sbRes.data.child,
-              pendingBinding: null,
-              missingPermissionIndex: missingIdx,
-            };
-          }
-        }
-      } catch {}
-
-      // If user is mid-way through PermissionScreen onboarding (e.g. OS restarted Activity
-      // while granting permissions), resume ChildPermissions without wiping granted permissions!
-      if (pendingBinding?.bindingCode) {
-        const missingIdx = await getFirstMissingPermissionIndex();
-        return {
-          isParentDevice: false,
-          boundChild: null,
-          pendingBinding,
-          missingPermissionIndex: missingIdx !== -1 ? missingIdx : 2,
-        };
-      }
-
+        await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
+      } catch { }
       try {
-        await NativeModules.InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
-      } catch {}
+        await clearPendingBinding();
+      } catch { }
       try {
         await clearChildSession();
-      } catch {}
+      } catch { }
       return {
         isParentDevice: false,
         boundChild: null,
@@ -217,8 +296,32 @@ const checkChildDeviceStatusService = async (): Promise<{
       message: err?.message,
     });
 
-    // Offline fallback: verify hardwareId matches local stored session
-    if (localSession && localSession.child.hardwareId === hardwareId) {
+    const status = err?.response?.status;
+    // সার্ভার কোনো HTTP status (4xx বা 500) দিলে পুরনো localSession ধরে রাখবেন না
+    if (typeof status === 'number') {
+      try {
+        await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
+      } catch { }
+      try {
+        await clearPendingBinding();
+      } catch { }
+      try {
+        await clearChildSession();
+      } catch { }
+      return {
+        isParentDevice: false,
+        boundChild: null,
+        pendingBinding: null,
+        missingPermissionIndex: -1,
+      };
+    }
+
+    // শুধু প্রকৃত offline/network error (status নেই) হলে local bound session ব্যবহার করুন
+    if (
+      localSession &&
+      localSession.child.hardwareId === hardwareId &&
+      isChildBoundToParent(localSession.child)
+    ) {
       const missingIdx = await getFirstMissingPermissionIndex();
       return {
         isParentDevice: false,
@@ -228,15 +331,10 @@ const checkChildDeviceStatusService = async (): Promise<{
       };
     }
 
-    if (pendingBinding?.bindingCode) {
-      const missingIdx = await getFirstMissingPermissionIndex();
-      return {
-        isParentDevice: false,
-        boundChild: null,
-        pendingBinding,
-        missingPermissionIndex: missingIdx !== -1 ? missingIdx : 2,
-      };
-    }
+    try {
+      await clearPendingBinding();
+      await clearChildSession();
+    } catch { }
   }
 
   return {
@@ -266,6 +364,7 @@ const AppNavigator: React.FC = () => {
 
   useEffect(() => {
     const initRoleCheck = async () => {
+      console.log('=== [TAP LOG] initRoleCheck START ===');
       try {
         const {
           isParentDevice,
@@ -273,6 +372,13 @@ const AppNavigator: React.FC = () => {
           pendingBinding: pending,
           missingPermissionIndex: idx,
         } = await checkChildDeviceStatusService();
+        console.log('=== [TAP LOG] initRoleCheck RESULT ===', {
+          isParentDevice,
+          boundChildId: boundChild?.id || null,
+          boundParentId: boundChild?.parentId || null,
+          pendingCode: pending?.bindingCode || null,
+          missingPermissionIndex: idx,
+        });
         setIsBlockedParentDevice(isParentDevice);
         setExistingChild(boundChild);
         setPendingBinding(pending);
@@ -286,6 +392,67 @@ const AppNavigator: React.FC = () => {
 
     initRoleCheck();
   }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    const setupSocket = async () => {
+      const hwId = existingChild?.hardwareId || (await DeviceInfo.getUniqueId());
+      if (isChildBoundToParent(existingChild) && hwId) {
+        console.log('=== [TAP LOG] connectChildSocket ===', hwId);
+        connectChildSocket(hwId);
+      }
+    };
+
+    setupSocket();
+
+    const onSocketUnbound = async (payload?: {
+      reason?: string;
+      hardwareId?: string;
+    }) => {
+      console.log('=== [TAP LOG] onSocketUnbound ===', payload);
+      if (!active) return;
+      const currentHwId =
+        existingChild?.hardwareId || (await DeviceInfo.getUniqueId());
+      if (
+        payload?.hardwareId &&
+        currentHwId &&
+        payload.hardwareId !== currentHwId
+      ) {
+        return;
+      }
+      setExistingChild(null);
+      setPendingBinding(null);
+      await triggerChildSessionOffAndJoinFamily(
+        payload?.reason || 'SOCKET_UNBOUND',
+      );
+    };
+
+    socket?.on('child:unbound', onSocketUnbound);
+    socket?.on('device:unbound', onSocketUnbound);
+
+    const sub = AppState.addEventListener('change', async nextState => {
+      console.log('=== [TAP LOG] AppState change ===', nextState);
+      if (!active || nextState !== 'active') return;
+      const session = await getChildSession();
+      if (!isChildBoundToParent(session?.child)) return;
+
+      const check = await checkChildDeviceStatusService();
+      if (!active) return;
+      if (!isChildBoundToParent(check.boundChild)) {
+        setExistingChild(null);
+        setPendingBinding(null);
+        await triggerChildSessionOffAndJoinFamily('FOREGROUND_UNBOUND');
+      }
+    });
+
+    return () => {
+      active = false;
+      sub.remove();
+      socket?.off('child:unbound', onSocketUnbound);
+      socket?.off('device:unbound', onSocketUnbound);
+    };
+  }, [existingChild?.id, existingChild?.hardwareId]);
 
   if (checkingRole) {
     return (
@@ -307,18 +474,38 @@ const AppNavigator: React.FC = () => {
     );
   }
 
-  const hasMissingPermission = existingChild && missingPermissionIndex !== -1;
+  const hasValidBoundChild = isChildBoundToParent(existingChild);
+  const hasMissingPermission =
+    hasValidBoundChild && missingPermissionIndex !== -1;
 
-  const initialRoute: keyof RootStackParamList = pendingBinding
-    ? 'ChildPermissions'
-    : !existingChild
+  // DB-তে parent-এর সাথে bound child না থাকলে সবসময় JoinFamily
+  const initialRoute: keyof RootStackParamList = !hasValidBoundChild
     ? 'JoinFamily'
     : hasMissingPermission
-    ? 'ChildPermissions'
-    : 'ChildHome';
+      ? 'ChildPermissions'
+      : 'ChildHome';
+
+  console.log('=== [TAP LOG] RENDER NAVIGATOR ===', {
+    hasValidBoundChild,
+    hasMissingPermission,
+    initialRoute,
+  });
 
   return (
-    <NavigationContainer>
+    <NavigationContainer
+      ref={navigationRef}
+      onReady={() => {
+        console.log('=== [TAP LOG] NavigationContainer READY ===', {
+          currentRoute: navigationRef.getCurrentRoute()?.name,
+          initialRoute,
+        });
+      }}
+      onStateChange={() => {
+        console.log('=== [TAP LOG] Navigation STATE CHANGE ===', {
+          currentRoute: navigationRef.getCurrentRoute()?.name,
+        });
+      }}
+    >
       <Stack.Navigator
         initialRouteName={initialRoute}
         screenOptions={{ headerShown: false }}
@@ -328,32 +515,40 @@ const AppNavigator: React.FC = () => {
           name="ChildPermissions"
           component={PermissionScreen}
           initialParams={
-            pendingBinding
+            hasValidBoundChild && existingChild
               ? {
+                child: existingChild,
+                initialStepIndex:
+                  missingPermissionIndex !== -1 ? missingPermissionIndex : 0,
+              }
+              : pendingBinding
+                ? {
                   bindingCode: pendingBinding.bindingCode,
                   parentEmail: pendingBinding.parentEmail,
                   parentName: pendingBinding.parentName,
                   initialStepIndex:
                     missingPermissionIndex !== -1 ? missingPermissionIndex : 0,
                 }
-              : existingChild
-              ? {
-                  child: existingChild,
-                  initialStepIndex:
-                    missingPermissionIndex !== -1 ? missingPermissionIndex : 0,
-                }
-              : undefined
+                : undefined
           }
         />
         <Stack.Screen
           name="ChildHome"
           component={ChildHomeScreen}
-          initialParams={existingChild ? { child: existingChild } : undefined}
+          initialParams={
+            hasValidBoundChild && existingChild
+              ? { child: existingChild }
+              : undefined
+          }
         />
         <Stack.Screen
           name="ChildAlerts"
           component={ChildAlertsScreen}
-          initialParams={existingChild ? { child: existingChild } : undefined}
+          initialParams={
+            hasValidBoundChild && existingChild
+              ? { child: existingChild }
+              : undefined
+          }
         />
       </Stack.Navigator>
     </NavigationContainer>
