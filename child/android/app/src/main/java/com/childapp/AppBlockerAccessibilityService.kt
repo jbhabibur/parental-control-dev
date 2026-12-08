@@ -607,22 +607,17 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                         "${resolveAppLabel(newlyAlways.first())} set to Always Allowed"
                     newlyAlways.size > 1 ->
                         "${newlyAlways.size} apps set to Always Allowed"
-                    prev.installMode != PolicyStore.installMode ->
-                        when (PolicyStore.installMode) {
-                            "ALLOW_ALL" -> "Parent unblocked installing from any source"
-                            "APPROVAL_REQUIRED" -> "Parent set install mode to approval required"
-                            else -> "Parent blocked installing from any source"
+                    prev.installMode != PolicyStore.installMode || prev.uninstallMode != PolicyStore.uninstallMode -> {
+                        if (System.currentTimeMillis() - lastModeToastAtMs < 4000L) {
+                            null
+                        } else {
+                            buildModeChangeToastMessage(PolicyStore.installMode, PolicyStore.uninstallMode)
                         }
+                    }
                     !prev.installAllowed && nowInstallAllowed ->
                         "Parent unblocked installing from any source"
                     prev.installAllowed && !nowInstallAllowed ->
                         "Parent blocked installing from any source"
-                    prev.uninstallMode != PolicyStore.uninstallMode ->
-                        when (PolicyStore.uninstallMode) {
-                            "ALLOW_ALL" -> "Parent unblocked uninstalling from any source"
-                            "APPROVAL_REQUIRED" -> "Parent set uninstall mode to approval required"
-                            else -> "Parent blocked uninstalling from any source"
-                        }
                     prev.rulesJson != PolicyStore.appLimitRulesJson ->
                         "App time limits updated by Parent"
                     else -> null
@@ -635,8 +630,11 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun showPolicyModeChangeToast(instMode: String, uninstMode: String) {
-        val msg = when {
+    @Volatile
+    private var lastModeToastAtMs: Long = 0L
+
+    private fun buildModeChangeToastMessage(instMode: String, uninstMode: String): String {
+        return when {
             instMode == "BLOCK_ALL" && uninstMode == "BLOCK_ALL" ->
                 "🔒 Parent blocked installing & uninstalling from any source"
             instMode == "APPROVAL_REQUIRED" && uninstMode == "APPROVAL_REQUIRED" ->
@@ -652,18 +650,48 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             uninstMode == "ALLOW_ALL" ->
                 "✅ Parent unblocked uninstalling from any source"
             instMode == "APPROVAL_REQUIRED" ->
-                "🛡️ Parent approval required to install apps"
+                "🛡️ Ask Parent mode ON: Request apps inside ChildApp for Parent approval"
             uninstMode == "APPROVAL_REQUIRED" ->
-                "🛡️ Parent approval required to uninstall apps"
+                "🛡️ Ask Parent mode ON: Request apps inside ChildApp for Parent approval"
             else ->
                 "🔒 Parent blocked installing & uninstalling from any source"
         }
-        showModernBottomToast(msg)
     }
+
+    fun showPolicyModeChangeToast(instMode: String, uninstMode: String) {
+        lastModeToastAtMs = System.currentTimeMillis()
+        showModernBottomToast(buildModeChangeToastMessage(instMode, uninstMode))
+    }
+
+    @Volatile
+    private var lastBottomToastMsg: String = ""
+    @Volatile
+    private var lastBottomToastAtMs: Long = 0L
 
     fun showModernBottomToast(message: String) {
         mainHandler.post {
             val wm = windowManager ?: return@post
+            val nowMs = System.currentTimeMillis()
+            val existingTv = bottomToastView as? TextView
+            if (existingTv != null && existingTv.isAttachedToWindow) {
+                bottomToastDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+                if (lastBottomToastMsg != message) {
+                    existingTv.text = message
+                    lastBottomToastMsg = message
+                }
+                lastBottomToastAtMs = nowMs
+                val dismissTask = Runnable { removeBottomToastOnMain() }
+                bottomToastDismissRunnable = dismissTask
+                mainHandler.postDelayed(dismissTask, 3000L)
+                return@post
+            }
+
+            if (message == lastBottomToastMsg && nowMs - lastBottomToastAtMs < 1500L) {
+                return@post
+            }
+            lastBottomToastMsg = message
+            lastBottomToastAtMs = nowMs
+
             bottomToastDismissRunnable?.let { mainHandler.removeCallbacks(it) }
             removeBottomToastOnMain()
 
@@ -684,7 +712,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     setColor(Color.argb(220, 15, 23, 42))
                     cornerRadius = 22 * d
                 }
-                alpha = 1f
+                alpha = 0f
             }
 
             val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
@@ -712,6 +740,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             try {
                 wm.addView(textView, params)
                 bottomToastView = textView
+                textView.animate().alpha(1f).setDuration(180L).start()
 
                 val dismissTask = Runnable {
                     removeBottomToastOnMain()
@@ -856,9 +885,9 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             return null
         }
 
-        // Allow Store/Installer screen while an approved 15m per-app install window is active,
-        // even if Play Store / OEM App Store is blocked by App Block overlay.
-        if ((isStorePackage(pkg) || isInstallerPackage(pkg)) &&
+        // Allow Google Play Store while an approved 15m per-app install window is active,
+        // even if Play Store is in blockedPackages; keep OEM stores blocked unless ALLOW_ALL.
+        if ((pkg.lowercase(Locale.ROOT) == "com.android.vending" || isInstallerPackage(pkg)) &&
             ((autoInstallTargetPkg != null &&
                 System.currentTimeMillis() < autoInstallUntilMs &&
                 PolicyStore.isInstallAllowedForApp(autoInstallTargetPkg, null, null)) ||
@@ -3353,21 +3382,24 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             ?: lastInteractedAppCandidate
             ?: findInstalledAppInText(screenText, allowFallback = true)
         android.util.Log.d("ApprovalFlow", "UNINSTALL attempt candidate=${candidate?.first} mode=${PolicyStore.uninstallMode} allowed=${isUninstallAllowedForCandidateOrScreen(candidate?.first, screenText)}")
-        if (isUninstallAllowedForCandidateOrScreen(candidate?.first, screenText) ||
-            hasApprovedUnlockVisibleInRoots(isInstall = false)
-        ) {
+        if (isUninstallAllowedForCandidateOrScreen(candidate?.first, screenText)) {
             return
+        }
+        if (PolicyStore.uninstallMode == "APPROVAL_REQUIRED") {
+            dismissCancelButtonsInAllWindows()
+            if (!isPlayStoreFg) {
+                try {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                } catch (_: Exception) {}
+            }
         }
 
         // Zero-downtime: show blocked toast IMMEDIATELY before UI cancel sweeps
         val now = System.currentTimeMillis()
         if (now - lastUninstallToastMs > 1800L) {
             lastUninstallToastMs = now
-            val appDisplay = candidate?.second?.takeIf { it.isNotBlank() } ?: candidate?.first
             if (PolicyStore.uninstallMode == "APPROVAL_REQUIRED") {
-                val appLabel = appDisplay ?: "App"
-                showApprovalRequestDialog("APP_UNINSTALL", appLabel, candidate?.first)
-                showModernBottomToast("🛡️ Parent approval required to uninstall apps.")
+                showModernBottomToast("🛡️ Search & request inside ChildApp for Parent approval.")
             } else {
                 showModernBottomToast("🔒 Parent blocked uninstalling from any source")
             }
@@ -3549,10 +3581,9 @@ class AppBlockerAccessibilityService : AccessibilityService() {
     private fun handleBlockedInstallAttempt(sourcePkg: String) {
         val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 95, maxDepth = 8)
         val (targetPkg, appLabel) = extractStoreTargetAppName(sourcePkg, screenText)
-        android.util.Log.d("ApprovalFlow", "INSTALL attempt src=$sourcePkg pkg=$targetPkg label=$appLabel mode=${PolicyStore.installMode} allowed=${PolicyStore.isInstallAllowedForApp(targetPkg, appLabel, screenText)}")
-        if (PolicyStore.isInstallAllowedForApp(targetPkg, appLabel, screenText) ||
-            hasApprovedUnlockVisibleInRoots(isInstall = true)
-        ) {
+        val allowedStrict = PolicyStore.isInstallAllowedForApp(targetPkg, appLabel, null)
+        android.util.Log.d("ApprovalFlow", "INSTALL attempt src=$sourcePkg pkg=$targetPkg label=$appLabel mode=${PolicyStore.installMode} allowed=$allowedStrict")
+        if (allowedStrict) {
             return
         }
 
@@ -3583,9 +3614,7 @@ class AppBlockerAccessibilityService : AccessibilityService() {
                     resolvedPkg = resolveInstallSessionPackage(appLabel) ?: recentCapturedInstallPkg()
                     (resolveInstallSessionLabel(resolvedPkg) ?: lastCapturedInstallLabel)?.let { shownLabel = it }
                 }
-                if (!PolicyStore.isInstallAllowedForApp(resolvedPkg, appLabel, screenText) &&
-                    !hasApprovedUnlockVisibleInRoots(isInstall = true)
-                ) {
+                if (!PolicyStore.isInstallAllowedForApp(resolvedPkg, appLabel, null)) {
                     tryCancelStoreDownloadInRoots(sourcePkg)
                 }
             }, delay)
@@ -3944,18 +3973,9 @@ class AppBlockerAccessibilityService : AccessibilityService() {
         if (now - lastInstallGuardCheckMs < 350L) return
         lastInstallGuardCheckMs = now
         if (approvalModalView != null || now < approvalDialogDismissedUntilMs) return
-        val activeApprovedPkg = autoInstallTargetPkg
-        if (!activeApprovedPkg.isNullOrBlank() &&
-            now < autoInstallUntilMs &&
-            PolicyStore.isInstallAllowedForApp(activeApprovedPkg, null, null)
-        ) {
-            return
-        }
         val screenText = extractAllInteractiveWindowsText(maxNodesPerWin = 95, maxDepth = 8)
         val (targetPkg, appLabel) = extractStoreTargetAppName(pkg, screenText)
-        if (PolicyStore.isInstallAllowedForApp(targetPkg, appLabel, screenText) ||
-            hasApprovedUnlockVisibleInRoots(isInstall = true)
-        ) {
+        if (PolicyStore.isInstallAllowedForApp(targetPkg, appLabel, null)) {
             return
         }
 
