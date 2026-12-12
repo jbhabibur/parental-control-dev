@@ -421,8 +421,10 @@ const initializeSocket = (httpServer) => {
 
       const role = socket.handshake.auth?.role;
       const hardwareId = socket.handshake.auth?.hardwareId;
+      const childSessionToken = socket.handshake.auth?.sessionToken;
+      const safeBrowserToken = socket.handshake.auth?.safeBrowserToken;
 
-      if (token && typeof token === "string" && role !== "CHILD") {
+      if (token && typeof token === "string" && role === "PARENT") {
         const decoded = jwt.verify(token, env.JWT_SECRET);
         const parentId = decoded.id || decoded.parentId || decoded.sub;
 
@@ -439,23 +441,50 @@ const initializeSocket = (httpServer) => {
           return next(new Error("Parent account not found"));
         }
 
-        if (parent.activeSessionId && decoded.sid !== parent.activeSessionId) {
-          return next(new Error("Session revoked by newer login"));
+        const sessionId = decoded.sid || decoded.sessionId;
+        const session = sessionId
+          ? await prisma.parentSession.findUnique({
+              where: { sessionId },
+              select: { parentId: true, revokedAt: true },
+            })
+          : null;
+        const isLegacySession =
+          !session && parent.activeSessionId === sessionId;
+
+        if (
+          !sessionId ||
+          (session && (session.parentId !== parent.id || session.revokedAt)) ||
+          (!session && !isLegacySession)
+        ) {
+          return next(new Error("Parent session has ended"));
         }
 
         socket.data.role = "PARENT";
         socket.data.parent = { id: parent.id, email: parent.email };
-        socket.data.sessionId = decoded.sid || null;
+        socket.data.sessionId = sessionId;
         return next();
       }
 
-      if (role === "CHILD" || hardwareId) {
+      if (role === "CHILD" || role === "SAFE_BROWSER") {
         if (!hardwareId || typeof hardwareId !== "string") {
           return next(new Error("hardwareId is required for child connection"));
         }
 
-        const childDevice = await prisma.childDevice.findUnique({
-          where: { hardwareId },
+        const deviceToken =
+          role === "SAFE_BROWSER" ? safeBrowserToken : childSessionToken;
+        if (!deviceToken || typeof deviceToken !== "string") {
+          return next(new Error("A bound child session token is required"));
+        }
+
+        const childDevice = await prisma.childDevice.findFirst({
+          where: {
+            hardwareId,
+            isBound: true,
+            parentId: { not: "" },
+            ...(role === "SAFE_BROWSER"
+              ? { safeBrowserToken: deviceToken }
+              : { sessionToken: deviceToken }),
+          },
           select: {
             id: true,
             hardwareId: true,
@@ -466,11 +495,19 @@ const initializeSocket = (httpServer) => {
           },
         });
 
-        if (!childDevice || !childDevice.parentId || childDevice.isBound === false) {
+        if (!childDevice || !childDevice.parentId) {
           return next(new Error("Child device is not bound to any parent"));
+        }
+        const deviceRole = await prisma.deviceRegistry.findUnique({
+          where: { hardwareId },
+          select: { role: true },
+        });
+        if (deviceRole?.role !== "CHILD") {
+          return next(new Error("Device role is not CHILD"));
         }
 
         socket.data.role = "CHILD";
+        socket.data.clientType = role;
         socket.data.device = childDevice;
         return next();
       }
@@ -890,7 +927,7 @@ const initializeSocket = (httpServer) => {
 
           const targetPackages = rawTargetPackages.filter(
             (pkg) => !restrictedSet.has(pkg),
-          );
+          ).filter((pkg, index, all) => all.indexOf(pkg) === index);
 
           if (targetPackages.length === 0) {
             socket.emit("parent:policy_warning", {
@@ -905,9 +942,15 @@ const initializeSocket = (httpServer) => {
           const sanitizedIndividualLimits =
             rule.individualLimits && typeof rule.individualLimits === "object"
               ? Object.fromEntries(
-                Object.entries(rule.individualLimits).filter(([pkg]) =>
-                  targetPackages.includes(pkg),
-                ),
+                Object.entries(rule.individualLimits)
+                  .filter(([pkg, value]) => {
+                    const mins = Number(value);
+                    return targetPackages.includes(pkg) &&
+                      Number.isInteger(mins) &&
+                      mins >= 1 &&
+                      mins <= 1440;
+                  })
+                  .map(([pkg, value]) => [pkg, Number(value)]),
               )
               : {};
 
@@ -927,23 +970,93 @@ const initializeSocket = (httpServer) => {
               ? Number(rule.geofenceLongitude)
               : null;
 
+          const limitType = ["TOTAL_TIME", "INDIVIDUAL_TIME", "DOWNTIME"].includes(rule.limitType)
+            ? rule.limitType
+            : "TOTAL_TIME";
+          const dayPreset = ["EVERY_DAY", "MON_TO_FRI", "SAT_AND_SUN", "CUSTOMIZE"].includes(rule.dayPreset)
+            ? rule.dayPreset
+            : "EVERY_DAY";
+          const totalMinutes = Number(rule.totalMinutes);
+          const safeTotalMinutes = Number.isInteger(totalMinutes) && totalMinutes >= 1 && totalMinutes <= 1440
+            ? totalMinutes
+            : env.SOCKET_DEFAULT_LIMIT_MINUTES;
+          const radiusMeters = Number(rule.geofenceRadiusMeters);
+          const safeRadiusMeters = Number.isInteger(radiusMeters) && radiusMeters >= 10 && radiusMeters <= 10000
+            ? radiusMeters
+            : env.SOCKET_DEFAULT_GEOFENCE_RADIUS;
+          const geofenceEnabled = Boolean(rule.geofenceEnabled);
+          if (
+            geofenceEnabled &&
+            (
+              parsedLat === null ||
+              parsedLng === null ||
+              parsedLat < -90 ||
+              parsedLat > 90 ||
+              parsedLng < -180 ||
+              parsedLng > 180
+            )
+          ) {
+            socket.emit("parent:policy_warning", {
+              deviceId: ownedDevice.id,
+              code: "INVALID_GEOFENCE",
+              message: "Geofence requires valid coordinates.",
+            });
+            return;
+          }
+          const customDays = dayPreset === "CUSTOMIZE" && Array.isArray(rule.customDays)
+            ? [...new Set(rule.customDays.filter((day) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].includes(day)))]
+            : [];
+          if (dayPreset === "CUSTOMIZE" && customDays.length === 0) {
+            socket.emit("parent:policy_warning", {
+              deviceId: ownedDevice.id,
+              code: "INVALID_CUSTOM_DAYS",
+              message: "Choose at least one day for a custom schedule.",
+            });
+            return;
+          }
+          const safeIndividualLimits = {};
+          for (const [pkg, value] of Object.entries(
+            rule.individualLimits && typeof rule.individualLimits === "object"
+              ? rule.individualLimits
+              : {},
+          )) {
+            const mins = Number(value);
+            if (targetPackages.includes(pkg) && Number.isInteger(mins) && mins >= 1 && mins <= 1440) {
+              safeIndividualLimits[pkg] = mins;
+            }
+          }
+          if (limitType === "INDIVIDUAL_TIME") {
+            for (const pkg of targetPackages) {
+              if (!safeIndividualLimits[pkg]) safeIndividualLimits[pkg] = safeTotalMinutes;
+            }
+          }
+
           const ruleData = {
             childDeviceId: ownedDevice.id,
             remark: rule.remark || null,
-            limitType: rule.limitType,
-            dayPreset: rule.dayPreset,
-            customDays: Array.isArray(rule.customDays) ? rule.customDays : [],
-            totalMinutes: Number(rule.totalMinutes ?? env.SOCKET_DEFAULT_LIMIT_MINUTES),
-            individualLimits: sanitizedIndividualLimits,
+            limitType,
+            dayPreset,
+            customDays,
+            totalMinutes: safeTotalMinutes,
+            individualLimits: limitType === "INDIVIDUAL_TIME"
+              ? safeIndividualLimits
+              : sanitizedIndividualLimits,
             downtimeStart: rule.downtimeStart || null,
             downtimeEnd: rule.downtimeEnd || null,
-            geofenceEnabled: Boolean(rule.geofenceEnabled),
+            geofenceEnabled,
             geofenceName: rule.geofenceName || null,
-            geofenceLatitude: Boolean(rule.geofenceEnabled) ? parsedLat : null,
-            geofenceLongitude: Boolean(rule.geofenceEnabled) ? parsedLng : null,
-            geofenceRadiusMeters: Number(rule.geofenceRadiusMeters ?? env.SOCKET_DEFAULT_GEOFENCE_RADIUS),
+            geofenceAddress: rule.geofenceAddress || null,
+            geofenceMapUrl: geofenceEnabled
+              ? (rule.geofenceMapUrl ||
+                (parsedLat !== null && parsedLng !== null
+                  ? `https://www.google.com/maps/search/?api=1&query=${parsedLat},${parsedLng}`
+                  : null))
+              : null,
+            geofenceLatitude: geofenceEnabled ? parsedLat : null,
+            geofenceLongitude: geofenceEnabled ? parsedLng : null,
+            geofenceRadiusMeters: safeRadiusMeters,
             targetPackages,
-            isActive: true,
+            isActive: typeof rule.isActive === "boolean" ? rule.isActive : true,
           };
 
           const existingRule =

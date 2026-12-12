@@ -78,7 +78,7 @@ export default function Devices() {
   const handleReleaseLock = async (lock) => {
     if (
       !window.confirm(
-        `Release ${lock.role} hardware lock for "${lock.hardwareId}"? This allows the device to bind as either Parent or Child again.`,
+        `Release orphan ${lock.role} hardware lock for "${lock.hardwareId}"? Active Parent/Child bindings cannot be released here.`,
       )
     ) {
       return;
@@ -86,7 +86,7 @@ export default function Devices() {
     try {
       setClearingRegistryId(lock.id);
       await apiRequest(`/admin/device-registry/${lock.id}`, { method: 'DELETE' });
-      setRegistryLocks((prev) => prev.filter((item) => item.id !== lock.id));
+      await Promise.all([loadDevices(), loadRegistry()]);
     } catch (err) {
       setError(err.message || 'Failed to release hardware lock.');
     } finally {

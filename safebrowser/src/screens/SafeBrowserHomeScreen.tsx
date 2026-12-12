@@ -51,6 +51,7 @@ const SafeWebView = WebView as unknown as React.ComponentType<any>;
 
 interface Props {
   hardwareId: string;
+  safeBrowserToken: string;
   initialPolicy?: SafeBrowsingPolicyData | null;
   onUnbound?: () => void;
 }
@@ -140,6 +141,7 @@ const SAFE_BOOKMARKS = [
 
 export default function SafeBrowserHomeScreen({
   hardwareId,
+  safeBrowserToken,
   initialPolicy = null,
   onUnbound,
 }: Props): React.JSX.Element {
@@ -290,7 +292,7 @@ export default function SafeBrowserHomeScreen({
   // Load rules & connect Socket.IO once inside SafeBrowserHomeScreen
   useEffect(() => {
     refreshPolicy();
-    connectSafeBrowserSocket(hardwareId);
+    connectSafeBrowserSocket(hardwareId, safeBrowserToken);
 
     const onPolicyUpdated = (payload: any) => {
       if (payload?.hardwareId && payload.hardwareId !== hardwareId) return;
@@ -387,7 +389,23 @@ export default function SafeBrowserHomeScreen({
       );
     };
 
-    const handleUnboundEvent = () => {
+    const handleUnboundEvent = (payload?: {
+      hardwareId?: string;
+      childDeviceId?: string;
+      deviceId?: string;
+      id?: string;
+    }) => {
+      const currentChildId = policyRef.current?.deviceId;
+      const eventChildId =
+        payload?.childDeviceId || payload?.deviceId || payload?.id;
+      if (payload?.hardwareId && payload.hardwareId !== hardwareId) return;
+      if (
+        eventChildId &&
+        currentChildId &&
+        eventChildId !== currentChildId
+      ) {
+        return;
+      }
       webViewRef.current?.stopLoading();
       setBlockedState(null);
       setIsHomeView(true);
@@ -415,7 +433,7 @@ export default function SafeBrowserHomeScreen({
       socket.off('WEBSITE_ACCESS_REJECTED', onWebsiteRejected);
       socket.off('child:unbound', handleUnboundEvent);
     };
-  }, [hardwareId, refreshPolicy, onUnbound]);
+  }, [hardwareId, safeBrowserToken, refreshPolicy, onUnbound]);
 
   const navigateToUrl = async (rawInput: string) => {
     const trimmed = rawInput.trim();

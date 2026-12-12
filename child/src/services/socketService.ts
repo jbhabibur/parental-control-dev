@@ -1,4 +1,5 @@
 import { io, Socket } from 'socket.io-client';
+import * as Keychain from 'react-native-keychain';
 import { SERVER_URL } from '@env';
 import apiClient from '../api/client';
 
@@ -27,21 +28,46 @@ socket.on('connect_error', err => {
 });
 
 let currentAuthHardwareId: string | null = null;
+let currentSessionToken: string | null = null;
 
 // Connect the child socket once per hardware ID and authenticate the session.
-export const connectChildSocket = (hardwareId: string): void => {
+export const connectChildSocket = async (hardwareId: string): Promise<void> => {
   if (!hardwareId) return;
 
-  if (socket.connected && currentAuthHardwareId === hardwareId) {
+  let sessionToken = '';
+  try {
+    const credentials = await Keychain.getGenericPassword({
+      service: 'child_device_session_v1',
+    });
+    if (credentials && credentials.password) {
+      const session = JSON.parse(credentials.password);
+      sessionToken = String(session?.sessionToken || '');
+    }
+  } catch (error) {
+    console.warn('[CHILD SOCKET] Could not read the stored session token:', error);
     return;
   }
 
-  if (socket.connected && currentAuthHardwareId !== hardwareId) {
+  if (!sessionToken) return;
+  if (
+    socket.connected &&
+    currentAuthHardwareId === hardwareId &&
+    currentSessionToken === sessionToken
+  ) {
+    return;
+  }
+
+  if (
+    socket.connected &&
+    (currentAuthHardwareId !== hardwareId ||
+      currentSessionToken !== sessionToken)
+  ) {
     socket.disconnect();
   }
 
   currentAuthHardwareId = hardwareId;
-  socket.auth = { role: 'CHILD', hardwareId };
+  currentSessionToken = sessionToken;
+  socket.auth = { role: 'CHILD', hardwareId, sessionToken };
 
   if (!socket.connected) {
     socket.connect();
@@ -50,6 +76,7 @@ export const connectChildSocket = (hardwareId: string): void => {
 
 export const disconnectChildSocket = (): void => {
   currentAuthHardwareId = null;
+  currentSessionToken = null;
   if (socket.connected) {
     socket.disconnect();
   }

@@ -62,8 +62,11 @@ const verifyOtpService = async (
   return response.data;
 };
 
-const resendOtpService = async (email: string): Promise<void> => {
-  await apiClient.post('/parent-auth/resend-otp', { email });
+const resendOtpService = async (
+  email: string,
+): Promise<{ message?: string; devOtp?: string }> => {
+  const response = await apiClient.post('/parent-auth/resend-otp', { email });
+  return response.data;
 };
 
 // ==========================================
@@ -77,8 +80,11 @@ const VerifyOtpScreen: React.FC<Props> = ({ route, navigation }) => {
   const contentMaxWidth = isTablet ? 480 : undefined;
   const hPad = rScale(isSmallScreen ? 18 : 24, screenWidth);
 
-  const { email } = route.params;
-  const [digits, setDigits] = useState<string[]>(Array(6).fill(''));
+  const { email, devOtp } = route.params;
+  const [digits, setDigits] = useState<string[]>(
+    Array.from({ length: 6 }, (_, index) => devOtp?.[index] ?? ''),
+  );
+  const [shownDevOtp, setShownDevOtp] = useState(devOtp);
   const [loading, setLoading] = useState<boolean>(false);
   const [resendTimer, setResendTimer] = useState<number>(60);
   const inputRefs = useRef<Array<TextInputInstance | null>>([]);
@@ -165,11 +171,15 @@ const VerifyOtpScreen: React.FC<Props> = ({ route, navigation }) => {
   const handleResend = async (): Promise<void> => {
     if (resendTimer > 0) return;
     try {
-      await resendOtpService(email);
+      const response = await resendOtpService(email);
+      setShownDevOtp(response.devOtp);
+      setDigits(
+        Array.from({ length: 6 }, (_, index) => response.devOtp?.[index] ?? ''),
+      );
       setResendTimer(60);
       Alert.alert(
         'Code Sent',
-        'A new 6-digit verification code has been sent.',
+        response.message || 'A new 6-digit verification code has been sent.',
       );
     } catch (error: any) {
       const message =
@@ -249,9 +259,19 @@ const VerifyOtpScreen: React.FC<Props> = ({ route, navigation }) => {
               },
             ]}
           >
-            We sent a 6-digit verification code to{'\n'}
+            {shownDevOtp
+              ? 'Enter the development code for'
+              : 'We sent a 6-digit verification code to'}
+            {'\n'}
             <Text style={styles.emailHighlight}>{email}</Text>
           </Text>
+
+          {shownDevOtp ? (
+            <View style={styles.devOtpNotice}>
+              <Text style={styles.devOtpLabel}>Development OTP</Text>
+              <Text style={styles.devOtpValue}>{shownDevOtp}</Text>
+            </View>
+          ) : null}
 
           {/* 6-Digit OTP Boxes */}
           <View
@@ -378,6 +398,26 @@ const styles = StyleSheet.create({
   emailHighlight: {
     color: '#111827',
     fontWeight: '600',
+  },
+  devOtpNotice: {
+    alignItems: 'center',
+    backgroundColor: '#FEF3C7',
+    borderRadius: 12,
+    marginBottom: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  devOtpLabel: {
+    color: '#92400E',
+    fontSize: 13,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  devOtpValue: {
+    color: '#78350F',
+    fontSize: 24,
+    fontWeight: '700',
+    letterSpacing: 6,
   },
   otpRow: {
     flexDirection: 'row',

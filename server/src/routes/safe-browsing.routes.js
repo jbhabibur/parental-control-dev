@@ -2,6 +2,7 @@ import express from "express";
 import { protectParent } from "../middlewares/auth.middleware.js";
 import {
   checkSafeBrowserBindingLogin,
+  checkSafeBrowserSession,
   getChildSafeBrowsingPolicy,
   getParentSafeBrowsingPolicy,
   updateSafeBrowsingConfig,
@@ -12,15 +13,32 @@ import {
   checkDnsAndUrlPolicy,
   testPowerDnsConnection,
 } from "../controllers/safe-browsing.controller.js";
+import { requireBoundChildForSafeBrowser } from "../middlewares/requireBoundChildForSafeBrowser.js";
 
 const safeBrowsingRouter = express.Router();
 
 // Child / SafeBrowser endpoints (enforces child binding to a parent)
 safeBrowsingRouter.post("/login", checkSafeBrowserBindingLogin);
-safeBrowsingRouter.get("/session-check", checkSafeBrowserBindingLogin);
-safeBrowsingRouter.get("/child-policy/:hardwareId", getChildSafeBrowsingPolicy);
-safeBrowsingRouter.post("/history", logBrowsingHistory);
-safeBrowsingRouter.post("/dns-check", checkDnsAndUrlPolicy);
+safeBrowsingRouter.get(
+  "/session-check",
+  requireBoundChildForSafeBrowser,
+  checkSafeBrowserSession,
+);
+safeBrowsingRouter.get(
+  "/child-policy/:hardwareId",
+  requireBoundChildForSafeBrowser,
+  getChildSafeBrowsingPolicy,
+);
+safeBrowsingRouter.post(
+  "/history",
+  requireBoundChildForSafeBrowser,
+  logBrowsingHistory,
+);
+safeBrowsingRouter.post(
+  "/dns-check",
+  requireBoundChildForSafeBrowser,
+  checkDnsAndUrlPolicy,
+);
 
 // Parent authenticated endpoints
 safeBrowsingRouter.get("/:deviceId/policy", protectParent, getParentSafeBrowsingPolicy);

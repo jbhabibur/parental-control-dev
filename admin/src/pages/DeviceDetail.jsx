@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { apiRequest } from '../lib/api';
 import { formatDateTime, formatRelativeTime } from '../lib/format';
 import { ChevronLeftIcon, RefreshIcon, SmartphoneIcon } from '../components/Icons';
@@ -9,7 +9,6 @@ const APP_MODES = ['ALLOW_ALL', 'APPROVAL_REQUIRED', 'BLOCK_ALL'];
 
 export default function DeviceDetail() {
   const { deviceId } = useParams();
-  const navigate = useNavigate();
   const [device, setDevice] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -62,26 +61,6 @@ export default function DeviceDetail() {
       setNotice(label || 'Device policy updated.');
     } catch (err) {
       setError(err.message || 'Failed to update device policy.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleUnbind = async () => {
-    if (
-      !window.confirm(
-        'Unbind this device? Both the Child app and SafeBrowser will be force-logged out and returned to pairing.',
-      )
-    ) {
-      return;
-    }
-    try {
-      setSaving(true);
-      setError('');
-      await apiRequest(`/admin/devices/${deviceId}/unbind`, { method: 'POST' });
-      navigate('/dashboard/devices', { replace: true });
-    } catch (err) {
-      setError(err.message || 'Failed to unbind device.');
     } finally {
       setSaving(false);
     }
@@ -199,16 +178,6 @@ export default function DeviceDetail() {
                 Changes are saved to PostgreSQL and broadcast to connected devices over Socket.IO.
               </p>
             </div>
-            {device.isBound && (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleUnbind}
-                className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300 cursor-pointer"
-              >
-                Unbind Device
-              </button>
-            )}
           </div>
 
           <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">

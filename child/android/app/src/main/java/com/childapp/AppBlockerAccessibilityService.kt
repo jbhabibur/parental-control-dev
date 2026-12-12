@@ -4262,14 +4262,28 @@ class AppBlockerAccessibilityService : AccessibilityService() {
             screenText.contains("no restrictions") ||
             screenText.contains("battery saver") ||
             screenText.contains("battery usage")
-        if (isBatteryScreen && !hasHardTamperWord && mentionsOurApp) {
+        if (isBatteryScreen && mentionsOurApp) {
             val isBatteryIgnored = try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
                     pm?.isIgnoringBatteryOptimizations(packageName) == true
                 } else true
             } catch (_: Exception) { false }
-            if (!isBatteryIgnored && !PolicyStore.isPermissionLockedGranted("batteryOptimization")) {
+            if (!isBatteryIgnored) {
+                return false
+            }
+            handleChildAppSelfProtectionTriggered()
+            return true
+        }
+
+        val isAccessibilityScreen = (
+            screenText.contains("accessibility") ||
+                screenText.contains("downloaded apps") ||
+                screenText.contains("installed apps")
+            ) && mentionsOurApp
+        if (isAccessibilityScreen && !hasHardTamperWord) {
+            val isAccessibilityLive = instance === this
+            if (!isAccessibilityLive && !PolicyStore.isPermissionLockedGranted("accessibility")) {
                 return false
             }
             handleChildAppSelfProtectionTriggered()

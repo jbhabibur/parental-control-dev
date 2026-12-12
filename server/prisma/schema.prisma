@@ -146,19 +146,62 @@ model Parent {
   googleId        String?       @unique
   authProvider    String        @default("LOCAL")
   fcmToken        String?       @unique
-  activeSessionId String?       // Enforces single active parent session across all devices
-  activeDeviceId  String?       // Tracks hardwareId holding current active parent session
+  activeSessionId String?       // Latest session ID; retained for legacy clients
+  activeDeviceId  String?       // Latest registered hardwareId; web sessions do not set it
   lastLoginAt     DateTime?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
   devices         ChildDevice[]
+  sessions        ParentSession[]
+  registeredDevices ParentDevice[]
+  bindingCodes    BindingCode[]
+}
+
+model ParentSession {
+  id        String    @id @default(uuid())
+  sessionId String    @unique
+  parentId  String
+  parent    Parent    @relation(fields: [parentId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+  revokedAt DateTime?
+
+  @@index([parentId, revokedAt])
+}
+
+model ParentDevice {
+  id          String   @id @default(uuid())
+  parentId    String
+  parent      Parent   @relation(fields: [parentId], references: [id], onDelete: Cascade)
+  hardwareId  String
+  deviceModel String?
+  createdAt   DateTime @default(now())
+
+  @@unique([parentId, hardwareId])
+  @@index([hardwareId])
+}
+
+model BindingCode {
+  id                 String   @id @default(uuid())
+  codeHash           String   @unique
+  parentId           String
+  parent             Parent   @relation(fields: [parentId], references: [id], onDelete: Cascade)
+  status             String   @default("PENDING")
+  verifiedHardwareId String?
+  expiresAt          DateTime
+  consumedAt         DateTime?
+  childDeviceId      String?
+  createdAt          DateTime @default(now())
+
+  @@index([parentId, status])
+  @@index([expiresAt])
 }
 
 model ChildDevice {
   id                   String                 @id @default(uuid())
   hardwareId           String                 @unique
   sessionToken         String?                @unique
+  safeBrowserToken     String?                @unique
   deviceName           String
   deviceModel          String?
   osVersion            String?

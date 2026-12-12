@@ -20,7 +20,16 @@ const TRANSLATIONS: Record<AppLanguage, Record<string, string>> = {
     statusPending: 'Not Enabled',
     openSettingsButton: 'Open Settings',
     nextButton: 'Next',
+    skipForNowButton: 'Skip for now',
     completeSetupButton: 'Complete Setup',
+    permissionSettingsTitle: 'Permission blocked',
+    permissionSettingsMessage:
+      'Android will not show this permission prompt again. You can enable it in app Settings.',
+    permissionRationaleTitle: 'Permission needed for this feature',
+    permissionRationaleMessage:
+      'Allow this access only if you want to use the related family safety feature.',
+    cancelButton: 'Cancel',
+    continueButton: 'Continue',
 
     overlayBadge: 'Required',
     overlayTitle: 'Display Over Other Apps',
@@ -107,7 +116,16 @@ const TRANSLATIONS: Record<AppLanguage, Record<string, string>> = {
     statusPending: 'চালু নেই',
     openSettingsButton: 'Open Settings',
     nextButton: 'Next',
+    skipForNowButton: 'এখন বাদ দিন',
     completeSetupButton: 'Complete Setup',
+    permissionSettingsTitle: 'অনুমতি বন্ধ আছে',
+    permissionSettingsMessage:
+      'Android আর এই অনুমতির prompt দেখাবে না। App Settings থেকে চালু করতে পারবেন।',
+    permissionRationaleTitle: 'এই ফিচারের জন্য অনুমতি দরকার',
+    permissionRationaleMessage:
+      'সংশ্লিষ্ট family safety feature ব্যবহার করতে চাইলে তবেই এই access দিন।',
+    cancelButton: 'বাতিল',
+    continueButton: 'চালিয়ে যান',
 
     overlayBadge: 'আবশ্যক',
     overlayTitle: 'Display Over Other Apps',

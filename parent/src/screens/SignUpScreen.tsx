@@ -36,6 +36,7 @@ interface SignUpOtpResponse {
   success: boolean;
   message: string;
   email: string;
+  devOtp?: string;
 }
 
 type Props = NativeStackScreenProps<RootStackParamList, 'SignUp'>;
@@ -214,6 +215,7 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
         // Navigate to 6-digit Email OTP verification screen
         navigation.navigate('VerifyOtp', {
           email: data.email || email.trim().toLowerCase(),
+          devOtp: data.devOtp,
         });
       }
     } catch (error: any) {

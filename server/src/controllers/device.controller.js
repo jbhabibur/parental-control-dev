@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { prisma } from "../config/database.js";
@@ -106,6 +107,15 @@ export const checkDeviceRole = async (req, res, next) => {
     if (record.role === "CHILD") {
       const child = await prisma.childDevice.findUnique({
         where: { hardwareId },
+        select: {
+          id: true,
+          hardwareId: true,
+          deviceName: true,
+          deviceModel: true,
+          parentId: true,
+          isActive: true,
+          isBound: true,
+        },
       });
 
       const isBound = Boolean(child && child.parentId && child.isBound !== false);
@@ -136,7 +146,10 @@ export const checkDeviceRole = async (req, res, next) => {
 export const verifyChildDevice = async (req, res, next) => {
   try {
     const { hardwareId } = req.body;
-    dbg("verifyChildDevice:start", { hardwareId });
+    const bearerToken = req.headers.authorization?.startsWith("Bearer ")
+      ? req.headers.authorization.slice(7).trim()
+      : "";
+    const providedSessionToken = req.body?.sessionToken || bearerToken;
 
     if (!hardwareId) {
       return res.status(400).json({
@@ -163,12 +176,6 @@ export const verifyChildDevice = async (req, res, next) => {
     });
 
     if (!child || !child.parentId || child.isBound === false) {
-      dbg("verifyChildDevice:unbound", {
-        hardwareId,
-        childId: child?.id || null,
-        parentId: child?.parentId || null,
-        isBound: child?.isBound ?? null,
-      });
       return res.status(200).json({
         success: true,
         isPaired: false,
@@ -178,23 +185,45 @@ export const verifyChildDevice = async (req, res, next) => {
       });
     }
 
-    const activeChild = await prisma.childDevice.update({
+    if (
+      providedSessionToken &&
+      child.sessionToken !== providedSessionToken
+    ) {
+      return res.status(401).json({
+        success: false,
+        code: "CHILD_SESSION_INVALID",
+        message: "Child session is invalid. Verify the device binding again.",
+      });
+    }
+
+    let activeChild = await prisma.childDevice.update({
       where: { id: child.id },
       data: { isActive: true },
     });
-
-    dbg("verifyChildDevice:paired", {
-      hardwareId,
-      childId: activeChild.id,
-      parentId: activeChild.parentId,
-      isBound: activeChild.isBound,
-    });
+    if (!activeChild.sessionToken) {
+      const generatedToken = crypto.randomBytes(32).toString("hex");
+      await prisma.childDevice.updateMany({
+        where: { id: child.id, sessionToken: null, isBound: true },
+        data: { sessionToken: generatedToken },
+      });
+      activeChild = await prisma.childDevice.findUniqueOrThrow({
+        where: { id: child.id },
+      });
+    }
+    const {
+      sessionToken: _sessionToken,
+      safeBrowserToken: _safeBrowserToken,
+      lockPin: _lockPin,
+      fcmToken: _fcmToken,
+      ...safeChild
+    } = activeChild;
 
     return res.status(200).json({
       success: true,
       isPaired: true,
       role: "CHILD",
-      child: activeChild,
+      sessionToken: activeChild.sessionToken,
+      child: safeChild,
     });
   } catch (error) {
     console.error("[verifyChildDevice ERROR]:", error);
@@ -259,6 +288,14 @@ export const unbindChildDevice = async (req, res, next) => {
 
       await tx.childDevice.delete({
         where: { id: childDevice.id },
+      });
+
+      await tx.bindingCode.deleteMany({
+        where: {
+          parentId: childDevice.parentId,
+          verifiedHardwareId: childDevice.hardwareId,
+          consumedAt: null,
+        },
       });
 
       await tx.deviceRegistry.deleteMany({

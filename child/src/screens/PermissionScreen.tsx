@@ -31,6 +31,9 @@ import { SERVER_URL } from '@env';
 import { getDevicePayload } from '../utils/deviceInfo';
 import { useTheme } from '../theme/theme';
 import { useLanguage } from '../i18n/LanguageContext';
+import {
+  requestAndroidPermissions,
+} from '../utils/runtimePermissions';
 
 const normalizedServerUrl = String(SERVER_URL || '')
   .trim()
@@ -92,6 +95,7 @@ interface StepItem {
   id: string;
   permKey: keyof PermissionStatusMap;
   nativeType: NativePermType;
+  required: boolean;
   badgeKey: string;
   titleKey: string;
   subtitleKey: string;
@@ -99,11 +103,15 @@ interface StepItem {
   actionLabelKey: string;
 }
 
+type AndroidPermission =
+  (typeof PermissionsAndroid.PERMISSIONS)[keyof typeof PermissionsAndroid.PERMISSIONS];
+
 const STEPS: StepItem[] = [
   {
     id: 'overlay',
     permKey: 'overlay',
     nativeType: 'OVERLAY',
+    required: true,
     badgeKey: 'requiredBadge',
     titleKey: 'overlayTitle',
     subtitleKey: 'overlaySubtitle',
@@ -114,6 +122,7 @@ const STEPS: StepItem[] = [
     id: 'accessibility',
     permKey: 'accessibility',
     nativeType: 'ACCESSIBILITY',
+    required: true,
     badgeKey: 'requiredBadge',
     titleKey: 'accessibilityTitle',
     subtitleKey: 'accessibilitySubtitle',
@@ -124,7 +133,8 @@ const STEPS: StepItem[] = [
     id: 'usage_stats',
     permKey: 'usageStats',
     nativeType: 'USAGE_STATS',
-    badgeKey: 'requiredBadge',
+    required: false,
+    badgeKey: 'optionalBadge',
     titleKey: 'usageStatsTitle',
     subtitleKey: 'usageStatsSubtitle',
     contentKey: 'usageStatsContent',
@@ -134,7 +144,8 @@ const STEPS: StepItem[] = [
     id: 'battery',
     permKey: 'batteryOptimization',
     nativeType: 'BATTERY',
-    badgeKey: 'requiredBadge',
+    required: false,
+    badgeKey: 'optionalBadge',
     titleKey: 'batteryTitle',
     subtitleKey: 'batterySubtitle',
     contentKey: 'batteryContent',
@@ -144,7 +155,8 @@ const STEPS: StepItem[] = [
     id: 'notifications',
     permKey: 'notifications',
     nativeType: 'NOTIFICATIONS',
-    badgeKey: 'requiredBadge',
+    required: false,
+    badgeKey: 'optionalBadge',
     titleKey: 'notificationsTitle',
     subtitleKey: 'notificationsSubtitle',
     contentKey: 'notificationsContent',
@@ -154,7 +166,8 @@ const STEPS: StepItem[] = [
     id: 'camera',
     permKey: 'camera',
     nativeType: 'CAMERA',
-    badgeKey: 'requiredBadge',
+    required: false,
+    badgeKey: 'optionalBadge',
     titleKey: 'cameraTitle',
     subtitleKey: 'cameraSubtitle',
     contentKey: 'cameraContent',
@@ -164,7 +177,8 @@ const STEPS: StepItem[] = [
     id: 'location',
     permKey: 'location',
     nativeType: 'LOCATION',
-    badgeKey: 'requiredBadge',
+    required: false,
+    badgeKey: 'optionalBadge',
     titleKey: 'locationTitle',
     subtitleKey: 'locationSubtitle',
     contentKey: 'locationContent',
@@ -174,7 +188,8 @@ const STEPS: StepItem[] = [
     id: 'call_log',
     permKey: 'callLog',
     nativeType: 'CALL_LOG',
-    badgeKey: 'requiredBadge',
+    required: false,
+    badgeKey: 'optionalBadge',
     titleKey: 'callLogTitle',
     subtitleKey: 'callLogSubtitle',
     contentKey: 'callLogContent',
@@ -184,7 +199,8 @@ const STEPS: StepItem[] = [
     id: 'sms',
     permKey: 'sms',
     nativeType: 'SMS',
-    badgeKey: 'requiredBadge',
+    required: false,
+    badgeKey: 'optionalBadge',
     titleKey: 'smsTitle',
     subtitleKey: 'smsSubtitle',
     contentKey: 'smsContent',
@@ -194,7 +210,8 @@ const STEPS: StepItem[] = [
     id: 'admin',
     permKey: 'deviceAdmin',
     nativeType: 'DEVICE_ADMIN',
-    badgeKey: 'requiredBadge',
+    required: false,
+    badgeKey: 'optionalBadge',
     titleKey: 'adminTitle',
     subtitleKey: 'adminSubtitle',
     contentKey: 'adminContent',
@@ -404,26 +421,44 @@ export default function PermissionScreen({
           const errMsg =
             err?.response?.data?.message || t('bindingErrorFallbackMsg');
           dlog('BINDING_COMPLETE_ERR', { errStatus, errMsg });
-          if (errStatus === 400 && /expired|invalid/i.test(String(errMsg))) {
-            try {
-              const verifyRes = await apiClient.post('/device/verify-child', {
-                hardwareId: (await getDevicePayload()).hardwareId,
-              });
-              dlog('BINDING_FALLBACK_VERIFY_RES', verifyRes.data);
-              if (verifyRes.data?.isPaired && verifyRes.data?.child) {
-                const validToken =
-                  verifyRes.data.sessionToken || verifyRes.data.child.sessionToken || '';
-                if (validToken) {
-                  await saveChildSession(validToken, verifyRes.data.child);
-                }
-                await clearPendingBinding();
-                navigation.reset({
-                  index: 0,
-                  routes: [{ name: 'ChildHome', params: { child: verifyRes.data.child } }],
-                });
-                return;
+          let verifiedUnbound = false;
+          try {
+            const verifyRes = await apiClient.post('/device/verify-child', {
+              hardwareId: (await getDevicePayload()).hardwareId,
+            });
+            dlog('BINDING_FALLBACK_VERIFY_RES', verifyRes.data);
+            if (verifyRes.data?.isPaired && verifyRes.data?.child) {
+              const validToken =
+                verifyRes.data.sessionToken ||
+                verifyRes.data.child.sessionToken ||
+                '';
+              if (validToken) {
+                await saveChildSession(validToken, verifyRes.data.child);
               }
-            } catch { }
+              await clearPendingBinding();
+              navigation.reset({
+                index: 0,
+                routes: [
+                  {
+                    name: 'ChildHome',
+                    params: { child: verifyRes.data.child },
+                  },
+                ],
+              });
+              return;
+            }
+            verifiedUnbound =
+              verifyRes.data?.success === true &&
+              verifyRes.data?.isPaired === false;
+          } catch (verifyErr) {
+            dlog('BINDING_FALLBACK_VERIFY_ERR', verifyErr);
+          }
+
+          if (
+            verifiedUnbound &&
+            errStatus === 400 &&
+            /expired|invalid/i.test(String(errMsg))
+          ) {
             await clearPendingBinding();
             Alert.alert(t('bindingErrorTitle'), errMsg, [
               {
@@ -535,6 +570,25 @@ export default function PermissionScreen({
     };
   }, [checkAllPermissions, goToIndex, canReturnToPreviousRoute, navigation]);
 
+  const requestRuntimePermissions = async (
+    requestedPermissions: AndroidPermission[],
+  ): Promise<void> => {
+    try {
+      await requestAndroidPermissions(requestedPermissions, {
+        settingsTitle: t('permissionSettingsTitle'),
+        settingsMessage: t('permissionSettingsMessage'),
+        rationaleTitle: t('permissionRationaleTitle'),
+        rationaleMessage: t('permissionRationaleMessage'),
+        cancel: t('cancelButton'),
+        continue: t('continueButton'),
+        openSettings: t('openSettingsButton'),
+      });
+      await checkAllPermissions();
+    } catch (error) {
+      console.warn('[Child Permissions] Runtime permission request failed:', error);
+    }
+  };
+
   const handleRequestPermission = async (step: StepItem) => {
     dlog('REQUEST_PERM', { id: step.id, nativeType: step.nativeType });
     if (perms[step.permKey]) {
@@ -563,13 +617,10 @@ export default function PermissionScreen({
 
     if (step.nativeType === 'NOTIFICATIONS') {
       if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
-        try {
-          await PermissionsAndroid.request(
-            PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
-          );
-          await checkAllPermissions();
-          return;
-        } catch { }
+        await requestRuntimePermissions([
+          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+        ]);
+        return;
       }
       InstalledAppsModule?.openNotificationSettings?.();
       return;
@@ -577,53 +628,37 @@ export default function PermissionScreen({
 
     if (step.nativeType === 'CAMERA') {
       if (Platform.OS === 'android') {
-        try {
-          await PermissionsAndroid.request(
-            PermissionsAndroid.PERMISSIONS.CAMERA,
-          );
-          await checkAllPermissions();
-          return;
-        } catch { }
+        await requestRuntimePermissions([
+          PermissionsAndroid.PERMISSIONS.CAMERA,
+        ]);
       }
       return;
     }
 
     if (step.nativeType === 'LOCATION') {
       if (Platform.OS === 'android') {
-        try {
-          await PermissionsAndroid.request(
-            PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-          );
-          await checkAllPermissions();
-          return;
-        } catch { }
+        await requestRuntimePermissions([
+          PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+        ]);
       }
       return;
     }
 
     if (step.nativeType === 'CALL_LOG') {
       if (Platform.OS === 'android') {
-        try {
-          await PermissionsAndroid.requestMultiple([
+        await requestRuntimePermissions([
             PermissionsAndroid.PERMISSIONS.READ_CALL_LOG,
             PermissionsAndroid.PERMISSIONS.READ_CONTACTS,
-          ]);
-          await checkAllPermissions();
-          return;
-        } catch { }
+        ]);
       }
       return;
     }
 
     if (step.nativeType === 'SMS') {
       if (Platform.OS === 'android') {
-        try {
-          await PermissionsAndroid.request(
-            PermissionsAndroid.PERMISSIONS.READ_SMS,
-          );
-          await checkAllPermissions();
-          return;
-        } catch { }
+        await requestRuntimePermissions([
+          PermissionsAndroid.PERMISSIONS.READ_SMS,
+        ]);
       }
       return;
     }
@@ -638,7 +673,7 @@ export default function PermissionScreen({
     const latest = (await checkAllPermissions()) || perms;
     const currentStep = STEPS[index];
 
-    if (!latest[currentStep.permKey]) {
+    if (currentStep.required && !latest[currentStep.permKey]) {
       dlog('STEP_PERM_NOT_GRANTED', currentStep.permKey);
       Alert.alert(
         t('requiredPermMissingTitle'),
@@ -652,7 +687,9 @@ export default function PermissionScreen({
       return;
     }
 
-    const missingRequiredIdx = STEPS.findIndex(s => !latest[s.permKey]);
+    const missingRequiredIdx = STEPS.findIndex(
+      s => s.required && !latest[s.permKey],
+    );
     if (missingRequiredIdx !== -1) {
       const missingStep = STEPS[missingRequiredIdx];
       dlog('MISSING_REQUIRED_STEP', { missingRequiredIdx, id: missingStep.id });
@@ -816,9 +853,13 @@ export default function PermissionScreen({
             style={[
               styles.primaryButton,
               {
-                backgroundColor: isGranted ? theme.primary : theme.surfaceElevated,
-                borderColor: isGranted ? theme.primary : theme.border,
-                borderWidth: isGranted ? 0 : 1,
+                backgroundColor:
+                  isGranted || !item.required
+                    ? theme.primary
+                    : theme.surfaceElevated,
+                borderColor:
+                  isGranted || !item.required ? theme.primary : theme.border,
+                borderWidth: isGranted || !item.required ? 0 : 1,
                 paddingVertical: rScale(15, screenWidth),
               },
             ]}
@@ -830,11 +871,18 @@ export default function PermissionScreen({
                 styles.primaryButtonText,
                 {
                   fontSize: rFont(15.5, screenWidth),
-                  color: isGranted ? '#FFFFFF' : theme.textMuted,
+                  color:
+                    isGranted || !item.required
+                      ? '#FFFFFF'
+                      : theme.textMuted,
                 },
               ]}
             >
-              {isLastStep ? t('completeSetupButton') : t('nextButton')}
+            {isLastStep
+              ? t('completeSetupButton')
+              : !item.required && !isGranted
+                ? t('skipForNowButton')
+                : t('nextButton')}
             </Text>
           </TouchableOpacity>
         </ScrollView>

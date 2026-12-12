@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { prisma } from "../config/database.js";
 import { getIO } from "../config/socket.js";
 
@@ -34,6 +35,7 @@ const assertChildBoundForSafeBrowser = async ({ hardwareId, childDeviceId } = {}
       parentId: true,
       isActive: true,
       isBound: true,
+      safeBrowserToken: true,
     },
   });
 
@@ -494,13 +496,86 @@ export const checkSafeBrowserBindingLogin = async (req, res, next) => {
       });
     }
 
-    const policy = await buildSafeBrowsingPolicyPayload(guard.child.id);
+    let child = guard.child;
+    if (!child.safeBrowserToken) {
+      const generatedToken = crypto.randomBytes(32).toString("hex");
+      await prisma.childDevice.updateMany({
+        where: {
+          id: child.id,
+          isBound: true,
+          safeBrowserToken: null,
+        },
+        data: { safeBrowserToken: generatedToken },
+      });
+      child = await prisma.childDevice.findFirst({
+        where: {
+          id: child.id,
+          isBound: true,
+          parentId: { not: "" },
+        },
+        select: {
+          id: true,
+          hardwareId: true,
+          deviceName: true,
+          parentId: true,
+          isActive: true,
+          isBound: true,
+          safeBrowserToken: true,
+        },
+      });
+    }
+
+    if (!child?.safeBrowserToken) {
+      return res.status(403).json({
+        success: false,
+        allowed: false,
+        forceLogout: true,
+        code: "CHILD_NOT_BOUND",
+        message: SAFE_BROWSER_UNBOUND_MESSAGE,
+      });
+    }
+
+    const policy = await buildSafeBrowsingPolicyPayload(child.id);
 
     return res.status(200).json({
       success: true,
       allowed: true,
       forceLogout: false,
-      child: guard.child,
+      safeBrowserToken: child.safeBrowserToken,
+      child: {
+        id: child.id,
+        hardwareId: child.hardwareId,
+        deviceName: child.deviceName,
+        parentId: child.parentId,
+        isActive: child.isActive,
+        isBound: child.isBound,
+      },
+      policy,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const checkSafeBrowserSession = async (req, res, next) => {
+  try {
+    const child = req.childDevice;
+    if (!child) {
+      return res.status(403).json({
+        success: false,
+        allowed: false,
+        forceLogout: true,
+        code: "CHILD_NOT_BOUND",
+        message: SAFE_BROWSER_UNBOUND_MESSAGE,
+      });
+    }
+
+    const policy = await buildSafeBrowsingPolicyPayload(child.id);
+    return res.status(200).json({
+      success: true,
+      allowed: true,
+      forceLogout: false,
+      child,
       policy,
     });
   } catch (error) {
@@ -512,25 +587,25 @@ export const checkSafeBrowserBindingLogin = async (req, res, next) => {
 export const getChildSafeBrowsingPolicy = async (req, res, next) => {
   try {
     const { hardwareId } = req.params;
-    const guard = await assertChildBoundForSafeBrowser({ hardwareId });
+    const child = req.childDevice;
 
-    if (!guard.ok) {
-      return res.status(guard.status).json({
+    if (!child || child.hardwareId !== hardwareId) {
+      return res.status(403).json({
         success: false,
         allowed: false,
         forceLogout: true,
-        code: guard.code,
+        code: "CHILD_NOT_BOUND",
         message: SAFE_BROWSER_UNBOUND_MESSAGE,
       });
     }
 
-    const policy = await buildSafeBrowsingPolicyPayload(guard.child.id);
+    const policy = await buildSafeBrowsingPolicyPayload(child.id);
     return res.status(200).json({
       success: true,
       data: {
-        deviceId: guard.child.id,
-        hardwareId: guard.child.hardwareId,
-        deviceName: guard.child.deviceName,
+        deviceId: child.id,
+        hardwareId: child.hardwareId,
+        deviceName: child.deviceName,
         ...policy,
       },
     });

@@ -35,12 +35,21 @@ export async function requireActiveParentSession(req, res, next) {
             },
         });
 
-        // Enforce single active session across all parent devices
-        if (!parent || !parent.activeSessionId || parent.activeSessionId !== sessionId) {
+        const session = await prisma.parentSession.findUnique({
+            where: { sessionId },
+            select: { parentId: true, revokedAt: true },
+        });
+        const isLegacySession = !session && parent?.activeSessionId === sessionId;
+
+        if (
+            !parent ||
+            (session && (session.parentId !== parent.id || session.revokedAt)) ||
+            (!session && !isLegacySession)
+        ) {
             return res.status(401).json({
                 success: false,
                 code: "SESSION_EXPIRED",
-                message: "You have been logged out because your account signed in on another device.",
+                message: "This parent session has ended. Please sign in again.",
             });
         }
 

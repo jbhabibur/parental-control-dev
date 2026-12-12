@@ -16,9 +16,10 @@ export const protectParent = async (req, res, next) => {
     const token = authHeader.split(" ")[1];
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-    const parentId = decoded.id || decoded.parentId;
+    const parentId = decoded.id || decoded.parentId || decoded.sub;
+    const sessionId = decoded.sid || decoded.sessionId;
 
-    if (!parentId) {
+    if (decoded.role !== "PARENT" || !parentId || !sessionId) {
       return res.status(401).json({
         success: false,
         message: "Invalid token payload.",
@@ -42,11 +43,20 @@ export const protectParent = async (req, res, next) => {
       });
     }
 
-    if (!parent.activeSessionId || decoded.sid !== parent.activeSessionId) {
+    const session = await prisma.parentSession.findUnique({
+      where: { sessionId },
+      select: { parentId: true, revokedAt: true },
+    });
+
+    const isLegacySession = !session && parent.activeSessionId === sessionId;
+    if (
+      (session && (session.parentId !== parent.id || session.revokedAt)) ||
+      (!session && !isLegacySession)
+    ) {
       return res.status(401).json({
         success: false,
         code: "SESSION_REVOKED",
-        message: "Signed in from another device. Your session has ended.",
+        message: "This parent session has ended. Please sign in again.",
       });
     }
 
@@ -56,7 +66,7 @@ export const protectParent = async (req, res, next) => {
       authProvider: parent.authProvider,
     };
     req.user = req.parent;
-    req.sessionId = decoded.sid || null;
+    req.sessionId = sessionId;
     next();
   } catch (error) {
     if (error.name === "TokenExpiredError") {

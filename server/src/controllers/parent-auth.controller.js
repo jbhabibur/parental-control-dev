@@ -14,7 +14,6 @@ import {
 
 import { sendOtpEmail } from "../utils/mailer.js";
 import { verifyAndLockDeviceRole } from "../utils/device-guard.util.js";
-import { getIO } from "../config/socket.js";
 
 // ==========================================
 // HELPERS
@@ -91,12 +90,12 @@ const assertDeviceCanActAsParent = async (hardwareId) => {
   }
 };
 
-// Activate a single parent session
-const activateSingleParentSession = async (
-  req,
+// Persist each login independently so the mobile app and web dashboard can coexist.
+const activateParentSession = async (
   parentId,
   hardwareId,
-  fcmToken = null
+  deviceModel,
+  fcmToken = null,
 ) => {
   const sessionId = crypto.randomUUID();
 
@@ -122,61 +121,30 @@ const activateSingleParentSession = async (
       where: { id: parentId },
       data: {
         activeSessionId: sessionId,
-        activeDeviceId: hardwareId,
+        activeDeviceId: hardwareId || null,
         lastLoginAt: new Date(),
         ...(fcmToken ? { fcmToken } : {}),
       },
     });
-  });
 
-  // Notify older connected sessions
-  try {
-    const io = req.app?.get("io") || getIO();
+    await tx.parentSession.create({
+      data: { sessionId, parentId },
+    });
 
-    if (io) {
-      const revokePayload = {
-        activeSessionId: sessionId,
-        activeDeviceId: hardwareId,
-        message: "Signed in from another device. Your session has ended.",
-      };
-
-      io.to(`parent:${parentId}`).emit(
-        "parent:session_revoked",
-        revokePayload
-      );
-
-      io.to(`parent_${parentId}`).emit(
-        "parent:session_revoked",
-        revokePayload
-      );
-
-      const roomSocketsA = await io
-        .in(`parent:${parentId}`)
-        .fetchSockets();
-
-      const roomSocketsB = await io
-        .in(`parent_${parentId}`)
-        .fetchSockets();
-
-      const uniqueSockets = new Map(
-        [...roomSocketsA, ...roomSocketsB].map((socket) => [
-          socket.id,
-          socket,
-        ])
-      );
-
-      for (const socket of uniqueSockets.values()) {
-        if (socket.data?.sessionId !== sessionId) {
-          setTimeout(() => socket.disconnect(true), 150);
-        }
-      }
+    if (hardwareId) {
+      await tx.parentDevice.upsert({
+        where: {
+          parentId_hardwareId: { parentId, hardwareId },
+        },
+        update: { deviceModel: deviceModel || null },
+        create: {
+          parentId,
+          hardwareId,
+          deviceModel: deviceModel || null,
+        },
+      });
     }
-  } catch (error) {
-    console.error(
-      "[PARENT SESSION SOCKET WARNING]:",
-      error.message
-    );
-  }
+  });
 
   return sessionId;
 };
@@ -205,19 +173,20 @@ export const registerParent = async (req, res, next) => {
     if (
       !email ||
       !password ||
-      !confirmPassword ||
-      !hardwareId
+      !confirmPassword
     ) {
       return res.status(400).json({
         success: false,
         message:
-          "Email, password, confirm password, and device hardwareId are required.",
+          "Email, password, and confirm password are required.",
       });
     }
 
     // 2. Normalize values
     const normalizedEmail = String(email).toLowerCase().trim();
-    const normalizedHardwareId = String(hardwareId).trim();
+    const normalizedHardwareId = hardwareId
+      ? String(hardwareId).trim()
+      : null;
 
     if (
       normalizedEmail.length > 254 ||
@@ -230,7 +199,9 @@ export const registerParent = async (req, res, next) => {
     }
 
     // 3. Check device eligibility
-    await assertDeviceCanActAsParent(normalizedHardwareId);
+    if (normalizedHardwareId) {
+      await assertDeviceCanActAsParent(normalizedHardwareId);
+    }
 
     // 4. Password match
     if (password !== confirmPassword) {
@@ -302,15 +273,21 @@ export const registerParent = async (req, res, next) => {
     await setRedisOrMemory(cooldownKey, "1", 60);
 
     // 10. Send OTP email
+    let emailSent = false;
     try {
       await sendOtpEmail(normalizedEmail, otp);
+      emailSent = true;
 
       console.log("[PARENT SIGNUP OTP SENT]", {
         email: normalizedEmail,
       });
     } catch (mailErr) {
-      await delRedisOrMemory(redisKey);
-      await delRedisOrMemory(cooldownKey);
+      const diagnosticCode =
+        typeof mailErr?.code === "string"
+          ? mailErr.code
+          : typeof mailErr?.responseCode === "number"
+            ? `SMTP_${mailErr.responseCode}`
+            : "SMTP_SEND_FAILED";
 
       console.error("[SIGNUP SMTP ERROR]", {
         code: mailErr.code,
@@ -319,18 +296,31 @@ export const registerParent = async (req, res, next) => {
         message: mailErr.message,
       });
 
-      return res.status(502).json({
-        success: false,
-        message:
-          "Could not send verification email. Please check SMTP configuration or try again.",
-      });
+      if (env.NODE_ENV !== "development") {
+        await delRedisOrMemory(redisKey);
+        await delRedisOrMemory(cooldownKey);
+
+        return res.status(502).json({
+          success: false,
+          message:
+            `Could not send verification email [${diagnosticCode}]. Please check SMTP configuration or try again.`,
+        });
+      }
     }
 
-    return res.status(200).json({
+    const response = {
       success: true,
-      message: "Verification code sent to your email.",
+      message: emailSent
+        ? "Verification code sent to your email."
+        : "Email delivery failed. Use the development OTP shown in the app.",
       email: normalizedEmail,
-    });
+    };
+
+    if (env.NODE_ENV === "development") {
+      response.devOtp = otp;
+    }
+
+    return res.status(200).json(response);
   } catch (error) {
     if (error.statusCode) {
       return res.status(error.statusCode).json({
@@ -405,13 +395,14 @@ export const verifySignupOtp = async (req, res, next) => {
     }
 
     // 4. Recheck device
-    await assertDeviceCanActAsParent(pendingUser.hardwareId);
-
-    await verifyAndLockDeviceRole({
-      hardwareId: pendingUser.hardwareId,
-      requiredRole: "PARENT",
-      deviceModel: pendingUser.deviceModel,
-    });
+    if (pendingUser.hardwareId) {
+      await assertDeviceCanActAsParent(pendingUser.hardwareId);
+      await verifyAndLockDeviceRole({
+        hardwareId: pendingUser.hardwareId,
+        requiredRole: "PARENT",
+        deviceModel: pendingUser.deviceModel,
+      });
+    }
 
     // 5. Create parent account
     const parent = await prisma.parent.create({
@@ -439,10 +430,10 @@ export const verifySignupOtp = async (req, res, next) => {
     );
 
     // 7. Activate parent session
-    const sessionId = await activateSingleParentSession(
-      req,
+    const sessionId = await activateParentSession(
       parent.id,
       pendingUser.hardwareId,
+      pendingUser.deviceModel,
       fcmToken || null
     );
 
@@ -520,12 +511,35 @@ export const resendSignupOtp = async (req, res, next) => {
 
     await setRedisOrMemory(cooldownKey, "1", 60);
 
-    await sendOtpEmail(normalizedEmail, newOtp);
+    let emailSent = false;
+    try {
+      await sendOtpEmail(normalizedEmail, newOtp);
+      emailSent = true;
+    } catch (mailErr) {
+      if (env.NODE_ENV !== "development") {
+        throw mailErr;
+      }
 
-    return res.status(200).json({
+      console.error("[SIGNUP OTP RESEND SMTP ERROR]", {
+        code: mailErr.code,
+        command: mailErr.command,
+        response: mailErr.response,
+        message: mailErr.message,
+      });
+    }
+
+    const response = {
       success: true,
-      message: "A new verification code has been sent to your email.",
-    });
+      message: emailSent
+        ? "A new verification code has been sent to your email."
+        : "Email delivery failed. Use the development OTP shown in the app.",
+    };
+
+    if (env.NODE_ENV === "development") {
+      response.devOtp = newOtp;
+    }
+
+    return res.status(200).json(response);
   } catch (error) {
     next(error);
   }
@@ -547,22 +561,24 @@ export const loginParent = async (req, res, next) => {
     } = req.body;
 
     // 1. Validate required fields
-    if (!email || !password || !hardwareId) {
+    if (!email || !password) {
       return res.status(400).json({
         success: false,
-        message:
-          "Email, password, and device hardwareId are required.",
+        message: "Email and password are required.",
       });
     }
 
     const normalizedEmail = String(email)
       .toLowerCase()
       .trim();
+    const normalizedHardwareId = hardwareId
+      ? String(hardwareId).trim()
+      : null;
 
-    const normalizedHardwareId = String(hardwareId).trim();
-
-    // 2. Reject CHILD device
-    await assertDeviceCanActAsParent(normalizedHardwareId);
+    // Web logins have no physical mobile device to lock.
+    if (normalizedHardwareId) {
+      await assertDeviceCanActAsParent(normalizedHardwareId);
+    }
 
     // 3. Find parent
     const parent = await prisma.parent.findUnique({
@@ -608,17 +624,19 @@ export const loginParent = async (req, res, next) => {
     }
 
     // 6. Lock device role
-    await verifyAndLockDeviceRole({
-      hardwareId: normalizedHardwareId,
-      requiredRole: "PARENT",
-      deviceModel,
-    });
+    if (normalizedHardwareId) {
+      await verifyAndLockDeviceRole({
+        hardwareId: normalizedHardwareId,
+        requiredRole: "PARENT",
+        deviceModel,
+      });
+    }
 
-    // 7. Activate single session
-    const sessionId = await activateSingleParentSession(
-      req,
+    // 7. Activate an independent session for this platform/device.
+    const sessionId = await activateParentSession(
       parent.id,
       normalizedHardwareId,
+      deviceModel,
       fcmToken || null
     );
 
@@ -658,6 +676,15 @@ export const loginParent = async (req, res, next) => {
 
 export const signoutParent = async (req, res, next) => {
   try {
+    await prisma.parentSession.updateMany({
+      where: {
+        parentId: req.parent.id,
+        sessionId: req.sessionId,
+        revokedAt: null,
+      },
+      data: { revokedAt: new Date() },
+    });
+
     await prisma.parent.updateMany({
       where: {
         id: req.parent.id,
@@ -666,7 +693,6 @@ export const signoutParent = async (req, res, next) => {
       data: {
         activeSessionId: null,
         activeDeviceId: null,
-        fcmToken: null, // stop chat push to a signed-out device
       },
     });
 

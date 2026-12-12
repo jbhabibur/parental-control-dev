@@ -59,7 +59,7 @@ import DeviceMetaInfoScreen from '../screens/DeviceMetaInfoScreen';
 export type RootStackParamList = {
   SignIn: undefined;
   SignUp: undefined;
-  VerifyOtp: { email: string };
+  VerifyOtp: { email: string; devOtp?: string };
   Home: { parent: any };
   AddChildDevice: undefined;
   ChildDeviceDetails: {

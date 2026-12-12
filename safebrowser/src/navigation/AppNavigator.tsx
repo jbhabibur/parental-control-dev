@@ -7,21 +7,27 @@ import {
   TouchableOpacity,
   NativeModules,
   Platform,
+  AppState,
+  DeviceEventEmitter,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import DeviceInfo from 'react-native-device-info';
-import * as Keychain from 'react-native-keychain';
 import apiClient from '../api/client';
 import SafeBrowserHomeScreen from '../screens/SafeBrowserHomeScreen';
 import { SafeBrowsingPolicyData } from '../services/dnsFilterService';
+import {
+  clearSafeBrowserSession,
+  getSafeBrowserSession,
+  saveSafeBrowserSession,
+} from '../storage/sessionStorage';
 
-const LINK_KEYCHAIN_SERVICE = 'safebrowser_child_link';
 const { SafeBrowserLinkModule } = NativeModules;
 
 type BindingStatusState =
   | 'CHECKING'
   | 'NO_CHILD_DEVICE'
   | 'NEEDS_PARENT_PAIRING'
+  | 'CHECK_FAILED'
   | 'READY';
 
 const buildInitialDevicePolicy = (
@@ -46,19 +52,33 @@ const AppNavigator: React.FC = () => {
   const [status, setStatus] = useState<BindingStatusState>('CHECKING');
   const [rechecking, setRechecking] = useState(false);
   const [hardwareId, setHardwareId] = useState<string>('');
+  const [safeBrowserToken, setSafeBrowserToken] = useState<string>('');
   const [initialPolicy, setInitialPolicy] =
     useState<SafeBrowsingPolicyData | null>(null);
 
-  // Resolve hardwareId using device unique ID first, with native/keychain fallbacks
+  // Prefer the Child app's verified device ID so both apps bind to the same record.
   const resolveHardwareId = async (): Promise<string> => {
     let hwId = '';
 
     try {
-      const uniqueId = await DeviceInfo.getUniqueId();
-      if (uniqueId && String(uniqueId).trim()) {
-        hwId = String(uniqueId).trim();
+      const childLink = await SafeBrowserLinkModule?.getChildAppLinkStatus?.();
+      if (childLink?.isBound && childLink?.hardwareId) {
+        hwId = String(childLink.hardwareId).trim();
       }
-    } catch { }
+    } catch (error) {
+      console.warn('[SafeBrowser] Could not read the Child app link:', error);
+    }
+
+    try {
+      if (!hwId) {
+        const uniqueId = await DeviceInfo.getUniqueId();
+        if (uniqueId && String(uniqueId).trim()) {
+          hwId = String(uniqueId).trim();
+        }
+      }
+    } catch (error) {
+      console.warn('[SafeBrowser] Could not resolve the device ID:', error);
+    }
 
     if (!hwId && Platform.OS === 'android') {
       try {
@@ -66,65 +86,27 @@ const AppNavigator: React.FC = () => {
         if (androidId && String(androidId).trim()) {
           hwId = String(androidId).trim();
         }
-      } catch { }
-    }
-
-    if (!hwId) {
-      try {
-        const childLink = await SafeBrowserLinkModule?.getChildAppLinkStatus?.();
-        if (childLink?.isBound && childLink?.hardwareId) {
-          hwId = String(childLink.hardwareId).trim();
-        }
-      } catch { }
-    }
-
-    if (!hwId) {
-      try {
-        const creds = await Keychain.getGenericPassword({
-          service: LINK_KEYCHAIN_SERVICE,
-        });
-        if (creds && typeof creds === 'object' && creds.username) {
-          hwId = String(creds.username).trim();
-        }
-      } catch { }
+      } catch (error) {
+        console.warn('[SafeBrowser] Could not resolve Android ID:', error);
+      }
     }
 
     return hwId.trim();
   };
 
-  const persistBoundHardwareId = async (hwId: string, token = 'paired') => {
-    try {
-      await Keychain.setGenericPassword(hwId, token, {
-        service: LINK_KEYCHAIN_SERVICE,
-      });
-    } catch { }
+  const persistBoundHardwareId = async (hwId: string) => {
     try {
       await SafeBrowserLinkModule?.saveLocalLink?.(hwId);
-    } catch { }
+    } catch (error) {
+      console.warn('[SafeBrowser] Could not sync the local device link:', error);
+    }
   };
 
   const clearBoundHardwareId = async () => {
     try {
-      await Keychain.resetGenericPassword({ service: LINK_KEYCHAIN_SERVICE });
-    } catch { }
-    try {
       await SafeBrowserLinkModule?.clearLocalLink?.();
-    } catch { }
-  };
-
-  // Call verify-child endpoint with /api fallback if needed
-  const postVerifyChild = async (hwId: string) => {
-    try {
-      return await apiClient.post('/device/verify-child', {
-        hardwareId: hwId,
-      });
-    } catch (err: any) {
-      if (err?.response?.status === 404) {
-        return await apiClient.post('/device/verify-child', {
-          hardwareId: hwId,
-        });
-      }
-      throw err;
+    } catch (error) {
+      console.warn('[SafeBrowser] Could not clear the local device link:', error);
     }
   };
 
@@ -136,84 +118,88 @@ const AppNavigator: React.FC = () => {
     }
 
     try {
-      const hwId = await resolveHardwareId();
+      const savedSession = await getSafeBrowserSession();
+      const hwId =
+        (await resolveHardwareId()) || savedSession?.hardwareId || '';
       setHardwareId(hwId);
-      console.log('[SafeBrowser][Check] hardwareId:', hwId);
 
       if (!hwId) {
-        console.log(
-          '[SafeBrowser][Check] Child device pawa jai nai -> Child app install dite hobe',
-        );
         setInitialPolicy(null);
         setStatus('NO_CHILD_DEVICE');
         return;
       }
 
-      const res = await postVerifyChild(hwId);
+      let res;
+      if (savedSession?.safeBrowserToken) {
+        try {
+          res = await apiClient.get('/safe-browsing/session-check');
+        } catch (sessionError: any) {
+          const code = sessionError?.response?.data?.code;
+          if (
+            code !== 'CHILD_NOT_BOUND' &&
+            code !== 'INVALID_DEVICE_ROLE' &&
+            code !== 'SESSION_REVOKED'
+          ) {
+            setInitialPolicy(null);
+            setStatus('CHECK_FAILED');
+            return;
+          }
+          await clearSafeBrowserSession();
+          await clearBoundHardwareId();
+          setSafeBrowserToken('');
+          setInitialPolicy(null);
+          setStatus('NO_CHILD_DEVICE');
+          return;
+        }
+      } else {
+        res = await apiClient.post('/safe-browsing/login', {
+          hardwareId: hwId,
+        });
+      }
+
       const data = res?.data || {};
       const childRecord = data?.child;
-
-      // Check 1: Does ChildDevice exist in DB?
-      const childExists = Boolean(childRecord?.id);
-
-      // Check 2: Is ChildDevice paired with a Parent?
-      const parentPaired =
-        Boolean(childRecord?.parentId) ||
-        Boolean(childRecord?.parent?.id) ||
-        Boolean(data?.isPaired);
-
-      console.log('[SafeBrowser][Check] Result:', {
-        childExists,
-        parentPaired,
-        childId: childRecord?.id,
-        parentId: childRecord?.parentId || childRecord?.parent?.id,
-      });
-
-      if (!childExists) {
-        await clearBoundHardwareId();
+      const token =
+        data?.safeBrowserToken || savedSession?.safeBrowserToken || '';
+      if (!childRecord?.id || !childRecord?.hardwareId || !token) {
         setInitialPolicy(null);
         setStatus('NO_CHILD_DEVICE');
-        console.log(
-          '[SafeBrowser][Check] Child device nai -> Child app install din',
-        );
         return;
       }
 
-      if (!parentPaired) {
-        setInitialPolicy(null);
-        setStatus('NEEDS_PARENT_PAIRING');
-        console.log(
-          '[SafeBrowser][Check] Child device ache, kintu parent pairing nai -> Child app e paired korun',
-        );
-        return;
-      }
-
-      // Both ChildDevice and Parent pairing exist -> navigate to SafeBrowserHomeScreen
-      await persistBoundHardwareId(hwId, data?.sessionToken || 'paired');
+      await saveSafeBrowserSession({
+        safeBrowserToken: token,
+        childId: childRecord.id,
+        hardwareId: childRecord.hardwareId,
+      });
+      await persistBoundHardwareId(childRecord.hardwareId);
+      setSafeBrowserToken(token);
       setInitialPolicy(
-        buildInitialDevicePolicy(hwId, childRecord.deviceName, childRecord.id),
+        buildInitialDevicePolicy(
+          childRecord.hardwareId,
+          childRecord.deviceName,
+          childRecord.id,
+        ),
       );
+      setHardwareId(childRecord.hardwareId);
       setStatus('READY');
-      console.log(
-        '[SafeBrowser][Check] Child device + Parent pairing duitai ache -> SafeBrowserHomeScreen',
-      );
     } catch (err: any) {
-      const errStatus = err?.response?.status;
-      console.log('[SafeBrowser][Check] Error:', {
-        message: err?.message,
-        status: errStatus,
-        data: err?.response?.data,
-      });
-
-      // If backend explicitly says child device is not found (404), prompt Child app install
-      if (errStatus === 404) {
+      const code = err?.response?.data?.code;
+      if (
+        code === 'CHILD_NOT_BOUND' ||
+        code === 'INVALID_DEVICE_ROLE' ||
+        code === 'SESSION_REVOKED'
+      ) {
+        await clearSafeBrowserSession();
         await clearBoundHardwareId();
+        setSafeBrowserToken('');
         setInitialPolicy(null);
         setStatus('NO_CHILD_DEVICE');
-      } else {
-        setInitialPolicy(null);
-        setStatus('NO_CHILD_DEVICE');
+        return;
       }
+      console.warn('[SafeBrowser] Could not verify the bound session:', err);
+      setInitialPolicy(null);
+      setStatus('CHECK_FAILED');
     } finally {
       setRechecking(false);
     }
@@ -223,8 +209,10 @@ const AppNavigator: React.FC = () => {
     console.log(
       '[SafeBrowser][Unbound] Punorai child-ke bind korte hobe',
     );
+    await clearSafeBrowserSession();
     await clearBoundHardwareId();
     setInitialPolicy(null);
+    setSafeBrowserToken('');
     setHardwareId('');
     setStatus('NO_CHILD_DEVICE');
   }, []);
@@ -232,6 +220,20 @@ const AppNavigator: React.FC = () => {
   useEffect(() => {
     verifyChildAndPairing(false);
   }, [verifyChildAndPairing]);
+
+  useEffect(() => {
+    const subscription = DeviceEventEmitter.addListener(
+      'safebrowser:session_invalid',
+      handleUnbound,
+    );
+    const appStateSubscription = AppState.addEventListener('change', state => {
+      if (state === 'active') verifyChildAndPairing(false);
+    });
+    return () => {
+      subscription.remove();
+      appStateSubscription.remove();
+    };
+  }, [handleUnbound, verifyChildAndPairing]);
 
   if (status === 'CHECKING') {
     return (
@@ -312,10 +314,39 @@ const AppNavigator: React.FC = () => {
     );
   }
 
+  if (status === 'CHECK_FAILED') {
+    return (
+      <SafeAreaProvider>
+        <SafeAreaView style={styles.container}>
+          <View style={styles.card}>
+            <Text style={styles.emoji}>📡</Text>
+            <Text style={styles.title}>Binding যাচাই করা যাচ্ছে না</Text>
+            <Text style={styles.message}>
+              নেটওয়ার্ক বা সার্ভার সমস্যার কারণে SafeBrowser session যাচাই করা যায়নি।
+              আপনার সংরক্ষিত session মুছে ফেলা হয়নি। সংযোগ ফিরে এলে আবার চেষ্টা করুন।
+            </Text>
+            <TouchableOpacity
+              style={styles.btn}
+              onPress={() => verifyChildAndPairing(true)}
+              disabled={rechecking}
+            >
+              {rechecking ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.btnText}>আবার চেষ্টা করুন</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </SafeAreaView>
+      </SafeAreaProvider>
+    );
+  }
+
   return (
     <SafeAreaProvider>
       <SafeBrowserHomeScreen
         hardwareId={hardwareId}
+        safeBrowserToken={safeBrowserToken}
         initialPolicy={initialPolicy}
         onUnbound={handleUnbound}
       />

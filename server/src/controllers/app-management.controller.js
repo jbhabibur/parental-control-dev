@@ -1132,12 +1132,12 @@ export const upsertAppLimitRule = async (req, res, next) => {
         alwaysSet.has(pkg),
     );
 
-    const eligiblePackages = rawPackages.filter(
+    const eligiblePackages = [...new Set(rawPackages.filter(
       (pkg) =>
         !systemProtectedSet.has(pkg) &&
         !blockedSet.has(pkg) &&
         !alwaysSet.has(pkg),
-    );
+    ))];
 
     if (eligiblePackages.length === 0) {
       return res.status(409).json({
@@ -1149,14 +1149,59 @@ export const upsertAppLimitRule = async (req, res, next) => {
       });
     }
 
+    const validLimitTypes = new Set(["TOTAL_TIME", "INDIVIDUAL_TIME", "DOWNTIME"]);
+    const validDayPresets = new Set(["EVERY_DAY", "MON_TO_FRI", "SAT_AND_SUN", "CUSTOMIZE"]);
+    const validCustomDays = new Set(["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
+    const validMinutes = (value) => {
+      const number = Number(value);
+      return Number.isInteger(number) && number >= 1 && number <= 1440;
+    };
+    const validTimeSlot = (value) =>
+      typeof value === "string" && /^\d{1,2}:[0-5]\d\s?(AM|PM)$/i.test(value.trim());
+
+    if (!validLimitTypes.has(limitType)) {
+      return res.status(400).json({ success: false, message: "Invalid app limit type." });
+    }
+    if (!validDayPresets.has(dayPreset)) {
+      return res.status(400).json({ success: false, message: "Invalid day preset." });
+    }
+    if (!validMinutes(totalMinutes)) {
+      return res.status(400).json({ success: false, message: "Daily limit must be between 1 and 1440 minutes." });
+    }
+    if (dayPreset === "CUSTOMIZE") {
+      const sanitizedCustomDays = Array.isArray(customDays)
+        ? [...new Set(customDays.filter((day) => validCustomDays.has(day)))]
+        : [];
+      if (sanitizedCustomDays.length === 0) {
+        return res.status(400).json({ success: false, message: "Choose at least one day for a custom schedule." });
+      }
+      customDays.splice(0, customDays.length, ...sanitizedCustomDays);
+    }
+    if (limitType === "DOWNTIME" && (!validTimeSlot(downtimeStart) || !validTimeSlot(downtimeEnd))) {
+      return res.status(400).json({ success: false, message: "Invalid downtime start or end time." });
+    }
+    if (limitType === "DOWNTIME" && String(downtimeStart).trim() === String(downtimeEnd).trim()) {
+      return res.status(400).json({ success: false, message: "Downtime start and end must be different." });
+    }
+
     const sanitizedIndividualLimits =
       individualLimits && typeof individualLimits === "object"
         ? Object.fromEntries(
-          Object.entries(individualLimits).filter(([pkg]) =>
-            eligiblePackages.includes(pkg),
-          ),
+          Object.entries(individualLimits)
+            .filter(([pkg, value]) => eligiblePackages.includes(pkg) && validMinutes(value))
+            .map(([pkg, value]) => [pkg, Number(value)]),
         )
         : {};
+    if (
+      limitType === "INDIVIDUAL_TIME" &&
+      eligiblePackages.some((pkg) => !sanitizedIndividualLimits[pkg])
+    ) {
+      for (const pkg of eligiblePackages) {
+        if (!sanitizedIndividualLimits[pkg] && validMinutes(totalMinutes)) {
+          sanitizedIndividualLimits[pkg] = Number(totalMinutes);
+        }
+      }
+    }
 
     const parsedLat =
       geofenceLatitude !== undefined &&
@@ -1173,6 +1218,23 @@ export const upsertAppLimitRule = async (req, res, next) => {
         Number.isFinite(Number(geofenceLongitude))
         ? Number(geofenceLongitude)
         : null;
+    const radiusMeters = Number(geofenceRadiusMeters);
+    const validGeofence =
+      parsedLat !== null &&
+      parsedLng !== null &&
+      parsedLat >= -90 &&
+      parsedLat <= 90 &&
+      parsedLng >= -180 &&
+      parsedLng <= 180 &&
+      Number.isInteger(radiusMeters) &&
+      radiusMeters >= 10 &&
+      radiusMeters <= 10000;
+    if (Boolean(geofenceEnabled) && !validGeofence) {
+      return res.status(400).json({
+        success: false,
+        message: "Geofence requires valid coordinates and a radius between 10 and 10000 meters.",
+      });
+    }
 
     const resolvedMapUrl =
       geofenceMapUrl ||
@@ -1196,7 +1258,7 @@ export const upsertAppLimitRule = async (req, res, next) => {
       geofenceMapUrl: Boolean(geofenceEnabled) ? resolvedMapUrl : null,
       geofenceLatitude: Boolean(geofenceEnabled) ? parsedLat : null,
       geofenceLongitude: Boolean(geofenceEnabled) ? parsedLng : null,
-      geofenceRadiusMeters: Number(geofenceRadiusMeters) || 200,
+      geofenceRadiusMeters: validGeofence ? radiusMeters : 200,
       targetPackages: eligiblePackages,
       isActive: typeof isActive === "boolean" ? isActive : true,
     };

@@ -15,6 +15,7 @@ import safeBrowsingRouter from "./safe-browsing.routes.js";
 import remoteMediaRouter from "./remote-media.routes.js";
 import contentSafetyRouter from "./content-safety.routes.js";
 import chatRouter from "./chat.routes.js";
+import { requireValidChildSession } from "../middlewares/requireValidChildSession.js";
 
 const router = express.Router();
 
@@ -36,6 +37,8 @@ router.get("/health", (req, res) => {
     timestamp: new Date().toISOString(),
   });
 });
+
+router.use(requireValidChildSession);
 
 // ==========================================
 // PARENT AUTHENTICATION (Single active session + device role check)
@@ -751,42 +754,6 @@ const emitParentSessionRevoked = (req, parentIds = [], reason = "ACCOUNT_DELETED
   }
 };
 
-const deleteChildDeviceById = async (req, deviceId, auditAction = "DEVICE_UNBOUND") => {
-  const childDevice = await prisma.childDevice.findUnique({
-    where: { id: deviceId },
-    select: { id: true, hardwareId: true, deviceName: true, parentId: true },
-  });
-
-  if (!childDevice) return null;
-
-  await prisma.$transaction(async (tx) => {
-    await tx.childDevice.delete({ where: { id: deviceId } });
-    await tx.deviceRegistry.deleteMany({
-      where: {
-        hardwareId: childDevice.hardwareId,
-        role: "CHILD",
-      },
-    });
-  });
-
-  emitChildUnboundEvents(req, {
-    childDeviceId: childDevice.id,
-    hardwareId: childDevice.hardwareId,
-    parentId: childDevice.parentId,
-  });
-
-  await logAdminAction(
-    req.admin.id,
-    auditAction,
-    "CHILD_DEVICE",
-    deviceId,
-    { deviceName: childDevice.deviceName, hardwareId: childDevice.hardwareId },
-    req,
-  );
-
-  return childDevice;
-};
-
 // DELETE /api/admin/parents/:parentId
 router.delete("/admin/parents/:parentId", requireAdminAuth, async (req, res) => {
   try {
@@ -798,6 +765,9 @@ router.delete("/admin/parents/:parentId", requireAdminAuth, async (req, res) => 
         email: true,
         name: true,
         activeDeviceId: true,
+        registeredDevices: {
+          select: { hardwareId: true },
+        },
         devices: {
           select: { id: true, hardwareId: true, deviceName: true },
         },
@@ -814,6 +784,12 @@ router.delete("/admin/parents/:parentId", requireAdminAuth, async (req, res) => 
     const childHardwareIds = parent.devices
       .map((d) => d.hardwareId)
       .filter(Boolean);
+    const parentHardwareIds = [
+      ...new Set([
+        ...parent.registeredDevices.map((device) => device.hardwareId),
+        parent.activeDeviceId,
+      ].filter(Boolean)),
+    ];
 
     await prisma.$transaction(async (tx) => {
       await tx.parent.delete({ where: { id: parentId } });
@@ -827,15 +803,21 @@ router.delete("/admin/parents/:parentId", requireAdminAuth, async (req, res) => 
         });
       }
 
-      if (parent.activeDeviceId) {
-        const otherParentUsingDevice = await tx.parent.findFirst({
-          where: { activeDeviceId: parent.activeDeviceId },
-          select: { id: true },
+      if (parentHardwareIds.length > 0) {
+        const remainingParentDevices = await tx.parentDevice.findMany({
+          where: { hardwareId: { in: parentHardwareIds } },
+          select: { hardwareId: true },
         });
-        if (!otherParentUsingDevice) {
+        const retainedHardwareIds = new Set(
+          remainingParentDevices.map((device) => device.hardwareId),
+        );
+        const releasedHardwareIds = parentHardwareIds.filter(
+          (hardwareId) => !retainedHardwareIds.has(hardwareId),
+        );
+        if (releasedHardwareIds.length > 0) {
           await tx.deviceRegistry.deleteMany({
             where: {
-              hardwareId: parent.activeDeviceId,
+              hardwareId: { in: releasedHardwareIds },
               role: "PARENT",
             },
           });
@@ -844,7 +826,9 @@ router.delete("/admin/parents/:parentId", requireAdminAuth, async (req, res) => 
 
       const remainingParents = await tx.parent.count();
       if (remainingParents === 0) {
-        await tx.deviceRegistry.deleteMany({ where: { role: "PARENT" } });
+        await tx.deviceRegistry.deleteMany({
+          where: { role: "PARENT" },
+        });
       }
     });
 
@@ -1211,114 +1195,31 @@ router.patch("/admin/devices/:deviceId/controls", requireAdminAuth, async (req, 
   }
 });
 
-// POST /api/admin/devices/:deviceId/unbind
+// Retained compatibility route: only Parents or Parent-account deletion may unbind Child devices.
 router.post("/admin/devices/:deviceId/unbind", requireAdminAuth, async (req, res) => {
-  try {
-    const { deviceId } = req.params;
-    const childDevice = await deleteChildDeviceById(req, deviceId, "DEVICE_UNBOUND");
-
-    if (!childDevice) {
-      return res.status(404).json({
-        success: false,
-        message: "Child device not found.",
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: "Device and SafeBrowser unbound successfully.",
-      data: { id: childDevice.id, deviceName: childDevice.deviceName, isBound: false },
-    });
-  } catch (error) {
-    console.error("Admin unbind device error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to unbind device.",
-      error: error.message,
-    });
-  }
+  return res.status(403).json({
+    success: false,
+    message:
+      "A Child device can only be unbound by its Parent or by deleting its Parent account.",
+  });
 });
 
-// DELETE /api/admin/devices/:deviceId
+// Retained compatibility route: Child records cannot be deleted independently of their Parent.
 router.delete("/admin/devices/:deviceId", requireAdminAuth, async (req, res) => {
-  try {
-    const { deviceId } = req.params;
-    const childDevice = await deleteChildDeviceById(req, deviceId, "DEVICE_DELETED");
-
-    if (!childDevice) {
-      return res.status(404).json({
-        success: false,
-        message: "Child device not found.",
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: `Removed child device "${childDevice.deviceName}" and cleared its hardware lock.`,
-    });
-  } catch (error) {
-    console.error("Admin delete device error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to delete child device.",
-      error: error.message,
-    });
-  }
+  return res.status(403).json({
+    success: false,
+    message:
+      "A Child device can only be removed by its Parent unbinding it or by deleting its Parent account.",
+  });
 });
 
-// DELETE /api/admin/devices
+// Retained compatibility route: Child records cannot be bulk-deleted independently of Parents.
 router.delete("/admin/devices", requireAdminAuth, async (req, res) => {
-  try {
-    const childDevices = await prisma.childDevice.findMany({
-      select: { id: true, hardwareId: true, parentId: true },
-    });
-
-    const result = await prisma.$transaction(async (tx) => {
-      const deletedDevices = await tx.childDevice.deleteMany({});
-      const deletedChildLocks = await tx.deviceRegistry.deleteMany({
-        where: { role: "CHILD" },
-      });
-      return {
-        devicesCount: deletedDevices.count,
-        locksCount: deletedChildLocks.count,
-      };
-    });
-
-    for (const child of childDevices) {
-      emitChildUnboundEvents(req, {
-        childDeviceId: child.id,
-        hardwareId: child.hardwareId,
-        parentId: child.parentId,
-      });
-    }
-    clearAllLiveData();
-    await clearAllPolicyCaches();
-
-    await logAdminAction(
-      req.admin.id,
-      "ALL_DEVICES_DELETED",
-      "CHILD_DEVICE",
-      null,
-      {
-        deletedDevicesCount: result.devicesCount,
-        clearedChildLocksCount: result.locksCount,
-      },
-      req,
-    );
-
-    return res.status(200).json({
-      success: true,
-      message: `Removed ${result.devicesCount} child device(s) and ${result.locksCount} child hardware lock(s).`,
-      data: result,
-    });
-  } catch (error) {
-    console.error("Admin delete all devices error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to delete all child devices.",
-      error: error.message,
-    });
-  }
+  return res.status(403).json({
+    success: false,
+    message:
+      "Child devices can only be removed by Parent unbinding or Parent account deletion.",
+  });
 });
 
 // GET /api/admin/device-registry
@@ -1344,21 +1245,46 @@ router.get("/admin/device-registry", requireAdminAuth, async (req, res) => {
 // DELETE /api/admin/device-registry
 router.delete("/admin/device-registry", requireAdminAuth, async (req, res) => {
   try {
-    const deleted = await prisma.deviceRegistry.deleteMany({});
+    const [childDevices, parentDevices, parents] = await Promise.all([
+      prisma.childDevice.findMany({ select: { hardwareId: true } }),
+      prisma.parentDevice.findMany({ select: { hardwareId: true } }),
+      prisma.parent.findMany({
+        where: { activeDeviceId: { not: null } },
+        select: { activeDeviceId: true },
+      }),
+    ]);
+    const protectedHardwareIds = [
+      ...new Set([
+        ...childDevices.map((device) => device.hardwareId),
+        ...parentDevices.map((device) => device.hardwareId),
+        ...parents.map((parent) => parent.activeDeviceId),
+      ]),
+    ];
+    const deleted = await prisma.deviceRegistry.deleteMany({
+      where: protectedHardwareIds.length
+        ? { hardwareId: { notIn: protectedHardwareIds } }
+        : {},
+    });
 
     await logAdminAction(
       req.admin.id,
       "ALL_DEVICE_REGISTRY_CLEARED",
       "DEVICE_REGISTRY",
       null,
-      { clearedCount: deleted.count },
+      {
+        clearedCount: deleted.count,
+        protectedCount: protectedHardwareIds.length,
+      },
       req,
     );
 
     return res.status(200).json({
       success: true,
-      message: `Cleared ${deleted.count} hardware role lock(s).`,
-      data: { count: deleted.count },
+      message: `Cleared ${deleted.count} orphan hardware role lock(s); active Parent/Child locks were retained.`,
+      data: {
+        count: deleted.count,
+        protectedCount: protectedHardwareIds.length,
+      },
     });
   } catch (error) {
     console.error("Admin clear all device registry error:", error);
@@ -1370,7 +1296,7 @@ router.delete("/admin/device-registry", requireAdminAuth, async (req, res) => {
   }
 });
 
-// DELETE /api/admin/device-registry/:registryId
+// DELETE /api/admin/device-registry/:registryId (orphan locks only)
 router.delete("/admin/device-registry/:registryId", requireAdminAuth, async (req, res) => {
   try {
     const { registryId } = req.params;
@@ -1382,7 +1308,39 @@ router.delete("/admin/device-registry/:registryId", requireAdminAuth, async (req
       });
     }
 
-    await prisma.deviceRegistry.delete({ where: { id: registryId } });
+    if (record.role === "CHILD") {
+      const childDevice = await prisma.childDevice.findUnique({
+        where: { hardwareId: record.hardwareId },
+        select: { id: true },
+      });
+      if (childDevice) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This Child role lock is active. The Parent must unbind the Child or the Parent account must be deleted.",
+        });
+      }
+      await prisma.deviceRegistry.delete({ where: { id: registryId } });
+    } else {
+      const [registeredDevice, activeParent] = await Promise.all([
+        prisma.parentDevice.findFirst({
+          where: { hardwareId: record.hardwareId },
+          select: { id: true },
+        }),
+        prisma.parent.findFirst({
+          where: { activeDeviceId: record.hardwareId },
+          select: { id: true },
+        }),
+      ]);
+      if (registeredDevice || activeParent) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This Parent device is still registered to an active account. Delete that Parent account before releasing its role lock.",
+        });
+      }
+      await prisma.deviceRegistry.delete({ where: { id: registryId } });
+    }
 
     await logAdminAction(
       req.admin.id,
@@ -1395,7 +1353,8 @@ router.delete("/admin/device-registry/:registryId", requireAdminAuth, async (req
 
     return res.status(200).json({
       success: true,
-      message: `Cleared ${record.role} hardware lock for ${record.hardwareId}.`,
+      message:
+        `Cleared orphan ${record.role} hardware lock for ${record.hardwareId}.`,
     });
   } catch (error) {
     console.error("Admin clear device registry error:", error);

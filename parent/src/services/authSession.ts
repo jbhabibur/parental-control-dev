@@ -40,6 +40,7 @@ const SOCKET_AUTH_ERRORS = [
   'invalid parent token payload',
   'parent account not found',
   'session revoked by newer login',
+  'parent session has ended',
 ];
 
 export const isSocketAuthError = (message?: string): boolean => {

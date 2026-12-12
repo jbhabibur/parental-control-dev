@@ -48,12 +48,17 @@ const createSocketInstance = (url: string): Socket => {
 
 let activeUrl = resolveSocketUrl();
 let currentHardwareId: string | null = null;
+let currentSafeBrowserToken: string | null = null;
 
 export let socket: Socket = createSocketInstance(activeUrl);
 
-export const connectSafeBrowserSocket = (hardwareId: string): void => {
+export const connectSafeBrowserSocket = (
+  hardwareId: string,
+  safeBrowserToken: string,
+): void => {
   const cleanId = String(hardwareId || '').trim();
-  if (!cleanId) return;
+  const cleanToken = String(safeBrowserToken || '').trim();
+  if (!cleanId || !cleanToken) return;
 
   const latestUrl = resolveSocketUrl();
 
@@ -63,18 +68,25 @@ export const connectSafeBrowserSocket = (hardwareId: string): void => {
     socket.disconnect();
     socket = createSocketInstance(latestUrl);
     currentHardwareId = null;
+    currentSafeBrowserToken = null;
   }
 
   socket.auth = {
-    role: 'CHILD',
+    role: 'SAFE_BROWSER',
     hardwareId: cleanId,
+    safeBrowserToken: cleanToken,
   };
 
-  if (socket.connected && currentHardwareId === cleanId) {
+  if (
+    socket.connected &&
+    currentHardwareId === cleanId &&
+    currentSafeBrowserToken === cleanToken
+  ) {
     return;
   }
 
   currentHardwareId = cleanId;
+  currentSafeBrowserToken = cleanToken;
 
   if (socket.connected) {
     socket.disconnect();

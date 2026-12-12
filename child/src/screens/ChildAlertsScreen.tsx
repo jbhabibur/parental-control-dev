@@ -15,6 +15,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
+import { requestAndroidPermissions } from '../utils/runtimePermissions';
 
 const { InstalledAppsModule } = NativeModules;
 
@@ -160,12 +161,25 @@ export default function ChildAlertsScreen({
       onToggle: async () => {
         if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
           try {
-            await PermissionsAndroid.request(
-              PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+            await requestAndroidPermissions(
+              [PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS],
+              {
+                settingsTitle: 'Permission blocked',
+                settingsMessage:
+                  'Android will not show this permission prompt again. Enable it in app Settings.',
+                rationaleTitle: 'Notification permission',
+                rationaleMessage:
+                  'Allow notifications to receive Parent approval alerts.',
+                cancel: 'Cancel',
+                continue: 'Continue',
+                openSettings: 'Open Settings',
+              },
             );
-            refreshStatus();
+            await refreshStatus();
             return;
-          } catch {}
+          } catch (error) {
+            console.warn('[Child Permissions] Notification request failed:', error);
+          }
         }
         InstalledAppsModule?.openNotificationSettings?.();
       },

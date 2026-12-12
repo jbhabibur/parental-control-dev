@@ -1,3 +1,15 @@
+cd /home/jbhabibur/circle/testing
+chmod +x run-parent.sh run-child.sh run-safebrowser.sh
+
+Kotlin বদলালে: ./run-parent.sh build / ./run-child.sh build / ./run-safebrowser.sh build
+
+JS/JSX বদলালে: ./run-parent.sh metro / ./run-child.sh metro / ./run-safebrowser.sh metro
+
+লগ দেখতে চাইলে: ./run-parent.sh debug / ./run-child.sh debug / ./run-safebrowser.sh debug
+
+
+
+
 # 🛡️ Parental Control System
 
 A comprehensive, real-time Parental Control & Digital Wellbeing platform built with **React Native (Android)**, **Kotlin Native Services**, **Node.js / Express**, **Socket.IO**, **PostgreSQL (Prisma)**, and **Redis**.
@@ -29,11 +41,14 @@ The solution consists of four tightly integrated components:
 
 #### Role-Based Device & Feature Permissions
 - ✅ **1-Device-1-Role Enforcement**: `DeviceRegistry` ensures a physical device cannot be bound as both Parent and Child.
+- ✅ **Persistent Child Sessions**: Child and SafeBrowser credentials survive app restarts and device reboots; Parent unbind or Admin account deletion removes the server-side sessions and forces both apps back to setup.
+- ✅ **Concurrent Parent Sessions**: Parent mobile and web sign-ins are tracked independently. Browser sessions do not register or lock a mobile device ID.
 - ✅ **Strict App Access Control**: Priority-based enforcement (`Always Allowed`, `Blocked Apps`, `Daily/Individual Time Limits`, `Downtime Curfews`, and `Geofence Zones`).
 - ✅ **Permission Locking (Device Owner)**: Locks Location, Camera, Microphone, Notifications, Storage, and Accessibility permissions to granted state.
 - ✅ **Remote Lock & Internet Kill-Switch**: Instant device lock and local sinkhole `VpnService` (`InternetBlockVpnService`) controlled from Parent Dashboard.
 
 #### In-App Permission Request Flow
+- ✅ **Permission Setup**: Core overlay/accessibility access is identified as required; feature-specific Android permissions are optional, requested only after user action, and sent to app Settings after Android stops showing the system prompt.
 - ✅ **Request Permission Prompt**: Blocked apps and blocked websites display an in-app `"Request Permission"` button that sends real-time requests (`APP_ACCESS`, `WEBSITE_ACCESS`) to the Parent App.
 - ✅ **Temporary & Permanent Approval**: Parent can approve temporarily (15m / 30m / 60m / 120m) or permanently, with automatic expiry restoration.
 
@@ -66,6 +81,7 @@ The solution consists of four tightly integrated components:
 
 #### End-to-End Security Architecture
 - ✅ **Authentication & 2FA / OTP**: JWT authentication, email OTP verification, and server-side MFA/TOTP encryption utilities (`mfa-encryption.js`).
+- ✅ **Multi-Device Parent Authentication**: OTP-verified Parent accounts can keep mobile and web sessions active concurrently; an explicit sign-out ends only that session.
 - ✅ **Strict Device Ownership Authorization**: Every parent endpoint verifies `verifyDeviceOwnership(parentId, deviceId)`.
 - ⬜ **Biometric Login on Parent App**: Fingerprint/FaceID prompt on Parent App launch is not yet added.
 - ⬜ **mTLS / TLS 1.3 Certificate Pinning**: Standard HTTPS/TLS is supported via server deployment; mutual TLS (mTLS) and client-side SSL certificate pinning are not yet configured.
@@ -75,7 +91,7 @@ The solution consists of four tightly integrated components:
 ### C. Integrated Safe Web Browser (`safebrowser/`)
 
 #### Integrated Deployment & Policy Sync
-- ✅ **Standalone + Auto-Linked Browser**: Automatically connects to an active bound Child App on the same device via `ChildLinkProvider`, or pairs independently via 9-digit binding code (`SafeBrowserLinkProvider`) and auto-links if Child App is installed later.
+- ✅ **Child-Bound SafeBrowser**: SafeBrowser verifies the Child app's shared device ID, establishes its own persistent session, and cannot operate without an active Child binding.
 - ✅ **Auto-Unbind Sync**: Listens for `child:unbound` and automatically clears local pairing when Parent unbinds the device.
 - ✅ **Self-Protection**: Protected against uninstall and Clear Storage/Cache by Child App's Device Owner + Accessibility Guard, plus standalone `SafeBrowserDeviceAdminReceiver`.
 
@@ -97,7 +113,7 @@ The solution consists of four tightly integrated components:
 ```bash
 cd server
 npm install
-npx prisma db push
+npx prisma migrate deploy
 npx prisma generate
 npm run dev
 ```

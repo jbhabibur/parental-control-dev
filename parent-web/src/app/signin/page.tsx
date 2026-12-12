@@ -7,16 +7,6 @@ import { Shield, Mail, Lock, Eye, EyeOff } from 'lucide-react';
 import apiClient from '@/lib/api';
 import { setStoredSession } from '@/lib/auth';
 
-const getWebHardwareId = () => {
-  if (typeof window === 'undefined') return 'web-ssr';
-  let hw = localStorage.getItem('web_parent_hardware_id');
-  if (!hw) {
-    hw = `web-${crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now()}`;
-    localStorage.setItem('web_parent_hardware_id', hw);
-  }
-  return hw;
-};
-
 export default function SignInPage() {
   const router = useRouter();
   const [email, setEmail] = useState('');
@@ -29,7 +19,7 @@ export default function SignInPage() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (params.get('reason') === 'session_revoked') {
-        setError('Your session ended because this parent account signed in from another device.');
+        setError('Your parent session has ended. Please sign in again.');
       }
     }
   }, []);
@@ -46,8 +36,7 @@ export default function SignInPage() {
       const res = await apiClient.post('/parent-auth/signin', {
         email: email.trim().toLowerCase(),
         password,
-        hardwareId: getWebHardwareId(),
-        deviceModel: 'Web Browser',
+        clientType: 'WEB',
       });
       const token = res.data?.token || res.data?.data?.token;
       const parent = res.data?.parent || res.data?.data?.parent || res.data?.user;

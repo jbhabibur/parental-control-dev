@@ -22,6 +22,8 @@ import { getDevicePayload } from '../utils/deviceInfo';
 import { clearChildSession } from '../storage/sessionStorage';
 import {
   clearPendingBinding,
+  getChildSession,
+  saveChildSession,
   savePendingBinding,
 } from '../utils/childSession';
 import {
@@ -36,49 +38,12 @@ const { InstalledAppsModule } = NativeModules;
 // ==========================================
 // 1. TYPES (Screen-Specific)
 // ==========================================
-interface BindChildPayload {
-  code: string;
-  hardwareId: string;
-  deviceName: string;
-  deviceModel: string;
-}
-
-interface BindChildResponse {
-  success: boolean;
-  message: string;
-  sessionToken?: string;
-  child?: ChildDeviceData;
-  parent?: {
-    id: string;
-    name?: string;
-  };
-}
-
 type Props = NativeStackScreenProps<RootStackParamList, 'JoinFamily'>;
 type TextInputInstance = React.ComponentRef<typeof TextInput>;
 
 // ==========================================
 // 2. SERVICE (API & Device Logic)
 // ==========================================
-const bindChildDeviceService = async (
-  code: string,
-): Promise<BindChildResponse> => {
-  const { hardwareId, deviceModel, deviceName } = await getDevicePayload();
-
-  const payload: BindChildPayload = {
-    code,
-    hardwareId,
-    deviceName,
-    deviceModel,
-  };
-
-  const response = await apiClient.post<BindChildResponse>(
-    '/binding/bind',
-    payload,
-  );
-  return response.data;
-};
-
 // ==========================================
 // 3. UI COMPONENT
 // ==========================================
@@ -103,12 +68,90 @@ const JoinFamilyScreen: React.FC<Props> = ({ navigation }) => {
 
   // Safety net: whenever JoinFamily (unbound binding screen) is shown, ensure all protections & session are reset
   React.useEffect(() => {
-    clearPendingBinding().catch(() => null);
-    resetPromiseRef.current = Promise.all([
-      InstalledAppsModule?.releaseAllProtectionsOnUnbind?.().catch?.(() => null),
-      clearChildSession().catch(() => null),
-    ]);
-  }, []);
+    let active = true;
+
+    const guardJoinFamilyRoute = async () => {
+      try {
+        const { hardwareId } = await getDevicePayload();
+        const verifyRes = await apiClient.post('/device/verify-child', {
+          hardwareId,
+        });
+
+        if (
+          active &&
+          verifyRes.data?.isPaired &&
+          verifyRes.data?.role === 'CHILD' &&
+          verifyRes.data?.child?.parentId &&
+          verifyRes.data.child.isBound !== false
+        ) {
+          const boundChild = verifyRes.data.child as ChildDeviceData;
+          const sessionToken =
+            verifyRes.data.sessionToken || boundChild.sessionToken || '';
+          if (sessionToken) {
+            await saveChildSession(sessionToken, boundChild);
+          }
+          await clearPendingBinding();
+          let missingRequiredPermission = false;
+          try {
+            const nativePermissions =
+              await InstalledAppsModule?.checkPermissions?.();
+            missingRequiredPermission =
+              !nativePermissions?.canDrawOverlays ||
+              !nativePermissions?.canAccessibility;
+          } catch {}
+          navigation.reset({
+            index: 0,
+            routes: missingRequiredPermission
+              ? [
+                {
+                  name: 'PermissionWarning',
+                  params: { child: boundChild },
+                },
+              ]
+              : [{ name: 'ChildHome', params: { child: boundChild } }],
+          });
+          return;
+        }
+      } catch {
+        // If verification fails, do not assume this device is unbound.
+        // A locally saved bound session is handled below before clearing local state.
+      }
+
+      try {
+        const localSession = await getChildSession();
+        if (
+          active &&
+          localSession?.child?.parentId &&
+          localSession.child.isBound !== false
+        ) {
+          navigation.reset({
+            index: 0,
+            routes: [
+              {
+                name: 'ChildHome',
+                params: { child: localSession.child },
+              },
+            ],
+          });
+          return;
+        }
+      } catch {
+        // Continue with unbound cleanup if no valid local bound session exists.
+      }
+
+      if (!active) return;
+      clearPendingBinding().catch(() => null);
+      resetPromiseRef.current = Promise.all([
+        InstalledAppsModule?.releaseAllProtectionsOnUnbind?.().catch?.(() => null),
+        clearChildSession().catch(() => null),
+      ]);
+    };
+
+    guardJoinFamilyRoute();
+    return () => {
+      active = false;
+    };
+  }, [navigation]);
 
   const handleChangeText = (text: string, index: number): void => {
     const cleaned = text.replace(/[^0-9]/g, '');

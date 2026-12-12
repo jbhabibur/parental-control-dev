@@ -696,41 +696,41 @@ export default function ChildHomeScreen({
 
       if (InstalledAppsModule?.getRecentGalleryPhotos) {
         try {
+          let canReadGallery = true;
           if (Platform.OS === 'android') {
             const perm =
               Number(Platform.Version) >= 33
                 ? PermissionsAndroid.PERMISSIONS.READ_MEDIA_IMAGES
                 : PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE;
-            const granted = await PermissionsAndroid.check(perm);
-            if (!granted) {
-              await PermissionsAndroid.request(perm);
-            }
+            canReadGallery = await PermissionsAndroid.check(perm);
           }
-          const photos = await InstalledAppsModule.getRecentGalleryPhotos(30);
-          if (Array.isArray(photos) && photos.length > 0) {
-            const syncRes = await apiClient
-              .post('/device/gallery-sync', {
-                hardwareId: deviceData.hardwareId,
-                childDeviceId: deviceData.id,
-                photos,
-              })
-              .catch(() => null);
-            const pendingDeleteIds = syncRes?.data?.pendingDeleteMediaIds;
-            if (
-              Array.isArray(pendingDeleteIds) &&
-              pendingDeleteIds.length > 0 &&
-              InstalledAppsModule?.deleteGalleryPhotos
-            ) {
-              const deletedIds =
-                await InstalledAppsModule.deleteGalleryPhotos(pendingDeleteIds);
-              if (deletedIds.length > 0) {
-                await apiClient
-                  .post('/device/gallery-delete-confirm', {
-                    hardwareId: deviceData.hardwareId,
-                    childDeviceId: deviceData.id,
-                    mediaIds: deletedIds,
-                  })
-                  .catch(() => null);
+          if (canReadGallery) {
+            const photos = await InstalledAppsModule.getRecentGalleryPhotos(30);
+            if (Array.isArray(photos) && photos.length > 0) {
+              const syncRes = await apiClient
+                .post('/device/gallery-sync', {
+                  hardwareId: deviceData.hardwareId,
+                  childDeviceId: deviceData.id,
+                  photos,
+                })
+                .catch(() => null);
+              const pendingDeleteIds = syncRes?.data?.pendingDeleteMediaIds;
+              if (
+                Array.isArray(pendingDeleteIds) &&
+                pendingDeleteIds.length > 0 &&
+                InstalledAppsModule?.deleteGalleryPhotos
+              ) {
+                const deletedIds =
+                  await InstalledAppsModule.deleteGalleryPhotos(pendingDeleteIds);
+                if (deletedIds.length > 0) {
+                  await apiClient
+                    .post('/device/gallery-delete-confirm', {
+                      hardwareId: deviceData.hardwareId,
+                      childDeviceId: deviceData.id,
+                      mediaIds: deletedIds,
+                    })
+                    .catch(() => null);
+                }
               }
             }
           }
@@ -1076,7 +1076,29 @@ export default function ChildHomeScreen({
       await fetchApps();
     };
 
-    const handleDeviceUnbound = async () => {
+    const handleDeviceUnbound = async (payload?: {
+      hardwareId?: string;
+      childDeviceId?: string;
+      deviceId?: string;
+      id?: string;
+    }) => {
+      const currentChild = boundChildRef.current;
+      const eventChildId =
+        payload?.childDeviceId || payload?.deviceId || payload?.id;
+      if (
+        payload?.hardwareId &&
+        currentChild?.hardwareId &&
+        payload.hardwareId !== currentChild.hardwareId
+      ) {
+        return;
+      }
+      if (
+        eventChildId &&
+        currentChild?.id &&
+        eventChildId !== currentChild.id
+      ) {
+        return;
+      }
       try {
         await InstalledAppsModule?.releaseAllProtectionsOnUnbind?.();
       } catch { }
@@ -1675,14 +1697,8 @@ export default function ChildHomeScreen({
   const notifiedChatMsgIdsRef = useRef<Set<string>>(new Set());
   const chatBaselineSeededRef = useRef<boolean>(false);
 
-  // Request POST_NOTIFICATIONS on Android 13+ and poll latest message as fallback when ChatScreen is closed
+  // Poll the latest message as a fallback when ChatScreen is closed.
   useEffect(() => {
-    if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
-      PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
-      ).catch(() => { });
-    }
-
     const checkLatestParentMessage = async () => {
       const childId = boundChildRef.current?.id;
       if (!childId) return;

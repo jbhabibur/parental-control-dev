@@ -6,17 +6,6 @@ import { useRouter } from 'next/navigation';
 import { Shield, Mail, Lock } from 'lucide-react';
 import apiClient from '@/lib/api';
 
-// Generate or retrieve a persistent device ID for the browser to satisfy backend hardwareId check
-const getWebHardwareId = (): string => {
-  if (typeof window === 'undefined') return 'web-ssr-fallback';
-  let hwId = localStorage.getItem('web_parent_hardware_id');
-  if (!hwId) {
-    hwId = `web-${crypto.randomUUID()}`;
-    localStorage.setItem('web_parent_hardware_id', hwId);
-  }
-  return hwId;
-};
-
 // Match exact backend password complexity validation
 const isValidPassword = (password: string): boolean => {
   if (!password || password.length < 8) return false;
@@ -66,8 +55,7 @@ export default function SignUpPage() {
         email: normalizedEmail,
         password,
         confirmPassword,
-        hardwareId: getWebHardwareId(),
-        deviceModel: typeof navigator !== 'undefined' ? navigator.userAgent : 'Web Browser',
+        clientType: 'WEB',
       });
 
       router.push(`/verify-otp?email=${encodeURIComponent(normalizedEmail)}`);

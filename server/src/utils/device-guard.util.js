@@ -23,8 +23,11 @@ export const verifyAndLockDeviceRole = async ({ hardwareId, requiredRole, device
         throw { statusCode: 403, message: conflictMessage };
     }
 
-    // Register and lock the device role if it is not registered yet
-    if (!existingRecord) {
+    if (existingRecord) {
+        return;
+    }
+
+    try {
         await prisma.deviceRegistry.create({
             data: {
                 hardwareId,
@@ -32,5 +35,20 @@ export const verifyAndLockDeviceRole = async ({ hardwareId, requiredRole, device
                 deviceModel: deviceModel || null,
             },
         });
+    } catch (error) {
+        if (error?.code !== "P2002") {
+            throw error;
+        }
+
+        const concurrentRecord = await prisma.deviceRegistry.findUnique({
+            where: { hardwareId },
+        });
+        if (!concurrentRecord || concurrentRecord.role !== requiredRole) {
+            const conflictMessage =
+                concurrentRecord?.role === "CHILD"
+                    ? "This device is already registered as a Child device. Parent app cannot be used on this device."
+                    : "This device is already registered as a Parent device. Child app cannot be installed/linked here.";
+            throw { statusCode: 403, message: conflictMessage };
+        }
     }
 };

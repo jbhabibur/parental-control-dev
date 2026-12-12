@@ -399,7 +399,15 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
         setRefreshing(false);
       }
     },
-    [device?.id],
+    [
+      device?.id,
+      liveApps,
+      liveRules,
+      liveBlockedPkgs,
+      liveAlwaysAllowedPkgs,
+      todayUsageByPkg,
+      todayUsageSecondsByPkg,
+    ],
   );
 
   useFocusEffect(
@@ -866,16 +874,60 @@ const AppLimitsScreen: React.FC<Props> = ({ route, navigation }) => {
       );
       return;
     }
+    if (!Number.isInteger(totalMinutes) || totalMinutes < 1 || totalMinutes > 1440) {
+      Alert.alert('Invalid Limit', 'Daily limit must be between 1 and 1440 minutes.');
+      return;
+    }
+    if (dayPreset === 'CUSTOMIZE' && customDays.length === 0) {
+      Alert.alert('Choose Days', 'Please select at least one day for the custom schedule.');
+      return;
+    }
+    if (limitType === 'DOWNTIME') {
+      const validTimeSlot = /^\d{1,2}:[0-5]\d\s?(AM|PM)$/i;
+      if (!validTimeSlot.test(downtimeStart.trim()) || !validTimeSlot.test(downtimeEnd.trim())) {
+        Alert.alert('Invalid Downtime', 'Please select valid downtime start and end times.');
+        return;
+      }
+      if (downtimeStart.trim() === downtimeEnd.trim()) {
+        Alert.alert('Invalid Downtime', 'Downtime start and end must be different.');
+        return;
+      }
+    }
+    if (limitType === 'INDIVIDUAL_TIME') {
+      for (const app of eligibleSelectedApps) {
+        const value = individualLimits[app.packageName];
+        if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > 1440)) {
+          Alert.alert('Invalid App Limit', 'Each individual app limit must be between 1 and 1440 minutes.');
+          return;
+        }
+      }
+    }
     if (
       geofenceEnabled &&
       (!geofenceLatitude.trim() ||
         !geofenceLongitude.trim() ||
         !Number.isFinite(Number(geofenceLatitude)) ||
-        !Number.isFinite(Number(geofenceLongitude)))
+        !Number.isFinite(Number(geofenceLongitude)) ||
+        Number(geofenceLatitude) < -90 ||
+        Number(geofenceLatitude) > 90 ||
+        Number(geofenceLongitude) < -180 ||
+        Number(geofenceLongitude) > 180)
     ) {
       Alert.alert(
         'Location Required',
         'Please paste a Google Maps location link for the geofence zone, or turn the geofence off.',
+      );
+      return;
+    }
+    if (
+      geofenceEnabled &&
+      (!Number.isInteger(geofenceRadiusMeters) ||
+        geofenceRadiusMeters < 10 ||
+        geofenceRadiusMeters > 10000)
+    ) {
+      Alert.alert(
+        'Invalid Zone Radius',
+        'Geofence radius must be between 10 and 10000 meters.',
       );
       return;
     }
